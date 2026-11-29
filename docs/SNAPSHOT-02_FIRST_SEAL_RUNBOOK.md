@@ -338,7 +338,8 @@ curl -sS https://<domain>/api/health/track-record \
 | `fail` | "KHÔNG khớp payload_hash" | Payload trong DB bị sửa sau khi công bố — đối chiếu với `head` đã lưu, không tự sửa DB |
 | `fail` | "head_hash không nối đúng neo" | `head_hash` trong DB bị sửa — so với bản đã neo ngoài |
 | `fail` | "Không đọc được bản chụp (đã chạy migration…)" | Migration chưa xong — quay lại bước 1 |
-| `warn` | `snapshot-freshness`: "Bản chụp mới nhất là … trong khi ngày đã đóng gần nhất là …" | **Watchdog refresh chết**: bản chụp mới nhất đã trễ > 1 ngày. Check này chỉ đọc một dòng nên còn nói được khi cả `/api/refresh` (nơi duy nhất tính gap) đã ngừng chạy — xem log refresh + job FastAPI |
+| `warn` | `snapshot-freshness`: "Bản chụp mới nhất là … trong khi ngày đã đóng gần nhất là …" | **Watchdog nghi refresh chết**: bản chụp mới nhất đã trễ > 1 ngày nhưng chưa tới 3 ngày — một lượt refresh trượt là chuyện thường, health vẫn 200. Check này chỉ đọc một dòng nên còn nói được khi cả `/api/refresh` (nơi duy nhất tính gap) đã ngừng chạy — xem log refresh + job FastAPI |
+| `fail` | `snapshot-freshness`: "… (N ngày, ngưỡng 1, fail từ 3 ngày) — refresh/chốt đã ngừng chạy" | **Job chốt đã chết hẳn**: trễ ≥ `SNAPSHOT_STALE_FAIL_DAYS` (3) ngày. Health trả **503** để uptime monitor chỉ nhìn status code vẫn page được — đây là lý do phải là `fail`, `warn` luôn 200 nên monitor không bao giờ báo |
 | `ok` | `snapshot-freshness`: "Chưa có bản chụp nào (deployment mới)" | Chưa chốt lần nào — không phải tụt lại; bước 3 sẽ tạo bản đầu tiên |
 
 Endpoint health trả **503** khi có bất kỳ check `fail`; `warn` vẫn `200` để

@@ -26,6 +26,9 @@ công khai theo hướng phá vỡ: mọi field mới là cộng thêm.
   ngưỡng 1 ngày. Vì sao cần riêng: gap chỉ được tính trong lượt `/api/refresh`, nên
   khi refresh chết thì không lượt nào chạy gap và mọi thứ vẫn im lặng cho tới khi có
   người mở web. Hàm thuần `evaluateSnapshotFreshness` + `readSnapshotFreshness`.
+  Trễ 1–2 ngày chỉ `warn` (200); tới `SNAPSHOT_STALE_FAIL_DAYS` (3) ngày thì check
+  chuyển `fail` (503) — uptime monitor thường chỉ nhìn status code, để `warn` mãi
+  thì job chốt chết không bao giờ được báo.
 - **Neo thứ hai (file append-only).** `SNAPSHOT_ANCHOR_FILE` (tuỳ chọn): mỗi lượt
   chốt ghi thêm một dòng `[SNAPSHOT-ANCHOR] day=… payloadHash=… head=…` vào file
   ngoài DB. Cùng định dạng với log/tin nhắn nên `verify-snapshot.mjs --anchor-file`

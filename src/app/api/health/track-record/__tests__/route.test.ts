@@ -162,7 +162,30 @@ describe("GET /api/health/track-record — snapshot", () => {
     expect(snapshot?.detail).toContain("head_hash");
   });
 
-  it("bản chụp mới nhất trễ quá ngưỡng → snapshot-freshness warn", async () => {
+  it("bản chụp trễ 2 ngày → snapshot-freshness warn, health vẫn 200", async () => {
+    // Trượt một lượt refresh là chuyện thường: báo `warn` để người xem, nhưng
+    // chưa đáng làm monitor page.
+    readSnapshotFreshness.mockResolvedValue({
+      tipDay: "2026-11-21",
+      expectedDay: "2026-11-23",
+      ageDays: 2,
+      maxAgeDays: 1,
+      stale: true,
+    });
+
+    const response = await GET();
+    const body = (await response.json()) as Body;
+    const freshness = body.checks.find((check) => check.id === "snapshot-freshness");
+
+    expect(response.status).toBe(200);
+    expect(freshness?.status).toBe("warn");
+    expect(freshness?.detail).toContain("2026-11-21");
+    expect(freshness?.detail).toContain("2 ngày");
+  });
+
+  it("bản chụp trễ tới ngưỡng fail → snapshot-freshness fail, health 503", async () => {
+    // Monitor chỉ nhìn status code: trễ ≥ 3 ngày phải là 503, nếu không job
+    // chốt chết sẽ không bao giờ được báo.
     readSnapshotFreshness.mockResolvedValue({
       tipDay: "2026-11-18",
       expectedDay: "2026-11-23",
@@ -175,10 +198,29 @@ describe("GET /api/health/track-record — snapshot", () => {
     const body = (await response.json()) as Body;
     const freshness = body.checks.find((check) => check.id === "snapshot-freshness");
 
-    expect(response.status).toBe(200);
-    expect(freshness?.status).toBe("warn");
+    expect(response.status).toBe(503);
+    expect(body.ok).toBe(false);
+    expect(freshness?.status).toBe("fail");
     expect(freshness?.detail).toContain("2026-11-18");
     expect(freshness?.detail).toContain("5 ngày");
+    expect(freshness?.detail).toContain("đã ngừng chạy");
+  });
+
+  it("đúng ngưỡng fail (3 ngày) → fail", async () => {
+    readSnapshotFreshness.mockResolvedValue({
+      tipDay: "2026-11-20",
+      expectedDay: "2026-11-23",
+      ageDays: 3,
+      maxAgeDays: 1,
+      stale: true,
+    });
+
+    const response = await GET();
+    const body = (await response.json()) as Body;
+    const freshness = body.checks.find((check) => check.id === "snapshot-freshness");
+
+    expect(response.status).toBe(503);
+    expect(freshness?.status).toBe("fail");
   });
 
   it("không đọc được bảng chụp (thiếu migration) → fail", async () => {

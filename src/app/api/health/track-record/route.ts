@@ -6,6 +6,7 @@ import {
   readSnapshotDayStatus,
   readSnapshotFreshness,
 } from "@/lib/backtest/snapshot-store";
+import { SNAPSHOT_STALE_FAIL_DAYS } from "@/lib/backtest/snapshot";
 import { getBusinessDate, getYesterdayBusinessDate } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
@@ -190,10 +191,15 @@ export async function GET() {
   try {
     const latest = await readSnapshotFreshness({ today });
     if (latest.stale) {
+      // `stale` (trễ hơn `maxAgeDays`) chỉ là warn: một lượt refresh trượt là
+      // chuyện thường. Nhưng uptime monitor thường chỉ nhìn status code, nên
+      // trễ tới ngưỡng fail phải trả 503 — nếu không, job chốt chết vẫn báo
+      // "healthy" mãi và không ai biết.
+      const dead = (latest.ageDays ?? 0) >= SNAPSHOT_STALE_FAIL_DAYS;
       checks.push({
         id: "snapshot-freshness",
-        status: "warn",
-        detail: `Bản chụp mới nhất là ${latest.tipDay}, trong khi ngày đã đóng gần nhất là ${latest.expectedDay} (${latest.ageDays} ngày, ngưỡng ${latest.maxAgeDays}) — refresh/chốt có thể đã ngừng chạy.`,
+        status: dead ? "fail" : "warn",
+        detail: `Bản chụp mới nhất là ${latest.tipDay}, trong khi ngày đã đóng gần nhất là ${latest.expectedDay} (${latest.ageDays} ngày, ngưỡng ${latest.maxAgeDays}${dead ? `, fail từ ${SNAPSHOT_STALE_FAIL_DAYS} ngày` : ""}) — refresh/chốt ${dead ? "đã ngừng chạy" : "có thể đã ngừng chạy"}.`,
       });
     } else if (latest.tipDay === null) {
       checks.push({
