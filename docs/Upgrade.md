@@ -150,8 +150,11 @@ bổ sung vào `.env.example` dạng comment kèm default: `SCHEDULER_TIMEOUT`,
 `.env` thật ở VPS (không chạy trong CI vì CI không có `.env`): `AUTH_SECRET` ≥ 32 ký tự,
 `TEST_DATABASE_URL` không trỏ DB production, `PRODUCTION_ALLOWED_HOSTS` là hostname trần, số nằm
 trong khoảng code clamp, giá trị placeholder còn sót từ template (`gsk_your-…`, `your-api-key`,
-`changeme`, `xxx`, `<...>`, `sk-ant-...`), cờ boolean phải là `true/false/1/0/yes/no/on/off` —
-bộ literal code thật parse, nên `enable`/`2` làm cờ rơi về default trong im lặng — và so **tên** key
+`changeme`, `xxx` khi đứng riêng, `<...>` kể cả nằm giữa giá trị như `<output của: …>`, `sk-ant-...`),
+và cờ boolean được so với **cách code thật hiểu từng key**: `flag()`/pydantic Settings nhận đủ 8
+literal, còn `SQ_TEST_MODE`, `SQUARE_LLM_ENABLED`, `LLM_PERSIST`, `CATALYST_LLM_ENABLED`… chỉ so
+token chính xác — nên `SQ_TEST_MODE=true` hay `CATALYST_LLM_ENABLED=false` bị báo "ngược ý định"
+thay vì lọt, còn `2`/`enable` bị báo là không phải giá trị bật/tắt. Ngoài ra so **tên** key
 với `.env.example` (key lạ/typo, key trùng, key bắt buộc thiếu). Giá trị được tách đúng như
 dotenv trước khi kiểm — bỏ `#…` cuối dòng (kể cả không có dấu cách trước `#`) và phần sau quote
 đóng, nên `SCHEDULER_HOUR=6 # ghi chú` vẫn là số, còn comment không cộng vào độ dài

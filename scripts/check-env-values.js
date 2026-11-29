@@ -21,11 +21,12 @@
  *      `changeme`, `xxx`, `<...>`, `sk-ant-...`, `placeholder`/`dummy`/`fake`/`todo`.
  *      Một key cấu hình mang giá trị mẫu thường "chạy được" nhưng gọi provider sai
  *      (401 lặng lẽ), nên nó là lỗi chứ không phải ghi chú. Soi mọi giá trị không rỗng.
- *   6. Biến boolean — lấy danh sách BOOLEAN_KEYS từ code thật, chỉ nhận
- *      true/false/1/0/yes/no/on/off (đúng bộ code parse: `flag()` trong
- *      `src/lib/settings/radar-config.ts`, `llm/settings.ts`, `grounding.ts`,
- *      `backtest/digest.ts`, và bool của pydantic Settings). Giá trị khác
- *      (`enable`, `2`, `t`) khiến cờ rơi về default trong im lặng → lỗi.
+ *   6. Biến boolean — bảng BOOLEAN_PARSERS chép đúng cách code hiểu *từng* key.
+ *      `flag()`/pydantic Settings nhận đủ true/false/1/0/yes/no/on/off; còn
+ *      `SQ_TEST_MODE`, `SQUARE_LLM_ENABLED`, `LLM_PERSIST`, `CATALYST_LLM_ENABLED`…
+ *      chỉ so token chính xác (`=== "1"` / `!== "0"`). Lỗi khi giá trị nằm ngoài 8
+ *      literal, hoặc khi code đọc nó **ngược chiều** với ý người viết
+ *      (`CATALYST_LLM_ENABLED=false` vẫn bật) — cả hai đều "chạy được" mà sai im lặng.
  *
  * Giá trị được tách đúng như dotenv trước khi kiểm: bỏ comment `#…` cuối dòng (kể cả khi
  * không có dấu cách trước `#`), bỏ phần sau quote đóng (`AUTH_SECRET="…" # ghi chú`),
@@ -95,36 +96,43 @@ const NUMERIC_RANGES = {
 };
 const NUMERIC_SUFFIX = /_(?:MINUTES|HOURS|SECONDS|MS|TIMEOUT|PER_MIN|PER_HOUR)$/;
 
-/**
- * Biến boolean đọc bởi code (không suy ra từ tên `_ENABLED` để tránh báo nhầm key
- * chuỗi như `LLM_CANARY_SKIP`): `flag()` của radar-config, `llmConfigForcedEnv`,
- * `repairEnabled`, `digestEnabled`, `LLM_PERSIST/LLM_SQUARE_JSON/LLM_CANARY_*`,
- * `SQUARE_LLM_ENABLED`, `RADAR_LLM_ENABLED/RADAR_DEMO/RADAR_TRUST_XFF`, `SQ_TEST_MODE`,
- * và các field bool của `backend/config.py`.
- */
-const BOOLEAN_KEYS = new Set([
-  "SCHEDULER_ENABLED",
-  "SCHEDULER_MOVERS_ENABLED",
-  "SCHEDULER_P3_ENABLED",
-  "SCHEDULER_CATALYST_ENABLED",
-  "SQUARE_LLM_ENABLED",
-  "SQ_TEST_MODE",
-  "LLM_FORCE_ENV",
-  "LLM_SQUARE_JSON",
-  "LLM_PERSIST",
-  "LLM_BREAKER_TEST",
-  "LLM_CANARY_ENABLED",
-  "LLM_CANARY_PREFLIGHT",
-  "LLM_GROUNDING_REPAIR",
-  "RADAR_LLM_ENABLED",
-  "RADAR_DEMO",
-  "RADAR_TRUST_XFF",
-  "CATALYST_LLM_ENABLED",
-  "BT_DIGEST_ENABLED",
-]);
+/** Bộ literal quen thuộc; code chỉ so sau khi lowercase + trim. */
+const ON_LITERALS = ["1", "true", "yes", "on"];
+const OFF_LITERALS = ["0", "false", "no", "off"];
 
-/** Bộ literal mà code thật chấp nhận (mọi chỗ đều lowercase trước khi so). */
-const BOOLEAN_VALUES = new Set(["true", "false", "1", "0", "yes", "no", "on", "off"]);
+/** Giá trị hiệu dụng (true = bật) mà code suy ra từ một literal. */
+const onWhen = (...literals) => (value) => literals.includes(value);
+const offWhen = (...literals) => (value) => !literals.includes(value);
+
+/**
+ * Cách code thật hiểu từng biến bật/tắt, kèm mô tả literal nó thực sự nhận. Không suy
+ * từ tên `_ENABLED` (sẽ báo nhầm key chuỗi như `LLM_CANARY_SKIP`).
+ *   - `flag()` (radar-config, dashboard) và pydantic Settings: đủ 8 literal.
+ *   - `process.env.X === "1"` → chỉ "1" là bật; "true"/"yes"/"on" bị đọc là TẮT.
+ *   - `process.env.X !== "0"` → chỉ "0" là tắt; "false"/"no"/"off" vẫn BẬT.
+ */
+const BOOLEAN_PARSERS = {
+  SCHEDULER_ENABLED: onWhen(...ON_LITERALS),
+  SCHEDULER_MOVERS_ENABLED: onWhen(...ON_LITERALS),
+  SCHEDULER_P3_ENABLED: onWhen(...ON_LITERALS),
+  SCHEDULER_CATALYST_ENABLED: onWhen(...ON_LITERALS),
+  RADAR_LLM_ENABLED: onWhen(...ON_LITERALS),
+  RADAR_DEMO: onWhen(...ON_LITERALS),
+  BT_DIGEST_ENABLED: onWhen(...ON_LITERALS),
+
+  SQ_TEST_MODE: onWhen("1"),
+  LLM_SQUARE_JSON: onWhen("1"),
+  LLM_BREAKER_TEST: onWhen("1"),
+  LLM_CANARY_PREFLIGHT: onWhen("1"),
+  RADAR_TRUST_XFF: onWhen("1"),
+  LLM_GROUNDING_REPAIR: onWhen("1", "true", "on"),
+  LLM_FORCE_ENV: onWhen("1", "true", "yes"),
+
+  LLM_PERSIST: offWhen("0"),
+  LLM_CANARY_ENABLED: offWhen("0"),
+  CATALYST_LLM_ENABLED: offWhen("0"),
+  SQUARE_LLM_ENABLED: offWhen("false"),
+};
 
 /**
  * Dấu hiệu giá trị mẫu còn sót từ `.env.example`/template. Chỉ mô tả loại placeholder
@@ -135,7 +143,8 @@ const PLACEHOLDER_PATTERNS = [
   { label: "dạng <...> (chỗ cần dán output)", test: /<[^<>\r\n]*>/ },
   { label: "your-… (giá trị mẫu)", test: /(?:^|[-_.])your(?:[-_.]|$)/i },
   { label: "changeme/change-me/replace-me", test: /(?:change|replace)[-_ ]?me/i },
-  { label: "xxx", test: /x{3,}/i },
+  // Chỉ bắt khi đứng riêng (`123:xxx`, `sk-xxx`), không bắt giữa chuỗi base64 (`QUJDxxx`).
+  { label: "xxx", test: /(?:^|[^A-Za-z0-9])x{3,}(?:[^A-Za-z0-9]|$)/i },
   { label: "placeholder/dummy/fake/todo", test: /(?:^|[-_.])(?:placeholder|dummy|fake|todo)(?:[-_.]|$)/i },
   { label: "chuỗi bị cắt bằng …", test: /\.{3,}/ },
 ];
@@ -291,9 +300,15 @@ function checkPlaceholders(entries, report) {
 
 function checkBooleans(entries, report) {
   for (const [key, entry] of entries) {
-    if (!BOOLEAN_KEYS.has(key) || !isSet(entry.value)) continue;
-    if (!BOOLEAN_VALUES.has(entry.value.trim().toLowerCase())) {
+    const effective = BOOLEAN_PARSERS[key];
+    if (!effective || !isSet(entry.value)) continue;
+
+    const raw = entry.value.trim().toLowerCase();
+    const intent = ON_LITERALS.includes(raw) ? true : OFF_LITERALS.includes(raw) ? false : null;
+    if (intent === null) {
       report.error(key, entry, "không phải giá trị bật/tắt (true/false/1/0/yes/no/on/off)");
+    } else if (effective(raw) !== intent) {
+      report.error(key, entry, `code đọc là ${effective(raw) ? "BẬT" : "TẮT"} — ngược ý định`);
     }
   }
 }
