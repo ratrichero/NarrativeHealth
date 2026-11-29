@@ -149,8 +149,14 @@ bổ sung vào `.env.example` dạng comment kèm default: `SCHEDULER_TIMEOUT`,
 **Kiểm giá trị (2026-11-27):** `npm run check:env-values` → `scripts/check-env-values.js`, dùng trên
 `.env` thật ở VPS (không chạy trong CI vì CI không có `.env`): `AUTH_SECRET` ≥ 32 ký tự,
 `TEST_DATABASE_URL` không trỏ DB production, `PRODUCTION_ALLOWED_HOSTS` là hostname trần, số nằm
-trong khoảng code clamp, và so **tên** key với `.env.example` (key lạ/typo, key trùng, key bắt buộc
-thiếu). Output chỉ có tên key + số dòng, không bao giờ in giá trị. Xem §4 của
+trong khoảng code clamp, giá trị placeholder còn sót từ template (`gsk_your-…`, `your-api-key`,
+`changeme`, `xxx`, `<...>`, `sk-ant-...`), cờ boolean phải là `true/false/1/0/yes/no/on/off` —
+bộ literal code thật parse, nên `enable`/`2` làm cờ rơi về default trong im lặng — và so **tên** key
+với `.env.example` (key lạ/typo, key trùng, key bắt buộc thiếu). Giá trị được tách đúng như
+dotenv trước khi kiểm — bỏ `#…` cuối dòng (kể cả không có dấu cách trước `#`) và phần sau quote
+đóng, nên `SCHEDULER_HOUR=6 # ghi chú` vẫn là số, còn comment không cộng vào độ dài
+`AUTH_SECRET`; `#` nằm trong quote vẫn là dữ liệu. Output chỉ có tên key + số dòng, không bao
+giờ in giá trị. Xem §4 của
 `docs/VPS_ENV_CHECKLIST.md`.
 Allowlist nằm ngay trong script kèm lý do; mục không còn ai đọc bị báo `stale-allowlist`.
 

@@ -17,6 +17,20 @@
  *   4. Số trong khoảng — bảng NUMERIC_RANGES chép từ clamp trong code / comment của
  *      `.env.example`; mọi key hậu tố `_MINUTES/_HOURS/_SECONDS/_MS/_TIMEOUT/_PER_MIN/
  *      _PER_HOUR` còn lại chỉ cần là số ≥ 0 (0 = tắt).
+ *   5. Giá trị placeholder còn sót từ template — `gsk_your-…`, `your-api-key`,
+ *      `changeme`, `xxx`, `<...>`, `sk-ant-...`, `placeholder`/`dummy`/`fake`/`todo`.
+ *      Một key cấu hình mang giá trị mẫu thường "chạy được" nhưng gọi provider sai
+ *      (401 lặng lẽ), nên nó là lỗi chứ không phải ghi chú. Soi mọi giá trị không rỗng.
+ *   6. Biến boolean — lấy danh sách BOOLEAN_KEYS từ code thật, chỉ nhận
+ *      true/false/1/0/yes/no/on/off (đúng bộ code parse: `flag()` trong
+ *      `src/lib/settings/radar-config.ts`, `llm/settings.ts`, `grounding.ts`,
+ *      `backtest/digest.ts`, và bool của pydantic Settings). Giá trị khác
+ *      (`enable`, `2`, `t`) khiến cờ rơi về default trong im lặng → lỗi.
+ *
+ * Giá trị được tách đúng như dotenv trước khi kiểm: bỏ comment `#…` cuối dòng (kể cả khi
+ * không có dấu cách trước `#`), bỏ phần sau quote đóng (`AUTH_SECRET="…" # ghi chú`),
+ * và giữ nguyên `#` nằm trong quote. Nhờ vậy `SCHEDULER_HOUR=6 # …` vẫn là số 6 chứ
+ * không bị báo "không phải số", còn comment không cộng vào độ dài `AUTH_SECRET`.
  *
  * Chế độ so tên key (`--keys`, mặc định bật cùng chế độ giá trị):
  *   - key có trong `.env` mà `.env.example` không nhắc tới → drift/typo trên máy chủ;
@@ -81,6 +95,51 @@ const NUMERIC_RANGES = {
 };
 const NUMERIC_SUFFIX = /_(?:MINUTES|HOURS|SECONDS|MS|TIMEOUT|PER_MIN|PER_HOUR)$/;
 
+/**
+ * Biến boolean đọc bởi code (không suy ra từ tên `_ENABLED` để tránh báo nhầm key
+ * chuỗi như `LLM_CANARY_SKIP`): `flag()` của radar-config, `llmConfigForcedEnv`,
+ * `repairEnabled`, `digestEnabled`, `LLM_PERSIST/LLM_SQUARE_JSON/LLM_CANARY_*`,
+ * `SQUARE_LLM_ENABLED`, `RADAR_LLM_ENABLED/RADAR_DEMO/RADAR_TRUST_XFF`, `SQ_TEST_MODE`,
+ * và các field bool của `backend/config.py`.
+ */
+const BOOLEAN_KEYS = new Set([
+  "SCHEDULER_ENABLED",
+  "SCHEDULER_MOVERS_ENABLED",
+  "SCHEDULER_P3_ENABLED",
+  "SCHEDULER_CATALYST_ENABLED",
+  "SQUARE_LLM_ENABLED",
+  "SQ_TEST_MODE",
+  "LLM_FORCE_ENV",
+  "LLM_SQUARE_JSON",
+  "LLM_PERSIST",
+  "LLM_BREAKER_TEST",
+  "LLM_CANARY_ENABLED",
+  "LLM_CANARY_PREFLIGHT",
+  "LLM_GROUNDING_REPAIR",
+  "RADAR_LLM_ENABLED",
+  "RADAR_DEMO",
+  "RADAR_TRUST_XFF",
+  "CATALYST_LLM_ENABLED",
+  "BT_DIGEST_ENABLED",
+]);
+
+/** Bộ literal mà code thật chấp nhận (mọi chỗ đều lowercase trước khi so). */
+const BOOLEAN_VALUES = new Set(["true", "false", "1", "0", "yes", "no", "on", "off"]);
+
+/**
+ * Dấu hiệu giá trị mẫu còn sót từ `.env.example`/template. Chỉ mô tả loại placeholder
+ * trong thông báo, không bao giờ in giá trị.
+ */
+const PLACEHOLDER_PATTERNS = [
+  // Bắt cả marker nằm giữa giá trị: `KEY=<output của: openssl rand -hex 32>`.
+  { label: "dạng <...> (chỗ cần dán output)", test: /<[^<>\r\n]*>/ },
+  { label: "your-… (giá trị mẫu)", test: /(?:^|[-_.])your(?:[-_.]|$)/i },
+  { label: "changeme/change-me/replace-me", test: /(?:change|replace)[-_ ]?me/i },
+  { label: "xxx", test: /x{3,}/i },
+  { label: "placeholder/dummy/fake/todo", test: /(?:^|[-_.])(?:placeholder|dummy|fake|todo)(?:[-_.]|$)/i },
+  { label: "chuỗi bị cắt bằng …", test: /\.{3,}/ },
+];
+
 /** Hostname trần, cho phép wildcard ở nhãn đầu: `example.com`, `*.example.com`, `10.0.0.1`. */
 const HOSTNAME = /^(?:\*\.)?[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/;
 
@@ -92,16 +151,31 @@ function readText(file) {
   }
 }
 
-/** Bỏ quote bao ngoài; không cắt comment cuối dòng (dotenv cũng không cắt). */
-function unquote(raw) {
-  if (raw.length < 2) return raw;
-  const first = raw[0];
-  const last = raw[raw.length - 1];
-  if ((first === '"' || first === "'") && last === first) {
-    const inner = raw.slice(1, -1);
-    return first === '"' ? inner.replace(/\\n/g, "\n") : inner;
+/**
+ * Tách giá trị đúng như dotenv (`dotenv/lib/main.js`):
+ *   `KEY=abc # chú thích`   → `abc`   (không quote: cắt ở `#` đầu tiên)
+ *   `KEY=abc#def`           → `abc`   (dotenv cũng vậy — muốn giữ `#` thì phải quote)
+ *   `KEY="abc" # chú thích` → `abc`   (phần sau quote đóng bị bỏ)
+ *   `KEY='a#b'`             → `a#b`   (trong quote là dữ liệu)
+ * Nếu thiếu quote đóng thì coi như không quote — giống regex của dotenv.
+ */
+function parseValue(raw) {
+  const text = raw.trim();
+  const first = text[0];
+  if (text.length > 1 && (first === '"' || first === "'" || first === "`")) {
+    for (let i = 1; i < text.length; i++) {
+      if (text[i] === "\\") {
+        i++; // ký tự sau backslash không thể là quote đóng
+        continue;
+      }
+      if (text[i] === first) {
+        const inner = text.slice(1, i);
+        return first === "'" ? inner : inner.replace(/\\n/g, "\n");
+      }
+    }
   }
-  return raw;
+  const hash = text.indexOf("#");
+  return (hash === -1 ? text : text.slice(0, hash)).trim();
 }
 
 /** Map key → { value, line }; trùng key thì dòng cuối thắng (đúng như dotenv). */
@@ -115,7 +189,7 @@ function parseEnvFile(text) {
     if (entries.has(key)) {
       duplicates.push({ key, lines: [entries.get(key).line, index + 1] });
     }
-    entries.set(key, { value: unquote(match[2].trim()), line: index + 1 });
+    entries.set(key, { value: parseValue(match[2]), line: index + 1 });
   });
   return { entries, duplicates };
 }
@@ -204,6 +278,24 @@ function checkAllowedHosts(entries, report) {
       else if (/\s/.test(host)) report.error("PRODUCTION_ALLOWED_HOSTS", entry, `${at} chứa khoảng trắng`);
       else if (!HOSTNAME.test(host)) report.error("PRODUCTION_ALLOWED_HOSTS", entry, `${at} không phải hostname`);
     });
+}
+
+/** Soi mọi giá trị không rỗng: một key còn giá trị mẫu là lỗi cấu hình, không phải ghi chú. */
+function checkPlaceholders(entries, report) {
+  for (const [key, entry] of entries) {
+    if (!isSet(entry.value)) continue;
+    const hit = PLACEHOLDER_PATTERNS.find((pattern) => pattern.test.test(entry.value.trim()));
+    if (hit) report.error(key, entry, `còn là giá trị placeholder ${hit.label}`);
+  }
+}
+
+function checkBooleans(entries, report) {
+  for (const [key, entry] of entries) {
+    if (!BOOLEAN_KEYS.has(key) || !isSet(entry.value)) continue;
+    if (!BOOLEAN_VALUES.has(entry.value.trim().toLowerCase())) {
+      report.error(key, entry, "không phải giá trị bật/tắt (true/false/1/0/yes/no/on/off)");
+    }
+  }
 }
 
 function checkNumbers(entries, report) {
@@ -321,6 +413,8 @@ function main() {
     checkTestDatabase(entries, report);
     checkAllowedHosts(entries, report);
     checkNumbers(entries, report);
+    checkPlaceholders(entries, report);
+    checkBooleans(entries, report);
   }
   if (options.keys) {
     checkKeys(entries, duplicates, exampleText, isProduction, report);
