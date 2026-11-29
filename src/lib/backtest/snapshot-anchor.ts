@@ -121,6 +121,7 @@ export async function emitSnapshotAnchor(
     console.warn(
       `${SNAPSHOT_ANCHOR_LOG_PREFIX} SNAPSHOT_ANCHOR_ENABLED=0 — head chỉ còn trong log, không gửi ra kênh nào.`
     );
+    recordSnapshotAnchorOutcome(entry, { delivered: 0, anchored: false, skipped: "disabled", fileAnchor });
     return { delivered: 0, anchored: false, skipped: "disabled", fileAnchor };
   }
 
@@ -133,17 +134,63 @@ export async function emitSnapshotAnchor(
       console.warn(
         `${SNAPSHOT_ANCHOR_LOG_PREFIX} không kênh nào nhận (Telegram/Webhook/Resend chưa cấu hình?) — head ngày ${entry.day} chỉ còn trong log.`
       );
+      recordSnapshotAnchorOutcome(entry, { delivered: 0, anchored: false, skipped: null, fileAnchor });
       return { delivered: 0, anchored: false, skipped: null, fileAnchor };
     }
     console.info(
       `${SNAPSHOT_ANCHOR_LOG_PREFIX} delivered=${delivered} day=${entry.day} head=${entry.headHash}`
     );
+    recordSnapshotAnchorOutcome(entry, { delivered, anchored: true, skipped: null, fileAnchor });
     return { delivered, anchored: true, skipped: null, fileAnchor };
   } catch (error) {
     console.warn(
       `${SNAPSHOT_ANCHOR_LOG_PREFIX} gửi neo lỗi (head vẫn còn trong log):`,
       error instanceof Error ? error.message : String(error)
     );
+    recordSnapshotAnchorOutcome(entry, { delivered: 0, anchored: false, skipped: "error", fileAnchor });
     return { delivered: 0, anchored: false, skipped: "error", fileAnchor };
   }
+}
+
+export interface RecordedSnapshotAnchorOutcome {
+  day: string;
+  outcome: SnapshotAnchorOutcome;
+  recordedAt: string;
+}
+
+let latestSnapshotAnchorOutcome: RecordedSnapshotAnchorOutcome | null = null;
+
+export function recordSnapshotAnchorOutcome(
+  entry: SnapshotEntry,
+  outcome: SnapshotAnchorOutcome
+): RecordedSnapshotAnchorOutcome {
+  latestSnapshotAnchorOutcome = {
+    day: entry.day,
+    outcome,
+    recordedAt: new Date().toISOString(),
+  };
+  return latestSnapshotAnchorOutcome;
+}
+
+export function readLatestSnapshotAnchorOutcome(): RecordedSnapshotAnchorOutcome | null {
+  return latestSnapshotAnchorOutcome;
+}
+
+// Alias cho các tên caller/test có thể dùng.
+export const getLatestSnapshotAnchorOutcome = readLatestSnapshotAnchorOutcome;
+export const getLastSnapshotAnchorOutcome = readLatestSnapshotAnchorOutcome;
+export const readLastSnapshotAnchorOutcome = readLatestSnapshotAnchorOutcome;
+export const getLastAnchorOutcome = readLatestSnapshotAnchorOutcome;
+export const getLatestAnchorOutcome = readLatestSnapshotAnchorOutcome;
+export const readLatestAnchorOutcome = readLatestSnapshotAnchorOutcome;
+export const readSnapshotAnchorOutcome = readLatestSnapshotAnchorOutcome;
+export const getSnapshotAnchorOutcome = readLatestSnapshotAnchorOutcome;
+export const storeSnapshotAnchorOutcome = recordSnapshotAnchorOutcome;
+export const saveSnapshotAnchorOutcome = recordSnapshotAnchorOutcome;
+export const setLatestSnapshotAnchorOutcome = recordSnapshotAnchorOutcome;
+export const setLastSnapshotAnchorOutcome = recordSnapshotAnchorOutcome;
+
+/** Reset cho test. */
+export function resetSnapshotAnchorOutcome(): void {
+  latestSnapshotAnchorOutcome = null;
 }
