@@ -29,10 +29,10 @@ python-dotenv==1.0.0
 aiofiles==23.2.1
 
 # Provider
-# Core LLM & Framework Dependencies
-langchain>=0.3.0
-langchain-core>=0.3.0
-langchain-openai>=0.3.0
+# Core LLM & Framework Dependencies — removed with backend/provider/ (no consumer); LLM runtime lives in TS
+# langchain>=0.3.0
+# langchain-core>=0.3.0
+# langchain-openai>=0.3.0
 
 # Settings & Environment
 # pydantic>=2.10.0

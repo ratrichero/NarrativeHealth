@@ -12,8 +12,7 @@
  *        - Python: `os.getenv("KEY")`, `os.environ.get("KEY")`, `os.environ["KEY"]`
  *          (backend/ đọc thẳng env ngoài pydantic Settings — ví dụ
  *          `PRODUCTION_ALLOWED_HOSTS`).
- *        - pydantic Settings: mọi field trong `backend/config.py` và
- *          `backend/provider/config.py` là một env read (tên field → KEY, tôn trọng
+ *        - pydantic Settings: mọi field trong `backend/config.py` là một env read (tên field → KEY, tôn trọng
  *          `alias` và `env_prefix`). Field khai báo mà không ai dùng vẫn là read,
  *          nhưng vẫn bị tính là dead-key ở chiều ngược lại.
  *
@@ -38,7 +37,7 @@ const path = require("node:path");
 const ROOT = path.resolve(__dirname, "..");
 
 /** File khai báo pydantic Settings — mỗi field là một env read của backend. */
-const SETTINGS_FILES = ["backend/config.py", "backend/provider/config.py"];
+const SETTINGS_FILES = ["backend/config.py"];
 
 /**
  * Biến được phép KHÔNG có key trong `.env.example`, hoặc chỉ test/script đọc, kèm lý do. Mỗi mục

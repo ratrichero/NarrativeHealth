@@ -120,7 +120,7 @@ CI ở job `env-drift`. Ba loại lỗi, đúng những thứ vừa phải rà t
 Quy tắc đo (chi tiết ở header `scripts/check-env-drift.js`): consumer là `process.env.KEY`,
 `process.env["KEY"]`, `process.env[CONST]` (với `const CONST = "KEY"`), call site
 `helper("KEY")` của helper nội file nhận tên env rồi đọc `process.env[name]`, hoặc một field
-`Settings` (`backend/config.py`, `backend/provider/config.py`) có `settings.<field>` / `cfg.<field>`
+`Settings` (`backend/config.py`) có `settings.<field>` / `cfg.<field>`
 dùng thật. Key phải là token riêng (không khớp giữa một định danh dài hơn), và **dòng comment bị
 bỏ ở cả hai chiều**: key chỉ nằm trong comment không tính là có người dùng, cũng không tính là nơi
 đọc env. `docs/`, `README.md`, `.env*` không bao giờ là consumer.
@@ -140,8 +140,8 @@ field pydantic Settings là một chỗ đọc env (tên field → `FIELD_NAME`,
 `env_prefix`), nên thêm field mà quên `.env.example` là đỏ; ngoài Settings chỉ có
 `backend/main.py` (`PRODUCTION_ALLOWED_HOSTS`) và các script `backend/*_p3_*.py` (`DATABASE_URL`).
 
-**Mở rộng 2026-11-27:** guard đọc thêm pydantic Settings (`backend/config.py` +
-`backend/provider/config.py`), `process.env[CONST]`, và call site của helper nhận tên env (ví dụ
+**Mở rộng 2026-11-27:** guard đọc thêm pydantic Settings (`backend/config.py`),
+`process.env[CONST]`, và call site của helper nhận tên env (ví dụ
 `numberFromEnv("LLM_MAX_RETRIES")`). Lượt đầu bắt được 6 key backend đọc nhưng chưa document — đã
 bổ sung vào `.env.example` dạng comment kèm default: `SCHEDULER_TIMEOUT`,
 `SCHEDULER_MOVERS_ENABLED/HOUR/MINUTE`, `SCHEDULER_P3_ENABLED/INTERVAL_HOURS`.
@@ -3824,7 +3824,7 @@ docs/deploy-vps-domain.md                     — MỚI: runbook VPS/domain/pm2
   - Provider chain đọc từ env: `OPENAI_API_KEY`/`OPENAI_BASE_URL`/`MODEL_NAME`, `FALLBACK_OPENAI_*`, `FALLBACK2_OPENAI_*`.
   - Failover tự động khi HTTP lỗi / timeout 15s / trả rỗng / output fail validation; mọi tầng fail đều log `[SQ-LLM]` rõ ràng (hết fail im lặng).
   - Giữ nguyên: `buildLLMPrompt()`, `validateLLMOutput()` (whole-word check BUY/SELL/LONG/SHORT), template fallback, analytics `llm_used`.
-  - Cập nhật `production.ts`, `scripts/check-env.js` đọc `OPENAI_API_KEY` thay cho `GOOGLE_API_KEY`; `backend/provider/config.py` resolve `.env` từ project root bất kể cwd.
+  - Cập nhật `production.ts`, `scripts/check-env.js` đọc `OPENAI_API_KEY` thay cho `GOOGLE_API_KEY`.
 
 ### 2. Theo dõi provider tier cho từng bài post
 
@@ -3857,15 +3857,15 @@ docs/deploy-vps-domain.md                     — MỚI: runbook VPS/domain/pm2
 - **API** `GET /api/dashboard/top-recommendations`: top 3 coin tốt nhất theo composite ranking (health×0.4 + trend×0.35 + momentum×0.15 + scoreChange), kèm signal + reason từ recommendation engine, và setup Entry/TP/SL tính từ ATR_14 (cùng công thức với Square engine) + R:R + % gain/risk. Dùng "freshest date with data" — refresh mới luôn hiển thị ngay.
 - **UI** (`src/components/TopRecommendations.tsx`): 3 card trên dashboard (trên Narratives grid) hiển thị symbol, signal badge, hướng đọc (Bullish/Neutral/Bearish — advisory-only, không phải lệnh), health/change/price, khối Entry/TP/SL/R:R, chip metric nhanh (Trend/RSI/Funding/EMA20), reason từ rule engine, disclaimer. Section tự ẩn khi chưa có dữ liệu.
 
-### 7. Module Python LLM provider (chuẩn bị Hướng B cho P6)
+### 7. Module Python LLM provider (chuẩn bị Hướng B cho P6) — đã xoá
 
-- `backend/provider/config.py` + `backend/provider/llm.py`: LLM factory LangChain (`ChatOpenAI` + `with_fallbacks` 2 tầng), cấu hình qua pydantic-settings, hỗ trợ mọi OpenAI-compatible endpoint (OpenAI/Groq/DeepSeek/OpenRouter/Ollama/vLLM). Chưa wire vào pipeline nào — giữ cho P6 dùng trực tiếp không cần HTTP hop.
+- `backend/provider/` (config.py + llm.py) là module chết (`get_llm()` không consumer nào import), đã xoá. Env drift guard không còn đọc `backend/provider/config.py`; LLM runtime của app nằm ở TS (`src/lib/llm`).
 
 ### Files changed (SQ-BATCH-09-2026)
 
 ```
 .env.example, requirements.txt, scripts/check-env.js, scripts/test-square-image-upload.js (mới)
-backend/api/refresh.py, backend/provider/ (mới)
+backend/api/refresh.py (backend/provider/ đã xoá sau này)
 src/app/api/dashboard/route.ts, src/app/api/dashboard/top-recommendations/ (mới)
 src/app/api/admin/square/analytics/route.ts, src/app/square-analytics/page.tsx
 src/app/page.tsx, src/components/TopRecommendations.tsx (mới), src/components/NarrativeCard.tsx

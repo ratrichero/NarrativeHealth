@@ -48,9 +48,9 @@ Bot **không** đưa ra lệnh giao dịch — nhất quán với biên giới a
 | Phương án | Mô tả | Quyết định |
 |---|---|---|
 | **A — LLM core trong Next.js** | Dùng lại pattern provider chain của Square (Groq → hcnsec → OpenRouter) qua OpenAI-compatible API với function calling chuẩn | ✅ **Chọn cho v1** — 1 process duy nhất, streaming SSE đơn giản, không thêm dependency vận hành (bài học từ incident FastAPI self-lock) |
-| B — Python core qua FastAPI | FastAPI endpoint gọi `backend/provider/llm.py` (`get_llm()` LangChain), Next.js proxy sang | Giữ cho giai đoạn 2 nếu cần tool tính toán nặng (pandas/numpy). Không chạy song song với A ngay. |
+| B — Python core qua FastAPI | (đã loại bỏ module `backend/provider/` vì chưa có consumer; nếu cần Python LLM sau này, dựng lại từ TS provider chain) | Không dùng cho v1 |
 
-> **Về câu hỏi "có chạy nền Python được không":** CÓ — module `backend/provider/` đã là lõi LLM Python hoàn chỉnh (LangChain ChatOpenAI + multi-fallback). Nhưng cho v1, tool chỉ là query drizzle nên TS là lựa chọn tự nhiên; Python core chỉ đáng mở khi cần compute-heavy tools.
+> Module `backend/provider/` (LangChain ChatOpenAI + multi-fallback) đã bị xoá vì không có consumer nào import `get_llm()`; LLM runtime của app nằm ở TS. Nếu cần compute-heavy tools sau này, dựng lại từ provider chain hiện có.
 
 ---
 
