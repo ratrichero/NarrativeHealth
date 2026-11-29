@@ -152,9 +152,9 @@ bổ sung vào `.env.example` dạng comment kèm default: `SCHEDULER_TIMEOUT`,
 trong khoảng code clamp, giá trị placeholder còn sót từ template (`gsk_your-…`, `your-api-key`,
 `changeme`, `xxx` khi đứng riêng, `<...>` kể cả nằm giữa giá trị như `<output của: …>`, `sk-ant-...`),
 và cờ boolean được so với **cách code thật hiểu từng key**: `flag()`/pydantic Settings nhận đủ 8
-literal, còn `SQ_TEST_MODE`, `SQUARE_LLM_ENABLED`, `LLM_PERSIST`, `CATALYST_LLM_ENABLED`… chỉ so
-token chính xác — nên `SQ_TEST_MODE=true` hay `CATALYST_LLM_ENABLED=false` bị báo "ngược ý định"
-thay vì lọt, còn `2`/`enable` bị báo là không phải giá trị bật/tắt. Ngoài ra so **tên** key
+literal, còn `SQ_TEST_MODE`, `SQUARE_LLM_ENABLED`, `LLM_PERSIST`… chỉ so token chính xác — nên
+`SQ_TEST_MODE=true` bị báo "ngược ý định" thay vì lọt, còn `2`/`enable` bị báo là không phải giá
+trị bật/tắt. (`CATALYST_LLM_ENABLED` đã sửa về `flag()` nên không còn quirk.) Ngoài ra so **tên** key
 với `.env.example` (key lạ/typo, key trùng, key bắt buộc thiếu). Giá trị được tách đúng như
 dotenv trước khi kiểm — bỏ `#…` cuối dòng (kể cả không có dấu cách trước `#`) và phần sau quote
 đóng, nên `SCHEDULER_HOUR=6 # ghi chú` vẫn là số, còn comment không cộng vào độ dài

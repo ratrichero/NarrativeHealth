@@ -376,7 +376,7 @@ export function envRadarConfig(env: NodeJS.ProcessEnv = process.env): RadarRunti
     catalystTriggerVolumeZ: num("CATALYST_TRIGGER_VOLUME_Z", 2),
     catalystTriggerVolumeRatio: num("CATALYST_TRIGGER_VOLUME_RATIO", 2.2),
     catalystTriggerAbsChangePct: num("CATALYST_TRIGGER_ABS_CHANGE_PCT", 10),
-    catalystLlmEnabled: String(env.CATALYST_LLM_ENABLED ?? "1").toLowerCase() !== "0",
+    catalystLlmEnabled: flag("CATALYST_LLM_ENABLED", true),
     catalystLlmDailyLimit: num("CATALYST_LLM_DAILY_LIMIT", 200),
     catalystPerIpPerMin: Math.max(1, Math.floor(num("CATALYST_PER_IP_PER_MIN", 20))),
     catalystStaleCooldownHours: num("CATALYST_STALE_ALERT_COOLDOWN_HOURS", 6),

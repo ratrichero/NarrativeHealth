@@ -23,10 +23,10 @@
  *      (401 lặng lẽ), nên nó là lỗi chứ không phải ghi chú. Soi mọi giá trị không rỗng.
  *   6. Biến boolean — bảng BOOLEAN_PARSERS chép đúng cách code hiểu *từng* key.
  *      `flag()`/pydantic Settings nhận đủ true/false/1/0/yes/no/on/off; còn
- *      `SQ_TEST_MODE`, `SQUARE_LLM_ENABLED`, `LLM_PERSIST`, `CATALYST_LLM_ENABLED`…
- *      chỉ so token chính xác (`=== "1"` / `!== "0"`). Lỗi khi giá trị nằm ngoài 8
- *      literal, hoặc khi code đọc nó **ngược chiều** với ý người viết
- *      (`CATALYST_LLM_ENABLED=false` vẫn bật) — cả hai đều "chạy được" mà sai im lặng.
+ *      `SQ_TEST_MODE`, `SQUARE_LLM_ENABLED`, `LLM_PERSIST`… chỉ so token chính xác
+ *      (`=== "1"` / `!== "0"`). `CATALYST_LLM_ENABLED` đã sửa về `flag()` nên không
+ *      còn quirk. Lỗi khi giá trị nằm ngoài 8 literal, hoặc khi code đọc nó **ngược
+ *      chiều** với ý người viết (`SQ_TEST_MODE=true` vẫn tắt) — "chạy được" mà sai im lặng.
  *
  * Giá trị được tách đúng như dotenv trước khi kiểm: bỏ comment `#…` cuối dòng (kể cả khi
  * không có dấu cách trước `#`), bỏ phần sau quote đóng (`AUTH_SECRET="…" # ghi chú`),
@@ -130,7 +130,8 @@ const BOOLEAN_PARSERS = {
 
   LLM_PERSIST: offWhen("0"),
   LLM_CANARY_ENABLED: offWhen("0"),
-  CATALYST_LLM_ENABLED: offWhen("0"),
+  // flag() (radar-config): bật trên 1/true/yes/on, tắt trên 0/false/no/off.
+  CATALYST_LLM_ENABLED: onWhen(...ON_LITERALS),
   SQUARE_LLM_ENABLED: offWhen("false"),
 };
 
