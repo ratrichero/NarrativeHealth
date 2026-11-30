@@ -1738,6 +1738,12 @@ export const topRecommendationPicks = pgTable(
     metrics: jsonb("metrics"), // trend/volume/momentum/RSI/funding/priceVsEma20
     setupUnavailableReason: text("setup_unavailable_reason"),
     pickedAt: timestamp("picked_at").notNull().defaultNow(),
+    /**
+     * TRACK-01 ORIGIN-01 — ý định của lượt ghi: `live` (chạy đúng ngày dữ
+     * liệu) hay `backfill` (chạy bù cho ngày trước). NULL = hàng cũ trước
+     * migration 0039, phân loại bằng heuristic picked_at.
+     */
+    pickedOrigin: varchar("picked_origin", { length: 10 }),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
     // ─── BT-03: backtest lifecycle + stored results (written once) ───
     // PENDING → EVALUATED (TP1_WIN/TP2_WIN/SL_LOSS) | EXPIRED (NO_HIT) | SKIPPED (NO_SETUP)
@@ -1766,6 +1772,38 @@ export const topRecommendationPicks = pgTable(
 
 export type TopRecommendationPick = typeof topRecommendationPicks.$inferSelect;
 export type NewTopRecommendationPick = typeof topRecommendationPicks.$inferInsert;
+
+/**
+ * BT-10 — Kết quả settlement cho TỪNG horizon, append-only.
+ *
+ * `top_recommendation_picks` chỉ giữ kết quả của horizon đã chốt (auto-settle
+ * 14d), nên câu hỏi "setup này thắng ở 7d hay chỉ thắng ở 60d?" không trả lời
+ * được và không thể tính lại sau khi đổi horizon. Mỗi lần chốt ghi thêm một
+ * dòng cho từng horizon đã đóng window; giữ nguyên lịch sử, không UPDATE.
+ */
+export const backtestHorizonResults = pgTable(
+  "backtest_horizon_results",
+  {
+    id: serial("id").primaryKey(),
+    pickId: integer("pick_id")
+      .notNull()
+      .references(() => topRecommendationPicks.id, { onDelete: "cascade" }),
+    horizonDays: integer("horizon_days").notNull(),
+    outcome: varchar("outcome", { length: 20 }).notNull(),
+    exitR: real("exit_r"),
+    hitDay: integer("hit_day"),
+    entryFilled: boolean("entry_filled"),
+    runId: varchar("run_id", { length: 40 }),
+    evaluatedAt: timestamp("evaluated_at").notNull().defaultNow(),
+  },
+  (table) => [
+    unique("bt_horizon_results_unique").on(table.pickId, table.horizonDays),
+    index("bt_horizon_results_horizon_idx").on(table.horizonDays),
+  ]
+);
+
+export type BacktestHorizonResult = typeof backtestHorizonResults.$inferSelect;
+export type NewBacktestHorizonResult = typeof backtestHorizonResults.$inferInsert;
 
 // ==================== RADAR_BIAS_LOG (RADAR-BIAS-LOG) ====================
 // Append-only: mỗi lượt cohort ghi MỌI row của 3 snapshot (không chỉ cohort 12).
@@ -1929,3 +1967,22 @@ export const radarSubscribers = pgTable(
 
 export type RadarSubscriberRow = typeof radarSubscribers.$inferSelect;
 export type NewRadarSubscriber = typeof radarSubscribers.$inferInsert;
+
+// ==================== TRACK_RECORD_SNAPSHOTS (SNAPSHOT-02) ====================
+// Bản chụp công khai theo ngày, append-only. Mỗi dòng giữ hash của payload và
+// ``head_hash`` (neo để in ra ngoài). Xem src/lib/backtest/snapshot.ts.
+export const trackRecordSnapshots = pgTable(
+  "track_record_snapshots",
+  {
+    day: date("day").primaryKey(),
+    payloadHash: varchar("payload_hash", { length: 64 }).notNull(),
+    headHash: varchar("head_hash", { length: 64 }).notNull(),
+    metricsVersion: varchar("metrics_version", { length: 40 }).notNull(),
+    payload: jsonb("payload").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("track_record_snapshots_created_idx").on(table.createdAt)]
+);
+
+export type TrackRecordSnapshotRow = typeof trackRecordSnapshots.$inferSelect;
+export type NewTrackRecordSnapshot = typeof trackRecordSnapshots.$inferInsert;

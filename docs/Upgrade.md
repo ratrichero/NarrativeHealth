@@ -536,6 +536,91 @@ restart, 3 lệnh kiểm tra an toàn và rollback). Test: `src/lib/env/__tests_
 
 ## Ngày cập nhật: 2026-11-22
 
+---
+
+## SNAPSHOT-02 tiếp — phân biệt dòng cũ với payload bị sửa, watchdog, neo thứ hai (2026-11-26)
+
+Đợt này xử lý các điểm còn hở sau khi chốt SNAPSHOT-02 (`2860e71`). Không đổi API
+công khai theo hướng phá vỡ: mọi field mới là cộng thêm.
+
+- **Dòng chốt trước v2 không còn bị báo nhầm là bị sửa.** Bản trước băm MỌI payload
+  bằng tiền tố `v2|`, nên một dòng chốt theo luật v1 (payload trần, không có
+  `snapshot.capturedAt`) luôn "lệch hash" — health và `verify-snapshot` sẽ báo
+  `fail` đúng vào lúc cần phân biệt dòng cũ với dòng bị sửa tay. Thêm
+  `payloadSchemaVersion(payload)` (v1/v2 đọc từ chính payload) và
+  `snapshotPayloadHashAtVersion`; `snapshotPayloadMatches` băm theo phiên bản của
+  dòng. Sửa payload vẫn lệch (hash đã lưu sinh từ nội dung gốc), kể cả khi kẻ sửa
+  xoá luôn dấu chụp để "hạ" payload về v1.
+- **`schemaVersion` theo từng dòng.** `SnapshotEntry` mang `schemaVersion`; GET list
+  trả kèm, GET `/snapshots/<ngày>` trả `data.schemaVersion` (luật băm của chính
+  dòng). `scripts/verify-snapshot.mjs` dùng số này thay cho `hashRules.schemaVersion`
+  (luật của bản chốt mới) nên kiểm được cả hai thế hệ trong cùng một lượt.
+- **WATCHDOG-SNAPSHOT.** Check `snapshot-freshness` trong `/api/health/track-record`
+  chỉ đọc MỘT dòng mới nhất và đo `ngày đã đóng gần nhất − ngày bản chụp mới nhất`,
+  ngưỡng 1 ngày. Vì sao cần riêng: gap chỉ được tính trong lượt `/api/refresh`, nên
+  khi refresh chết thì không lượt nào chạy gap và mọi thứ vẫn im lặng cho tới khi có
+  người mở web. Hàm thuần `evaluateSnapshotFreshness` + `readSnapshotFreshness`.
+- **Neo thứ hai (file append-only).** `SNAPSHOT_ANCHOR_FILE` (tuỳ chọn): mỗi lượt
+  chốt ghi thêm một dòng `[SNAPSHOT-ANCHOR] day=… payloadHash=… head=…` vào file
+  ngoài DB. Cùng định dạng với log/tin nhắn nên `verify-snapshot.mjs --anchor-file`
+  đọc thẳng; lỗi ghi file không chặn việc chốt (`fileAnchor: "error"` trong outcome).
+- **Verify ngoài VPS.** `--require-anchor` biến "không có head neo ngoài" từ cảnh
+  báo thành lỗi (exit 1): lượt kiểm chạy ngoài máy chủ mà không đối chiếu được với
+  bản đã in ra ngoài thì không chứng minh thêm gì.
+- **Test:** `snapshot.test.ts` (v1/v2 + freshness), `snapshot-postgres.test.ts`
+  (dòng v1 chèn thẳng vào PGlite vẫn `payloadMatches: true`), `snapshot-anchor.test.ts`
+  (file neo, lỗi ghi file), `verify-snapshot.test.ts` (chuỗi v1, `--require-anchor`),
+  `health/track-record/__tests__/route.test.ts` (watchdog + gap).
+- **Chưa làm được trong đợt này (cần môi trường thật):** chạy migration 0040/0041 và
+  lượt chốt đầu trên production, đặt `SCHEDULER_CATALYST_TOKEN`/`SNAPSHOT_ANCHOR_FILE`
+  trên VPS, xác nhận bảng chụp rỗng trước khi migrate, và các phép đo preset/fill-aware
+  cần dữ liệu `top_recommendation_picks`. Runbook: `docs/SNAPSHOT-02_FIRST_SEAL_RUNBOOK.md`.
+
+---
+
+## TRACK-01 FORWARD-01 — tách bằng chứng forward khỏi lịch sử backfill (2026-11-22)
+
+Track record công khai trước đây trộn lẫn pick do hệ thống tạo đúng ngày với pick cũ
+được nạp lại (backfill) sau khi giá đã chạy — một lần backfill quá khứ có thể làm đẹp
+win rate mà người đọc không biết. `track-record-v7` tách hai phần bằng `picked_at`:
+
+- **Phân loại thuần** (`src/lib/backtest/track-record.ts`): một quy tắc duy nhất
+  `pickProvenance`, được `readTrackRecord` gọi một lần và gắn nhãn lên từng pick
+  (trang và file export dùng chung nhãn đó). Pick phải được ghi **từ mốc live trở đi** — mốc lấy từ env
+  `LIVE_SINCE` (`YYYY-MM-DD`, parse bằng `parseLiveSince`; sai định dạng thì bỏ qua,
+  không đoán), thiếu env thì suy từ `data_date` sớm nhất của pick forward. Mốc so trên
+  `picked_at` nên pick seed trước ngày live bị loại dù lag bằng 0. Thêm điều kiện lag:
+  `picked_at` lệch `data_date` ≤ `FORWARD_PICK_LAG_DAYS` (1 ngày, đủ cho job chạy sát
+  nửa đêm UTC) → `forward`; lệch nhiều hơn → `backfill` (kể cả backfill chạy sau mốc
+  live); thiếu `picked_at` → `unknown` (không chứng minh được là live nên không vào forward).
+- **API** (`/api/track-record`, export): thêm `data.split = { liveSince, liveSinceSource,
+  forwardPicks, backfilledPicks, unknownPicks, lagGraceDays, summary, benchmark, btc }`;
+  `liveSinceSource` = `env` (LIVE_SINCE cấu hình), `invalid-env` (env có nhưng sai định dạng,
+  đã bị bỏ qua) hoặc `derived` (suy từ picked_at). `summary`
+  hiện tại giữ nguyên nghĩa = **toàn bộ lịch sử** (gồm backfill); `split.summary` chỉ
+  tính pick forward, và `split.benchmark`/`split.btc` đo trên đúng cửa sổ các lệnh
+  forward (không dùng cửa sổ lịch sử), nên alpha forward là so sánh cùng kỳ thật.
+- **UI** `/track-record`: khối “Forward record — kể từ mốc live” đứng trên cùng, nêu mốc
+  live kèm nguồn (`LIVE_SINCE` cấu hình hay suy từ `picked_at`), số pick forward/backfill
+  bị loại, và hiện riêng **số lệnh / win rate (Wilson CI) / net R** kể từ live, cộng
+  drawdown và alpha kèm CI; dưới ngưỡng 30 lệnh / 5 episode thì ghi rõ *“Đang tích lũy,
+  chưa đủ mẫu”*. Các KPI cũ nằm dưới tiêu đề “Toàn bộ lịch sử (gồm pick backfill)”.
+  Phần Phương pháp giải thích quy tắc phân loại.
+- **ORIGIN-01 — nguồn gốc ghi lúc insert (`track-record-v8`)**: heuristic
+  `picked_at − data_date ≤ 1 ngày` không phân biệt được pick live thật với lượt chạy bù cho
+  ngày hôm trước (cả hai đều được ghi sáng hôm sau). `top_recommendation_picks` có thêm cột
+  `picked_origin` (`live` / `backfill`, migration `0039`) do `persistTopPicks` ghi **bắt buộc**;
+  route dashboard đánh dấu `live` chỉ khi `data_date` đúng ngày chạy, còn lại `backfill`.
+  Quy tắc: `backfill` **hạ** nhãn ngay (kể cả lag 0, kể cả thiếu `picked_at`); `live` vẫn phải
+  qua `LIVE_SINCE` + quy tắc lag — origin không bao giờ nâng một pick lên forward. CSV thêm
+  cột `picked_origin`, JSON có `pickedOrigin` từng trade.
+- **Triển khai**: chạy `drizzle/migrations/0039_pick_origin.sql` **trước** khi deploy code mới —
+  insert pick sẽ lỗi nếu cột chưa tồn tại. Migration idempotent (`ADD COLUMN IF NOT EXISTS`),
+  không DEFAULT nên không rewrite bảng.
+- **Không đổi lịch sử**: `picked_at` đã có từ 0031; hàng cũ `picked_origin = NULL` giữ nguyên
+  heuristic cũ nên không bị đổi nhãn hồi tố, và hàng cũ được migration gán
+  `picked_at = now()` vẫn tự nhiên rơi vào backfill.
+
 ## Sửa trộn mốc cluster base của radar (W7 follow-up, 2026-11-22)
 
 `clusterBaseCache` (W7) khoá `base|<minVolume>` với TTL 5 phút, nhưng `changePct`, composite và
@@ -1064,6 +1149,88 @@ ORDER BY l.bias, o.horizon;
   dueHorizons); `python3 -m py_compile backend/scheduler.py backend/config.py` OK.
   **Chưa chạy** với Postgres/Binance thật: chưa áp migration, chưa xem row dữ liệu
   hay outcome thật trên VPS.
+
+## RADAR-BIAS-STATE — nhãn sống, chống đuổi giá và cứu survivorship (2026-11-20)
+
+> Một phần của đợt này đã được thay ở mục **RADAR-REFINE** cuối tài liệu (bỏ
+timeline 7 ngày và carry survivorship, bỏ `atrPct1h`, alert gộp theo trạng thái,
+setup tách preset, hit-rate tách bucket/regime). Đọc mục cuối để lấy hành vi hiện tại.
+
+Lớp hiển thị + logic sau khi rà 2 case BREV/MMT. Mục tiêu: nhãn nói được
+“còn đúng đến bao giờ”, người đọc biết khi nào **không** nên vào, và coin rời
+top movers không còn bị xoá khỏi thống kê.
+
+- **Nền scoring (engine v3).**
+  - `computeMarketMetrics` thêm `atrPct4h` (nay là ATR duy nhất — `atrPct1h` đã bỏ);
+    mọi mốc vô hiệu và setup dùng ATR 4h, chỉ rơi về ATR ngày khi thiếu nến 4h.
+  - `invalidationFor` bắt buộc mốc cách giá ≥0.5 ATR 4h: exhaustion =
+    `max(high24h, giá + 0.5 ATR)` (trước đây đỉnh 24h cách 0% khi giá đang ở
+    đỉnh); continuation/breakout/accumulation = mốc dưới xa hơn giữa EMA20 1h và
+    `giá − 0.5 ATR`; breakdown/flush-bounce tương tự ở phía trên/dưới.
+  - `exhaustionCheck` đếm **phiếu độc lập** (đóng 1h dưới EMA20, OI ≤ −2%, lùi
+    ≥1 ATR 4h khỏi đỉnh) và chỉ xác nhận khi ≥2 phiếu; phiếu RSI đã bỏ vì làm
+    loãng điều kiện. Một mình OI giảm không còn đủ gọi “kiệt sức” (case MMT).
+  - `chaseRiskOf`: impulse extension ≥2.5 ATR hoặc move 24h ≥3.5 ATR → nhãn bị
+    gắn cờ “không đuổi giá”, `entryQuality` bị trừ và row không còn `actionable`.
+  - Gate `rangePosition ≥0.85` của gainer tăng từ −10 lên −16 điểm (BREV vẫn ra
+    “tiếp diễn” dù giá ở 100% range).
+  - `BIAS_ENGINE_VERSION` → `v3`.
+- **Setup.** `buildSetup` dùng SL 1 ATR, TP1 2 ATR, TP2 4 ATR (R:R 2 thay vì 1)
+  — nay là preset `swing4h`, chat tools vẫn dùng preset `legacy`; `RadarRow.setup`
+  dựng sẵn bằng ATR 4h và hiển thị Entry/TP1/SL/R:R ở bảng radar (desktop + card
+  mobile) lẫn drawer chi tiết.
+- **Trạng thái sống (`src/lib/market/bias-state.ts`).** `invalidationState` trả
+  `intact | near | hit | expired | none` kèm buffer % và TTL theo nhãn (kiệt
+  sức/bắt hồi 8h, breakout 12h, tiếp diễn/breakdown 18h, tích lũy 36h, neutral
+  6h). Ledger gần đây so giá hiện tại (map từ snapshot) với mốc lúc ghi để hiện
+  badge; nhãn quá TTL hiện “hết hạn”.
+- **Hit-rate cạnh nhãn.** Bảng radar đọc chung cache `track-record`, gắn chip
+  `24h x%` (chỉ khi ≥10 mẫu) cạnh tên nhãn; “Nhãn tin cậy” lọc theo hit-rate ≥50%.
+  Từ RADAR-REFINE chip tra đúng bucket volume + regime đang xem.
+- **Tách “để xem” / “để hành động”.** Segmented control trong bảng radar:
+  Tất cả · Để hành động (score ≥55, độ mới ≥40, không đuổi giá; nay thêm điều
+  kiện thanh khoản và snapshot không cũ) · Nhãn tin cậy.
+- **Cảnh báo vô hiệu cho watchlist.** Đã thay bằng `dispatchStateAlerts` (gộp
+  invalidation + entry-zone + missed-entry) ở RADAR-REFINE.
+- **Survivorship.** `carryTrackedRows` đã bị bỏ ở RADAR-REFINE: nó phụ thuộc
+  `getMoverDetail` (gọi Binance thêm cho 12 symbol mỗi cohort) và trộn tín hiệu
+  cũ vào ledger mà không có nhãn nguồn, làm hit-rate không so sánh được giữa các
+  đợt. Hệ quả đã biết: tín hiệu rời top movers không còn được chấm tiếp — đây là
+  hạn chế chấp nhận để đổi lấy số mẫu sạch và không gọi Binance thêm.
+- **“Vì sao” + legend.** Dòng lý do đầu tiên hiện ngay dưới nhãn (bảng + card),
+  kèm legend giải thích chip hit-rate, badge không đuổi giá và các trạng thái vô
+  hiệu (timeline đã bỏ ở RADAR-REFINE).
+- Files: `src/lib/market/{bias-state,scoring,metrics,setup,radar,alerts,track-record,bias-log}.ts`,
+  `src/app/radar/page.tsx`.
+- Test: `bias-state.test.ts` (5 trạng thái + TTL + trust + Wilson),
+  `alerts.test.ts` (chiều vô hiệu + dedupe), `scoring.test.ts` (≥2 phiếu, sàn
+  ATR), `setup.test.ts` (R:R 2). Chưa chạy với Postgres/Binance thật trong sandbox.
+
+## RADAR-BIAS-REVIEW — bảng chất lượng nhãn trong tab Radar & Catalyst (2026-11-20)
+
+Card **Chất lượng nhãn (radar_bias_log)** đọc trực tiếp log thay vì ledger dedupe,
+nên thấy được cả những lượt chấm không sinh tín hiệu mới.
+
+- `GET /api/admin/radar/bias-review?days=7|30|90` (admin session qua proxy AUTH-01).
+  Gộp bằng SQL, không kéo row thô về Node: `bias × horizon` → `n`, `wins`,
+  `avg_edge_pct`, `avg_relative_pct`; query thứ hai đếm `logs`/`flips`; query thứ
+  ba tự join LATERAL lấy **bias của lần chấm kế tiếp cùng symbol+side trong 4h**.
+- `avg_edge_pct` = return trung bình **theo đúng chiều nhãn**: bias giảm
+  (`exhaustion`, `breakdown`) được đổi dấu, nên số dương luôn là “nhãn đúng”.
+  `win` lấy từ `radar_bias_outcome` (đã bias-aware trong `evaluateHorizon`).
+- Ma trận chuyển nhãn: mỗi hàng `from`, mỗi cột `to` = số lần chấm kế tiếp ra nhãn
+  đó; cột **Đổi nhãn** = `(total − diagonal) / total`. Ô lệch tô amber để thấy ngay
+  nhãn nào hay bị lật.
+- Callout riêng **Kiệt sức → Tiếp diễn tăng trong 4h** (`afterExhaustion`): tỷ lệ
+  cao nghĩa là fade bị gọi khi trend còn nguyên — đúng dạng case MMT (0.23).
+- Giới hạn đã biết: chuỗi chuyển tiếp khoá theo `symbol|side`, coin đổi side
+  (gainer → loser) bắt đầu chuỗi mới nên chuyển tiếp qua side không xuất hiện;
+  row chưa tới hạn horizon chỉ có trong `logs`, không có trong bảng win-rate.
+- Files: `src/lib/market/bias-review.ts` (thuần + 3 query), route
+  `src/app/api/admin/radar/bias-review/route.ts`, card
+  `src/components/admin/RadarBiasReviewCard.tsx` render trong `RadarConfigSection`.
+- Test: `bias-review.test.ts` (gộp bias × horizon, bỏ horizon lạ/n=0, tách lật,
+  callout kiệt sức, clamp 1..90 ngày). Chưa chạy với Postgres thật trong sandbox.
 
 ## RADAR-LEDGER-BIAS — ghi lật bias trong ngày (2026-11-19)
 
@@ -4113,3 +4280,183 @@ với lịch chạy thực tế.
   UTC → `getBusinessDate()`; gom N+1 (watchlist, narrative detail); pool có
   timeout; xoá `drizzle/schema.ts` trùng lặp.
 - **Headers**: `poweredByHeader: false` + nosniff/frame-options/referrer/HSTS.
+
+## RADAR-REFINE — Setup theo khung, fill-aware, regime, tin cậy có CI (2026-11-20)
+
+Đợt này sửa các điểm làm hit-rate/tín hiệu radar lạc quan hoặc khó đọc, không đổi
+API public ngoài các field **thêm** (đều optional nên dữ liệu cũ vẫn đọc được).
+
+**Setup tách preset.** `src/lib/market/setup.ts` có `SETUP_PRESETS`: `legacy`
+(1.5/1.5/3 ATR, R:R 1 — giữ nguyên cho chat tools đang dùng) và `swing4h`
+(SL 1 ATR, TP1 2 ATR, TP2 4 ATR, R:R 2, tính trên ATR 4h) cho radar/track-record.
+`buildSetup(direction, price, atr, options)` nhận preset hoặc object tuỳ biến;
+`RadarSignalRecord` ghi thêm `setupPreset` + `regime` (JSON trong `app_settings`,
+không cần migration) để so hiệu quả giữa các preset/regime.
+
+**Fill-aware.** TP/SL chỉ được chấm sau khi giá thật sự vào `[entryLow, entryHigh]`;
+row chưa khớp entry để `tp1Hit/slHit = null`, `win = null` và `mfe/mae = null` (không
+có lệnh thì không có excursion), không còn tính thắng nhờ nến chạy thẳng tới TP.
+`HorizonResult` thêm `entryFilled`; `HorizonSummary` thêm `filled`/`fillRate` (hiển
+thị ở bảng track-record và card bias review).
+
+Để fill-aware có nghĩa, preset `swing4h` đặt entry là **vùng hồi** 0.25–0.75 ATR
+ngược chiều tín hiệu (`entryOffsetAtr: 0.5`) thay vì căn giữa giá; vùng căn giữa
+khiến giá luôn "khớp entry" ở nến đầu và fill-rate luôn 100%. Preset `legacy` của
+chat tools giữ nguyên vùng căn giữa để không đổi hành vi cũ. Demo tính `filled`
+theo move 24h và trả null đúng như ledger thật, không còn 100%.
+
+**Percentile thay ngưỡng tuyệt đối.** Funding/OI được chấm theo percentile của
+universe từng side (`ScorePercentiles`, `crossSectionPercentiles`, `rescoreRow`);
+ngưỡng tuyệt đối chỉ còn là fallback khi thiếu percentile. `exhaustionCheck` bỏ
+phiếu RSI (RSI 64 khi grind lên là bình thường) và yêu cầu ≥2 phiếu độc lập.
+
+**Invalidation có sàn.** Mọi mốc vô hiệu cách giá tối thiểu 0.5 ATR 4h
+(`INVALIDATION_FLOOR_ATR`); trước đây exhaustion lấy thẳng đỉnh 24h nên khi giá ở
+đỉnh mốc cách 0% và continuation bám EMA20 1h có thể sát giá.
+
+**Alert trạng thái gộp.** `dispatchInvalidationAlerts` được thay bằng
+`dispatchStateAlerts` cho `invalidation | entry-zone | missed-entry`, dùng chung
+key `radar.alerts.invalidations.sent`. Thêm mute + quiet-hours
+(`RADAR_ALERT_MUTE`, `RADAR_ALERT_QUIET_START/END`) và `RADAR_ALERT_DIGEST=1` để
+gộp nhiều tín hiệu vào một tin.
+
+**Bỏ code chết.** `carryTrackedRows` (carry qua snapshot) và timeline lật nhãn 7
+ngày đã bị bỏ khỏi ledger/UI vì không có nguồn dữ liệu đủ dày và trùng với
+`radar_bias_log`; `getMoverDetail` và `atrPct1h` cũng bị xoá.
+
+**Đọc số liệu đúng hơn.** `summarizeByBias` nhóm theo `bias|bucket|regime` và UI
+tra hit-rate theo đúng bucket đang xem (fallback cộng gộp có trọng số theo n) thay
+vì key theo bias làm bucket sau ghi đè bucket trước. Hit-rate trong card admin có
+khoảng Wilson 95% (`wilsonInterval`), payload trả thêm `engines` để biết số liệu
+có trộn nhiều `engine_version` hay không.
+
+**UI `/radar`.** Bộ lọc `?filter=actionable|trusted` nằm trong URL; snapshot cũ
+hơn 5 phút hiện cảnh báo và không còn được gọi là "để hành động"; row có
+`liquidityRisk` (volume < 1.5× ngưỡng) được gắn nhãn; nhãn neutral hiện
+`explanation` thay vì danh sách lý do; filter "Nhãn tin cậy" bị disable khi chưa
+nhãn nào đủ `TRUST_MIN_SAMPLES` mẫu.
+
+**Kiểm chứng.** `tsc --noEmit`, eslint và `jest src/lib/market` (26 suite/196
+test) pass. Chưa chạy được Postgres/migration trong sandbox (không có server
+Postgres) nên các query `radar_bias_log`/`bias_outcome` vẫn cần chạy trên staging.
+
+## TRACK-02 / RADAR-V2 — vận hành (sau ORIGIN-01)
+
+### Migration
+
+- **0040 `track_record_snapshots`** — bảng bản chụp công khai theo ngày, rồi
+  **0041 `track_record_snapshot_anchor`** rút chuỗi hash xuống còn `payload_hash`
+  + `head_hash`. Chạy `drizzle-kit migrate` (hoặc hai file SQL tương ứng) **theo
+  đúng thứ tự** trước khi deploy build có `/api/track-record/snapshots`; 0041
+  đọc cột `hash` của 0040 nên không được bỏ qua 0040.
+- 0039 (`picked_origin`) vẫn là điều kiện bắt buộc; deploy sai thứ tự giờ được
+  `/api/health/track-record` báo thành `schema: fail` kèm migration cần chạy
+  thay vì lỗi insert đầu tiên.
+
+### Endpoint mới
+
+| Endpoint | Nội dung |
+| --- | --- |
+| `GET /api/health/track-record` | preflight schema, freshness, `LIVE_SINCE` (`invalid-env`), origin-never-live, pick PENDING quá hạn, cửa sổ đọc, và `snapshot`: bản chụp của ngày vừa đóng tồn tại, payload khớp `payload_hash`, `head_hash` nối đúng neo bản trước. Thiếu bản chụp = `warn`; lệch hash/head hoặc thiếu bảng = `fail` (503). |
+| `GET /api/track-record/snapshots` | các bản chụp + `head` (neo in ra ngoài) + kết quả băm lại payload từng dòng. |
+| `POST /api/track-record/snapshots` | chốt payload của ngày đã đóng (idempotent theo ngày; không ghi đè). **Chỉ scheduler**: bắt buộc token `SCHEDULER_CATALYST_TOKEN` qua `X-Scheduler-Token` (timing-safe); chưa set token → 503 fail-closed, sai/thiếu token → 401. Từ chối 409 khi ngày chưa đóng (`day >= hôm nay` theo giờ ICT) hoặc settlement chưa chạy trong/sau ngày đó. |
+| `GET /api/admin/radar/backtest?days=30&horizon=24h` | chiến lược actionable vs basket vs random cùng số pick/ngày. |
+
+### Thay đổi số liệu
+
+- **WINDOW-02 (rút gọn)**: lịch sử và phần forward dùng chung MỘT query, trần
+  20 000 dòng mới nhất; bỏ query forward riêng, bỏ `meta.window.forward`. Đánh
+  đổi có ý thức: nếu lịch sử vượt 20 000 dòng thì pick forward cũ nhất có thể
+  rơi khỏi cửa sổ, và `meta.window.capped` nói ra điều đó.
+  `TRACK_RECORD_METRICS_VERSION` → `track-record-v11`.
+- **SNAPSHOT-02**: mỗi ngày chốt `payload_hash` (băm lại được từ payload) +
+  `head_hash` (neo `head-v1|ngày|payload_hash|head trước`). Không còn chuỗi hash
+  nội bộ, sequence hay vòng retry. Giới hạn có chủ ý: sửa trực tiếp
+  `head_hash`/`payload_hash` trong DB không tự bị phát hiện — mỗi lần chốt phải
+  in `head` ra ngoài (commit, tin nhắn, log scheduler) và so lại khi cần.
+  **Migration 0040/0041 + cửa sổ deploy:** 0040 tạo bảng theo chuỗi cũ, 0041
+  thêm `head_hash` rồi drop `sequence`/`prev_hash`/`hash`. 0041 **không tương
+  thích ngược**: code trước SNAPSHOT-02 vẫn select ba cột đã drop nên chết với
+  `column "sequence" does not exist`. `scripts/deploy.sh` chạy (3) migrate-raw
+  → (4) next build → (5) pm2 restart, nên luôn có một cửa sổ — dài bằng thời
+  gian build, thường vài phút — mà DB đã schema mới còn `nextjs-dashboard` vẫn
+  là code cũ: `/api/track-record/snapshots` (GET và POST) trả 500, còn
+  `/api/health/track-record` trả 503 với check `snapshot` = `fail`. Đây là hỏng
+  **tạm thời, đã biết, có chủ đích**: bảng chụp còn rỗng ở lượt đầu nên không
+  mất dữ liệu, các trang khác không bị ảnh hưởng, và job `snapshot_anchor` gặp
+  5xx thì retry nên không mất ngày. **Không rollback code sau khi 0041 đã
+  chạy** — muốn quay lại phải chạy SQL đảo ngược (thêm lại ba cột + backfill)
+  **trước** khi restart code cũ. Build hỏng giữa deploy = kẹt trong cửa sổ đó:
+  sửa build rồi chạy lại `scripts/deploy.sh` (migration đã đúng sha256 nên được
+  bỏ qua), đừng để qua đêm. Chi tiết và cách tách 0041a/0041b để cửa sổ bằng 0:
+  runbook §1b.
+  `POST` không còn mở: dùng chung token scheduler `SCHEDULER_CATALYST_TOKEN`
+  (header `X-Scheduler-Token`), và chỉ chốt được ngày `day < hôm nay (ICT)` mà
+  settlement đã chạy trong/sau ngày đó (`summary.lastEvaluatedAt`). Ngày đang
+  mở hoặc settlement tụt lại bị từ chối 409 thay vì đóng băng số dở dang —
+  bảng append-only không sửa lại được. Ngoại lệ: track record rỗng
+  (`summary.totals.picks === 0`) bỏ qua cổng settlement, vì chưa có pick nào
+  thì không có gì để settlement chốt — nếu không, deployment mới với
+  `lastEvaluatedAt = null` sẽ không bao giờ chốt được ngày đầu tiên.
+  **Payload v2 — `snapshot.capturedAt`:** mọi payload chốt mang thêm
+  `snapshot.capturedAt` (ISO-8601, thời điểm đọc số liệu), được gói vào payload
+  TRƯỚC khi băm nên thời điểm chụp nằm trong `payload_hash` và không sửa được
+  sau khi công bố. Trước đây mốc này chỉ có ở cột `created_at` — sửa được mà
+  không ai thấy vì không nằm trong hash. `SNAPSHOT_SCHEMA_VERSION = 2`, hash là
+  `sha256("v2|" + canonicalJson(payload))`; dòng v1 (không có
+  `snapshot.capturedAt`) không khớp hash mới, nên điều kiện nâng version là
+  production chưa có dòng nào. `GET /api/track-record/snapshots/[day]` trả
+  `hashRules.schemaVersion` và prefix `v2|` để người ngoài tự băm lại.
+  **Tự động chốt:** `/api/refresh` chốt bản chụp sau mỗi lượt settlement, khoá
+  theo ngày dữ liệu (`meta.dataAsOf`, rỗng thì ngày vừa đóng) qua
+  `publishClosedDaySnapshot` — cổng ngày đã đóng + settlement nằm ở đây, dùng
+  chung với route POST. Settlement có lỗi thì bỏ qua việc CHỐT lượt đó; chạy
+  lại trong ngày trả `created: false`, không ghi đè. Lỗi chốt không phá refresh.
+  **Job neo (scheduler):** FastAPI có job `snapshot_anchor` gọi
+  `POST /api/track-record/snapshots` hằng ngày lúc `SCHEDULER_SNAPSHOT_HOUR:MINUTE`
+  (mặc định 07:10 ICT, sau lượt refresh 07:00 — `SCHEDULER_SNAPSHOT_ENABLED=false`
+  để tắt), gửi header `X-Scheduler-Token` và log dòng
+  `[SNAPSHOT-02] head=<head> day=<ngày> created=<bool> payloadHash=<hash>`.
+  Mỗi lần tạo dòng mới, `emitSnapshotAnchor` còn gửi `day` + `payloadHash` +
+  `head` qua kênh ALERT-02 và log `[SNAPSHOT-ANCHOR] … delivered=<n>` (tắt bằng
+  `SNAPSHOT_ANCHOR_ENABLED=0`). Đây là lớp dự phòng khi refresh không chốt được
+  (deployment mới, settlement lỗi) và là **neo in ra ngoài**: giữ dòng log/tin
+  đó (hoặc head trong commit) để đối chiếu về sau.
+  `409 reason=day-open|settlement-pending|invalid-day` nghĩa là chưa chốt được —
+  job chỉ log lỗi, lượt sau thử lại.
+  **Không còn chốt bù:** refresh không chạy một ngày thì ngày đó thiếu VĨNH VIỄN.
+  Số hiện tại không phải số của ngày đó, nên ghi lại dưới nhãn ngày cũ là tuyên
+  bố sai. Đã bỏ hẳn `publishMissingSnapshots`, `SNAPSHOT_BACKFILL_DAYS`,
+  `chain-gap` và dấu `snapshotBackfill`; bảng append-only, thiếu là thiếu.
+  **Báo ngày thiếu:** mỗi lượt refresh gọi `listSnapshotGaps({ today })` — xét
+  `SNAPSHOT_GAP_WINDOW_DAYS = 31` ngày đã đóng gần nhất, chỉ từ bản chụp đầu
+  tiên trở đi, trả `{ missing, windowDays, tip }`; bảng rỗng thì không báo (chưa
+  có mốc nào để nói "đáng lẽ phải có"). Có ngày thiếu → `/api/refresh` log
+  `[SNAPSHOT-02] N ngày đã đóng … CHƯA có bản chụp …` kèm danh sách, và check
+  `snapshot` của health liệt kê cùng danh sách đó. Không gửi cảnh báo qua kênh
+  alert (health đã là chỗ đọc được bằng máy). Bước gap chạy ĐỘC LẬP với
+  settlement: vẫn đọc và ghi log kể cả khi `settleErrors > 0` — lúc đó chỉ bỏ
+  qua việc chốt, không bỏ qua việc nói ra ngày thiếu.
+  `/api/health/track-record` trả `warn` (không phải `fail`) khi có ngày thiếu,
+  nêu số ngày + tối đa 10 ngày gần nhất; thiếu bản chụp hôm qua cũng `warn`,
+  còn lệch `payload_hash`/`head_hash` mới là `fail` (503).
+  **Đặt token ở đâu:** một giá trị bí mật, **cùng một giá trị** ở hai nơi —
+  (1) `.env` của Next.js: `SCHEDULER_CATALYST_TOKEN=<token>` (Production cũng
+  phải có, vì Next fail-closed 503 khi thiếu), và (2) `.env` mà FastAPI đọc:
+  `scheduler_catalyst_token=<token>` (cùng file `.env` trên VPS nếu backend và
+  Next dùng chung). Đổi token = sửa env + restart cả hai tiến trình; token
+  không có trong form Admin và không lưu DB.
+  `/api/health/track-record` kiểm bản chụp hôm qua (tồn tại + khớp
+  `payload_hash` + `head_hash` nối đúng neo bản trước).
+  **Runbook lần đầu:** [`docs/SNAPSHOT-02_FIRST_SEAL_RUNBOOK.md`](SNAPSHOT-02_FIRST_SEAL_RUNBOOK.md)
+  — thứ tự chạy 0040/0041 (và cách chạy lại), cửa sổ deploy, cách lưu `head`
+  đầu tiên ra ngoài DB, kiểm tra health/verify script và SQL đảo ngược.
+- **Stats**: Wilson interval gộp về `src/lib/stats/wilson.ts`; bootstrap chuyển
+  sang `src/lib/stats/bootstrap.ts` (backtest vẫn import qua shim cũ).
+- **Bias review v3**: giữ cờ phản dự báo (`ciHigh < 50`, n ≥ 20) và TTL đo
+  từ các run **đã đóng** — quãng từ lần chấm cuối của nhãn cũ tới lần chấm đầu
+  của nhãn mới (`bias-ttl-v2`), bỏ run cuối chưa đóng nên không còn đo thiếu do
+  cắt cụt ở mép cửa sổ; badge radar hiện `n` = số run đã đóng; **bỏ** hiệu chuẩn
+  shadow (nửa cửa sổ) và bảng rollup nhiều kỳ;
+  alert precision giờ là một ô `alertPrecision` trong từng cặp bias × horizon
+  (cùng ngưỡng actionable score ≥ 55, entry ≥ 40). Không đổi công thức hit-rate.
