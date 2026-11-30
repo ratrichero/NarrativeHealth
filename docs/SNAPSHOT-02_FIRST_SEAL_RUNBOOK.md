@@ -310,6 +310,10 @@ Cờ của script (đọc từ `scripts/verify-snapshot.mjs`):
   `NARRATIVEHEALTH_BASE_URL`).
 - `--head <hash>` — so với head của **bản mới nhất trong lượt kiểm**.
 - `--anchor-file <file log>` — đối chiếu nhiều dòng `[SNAPSHOT-ANCHOR]` một lượt.
+  Ngày có trong file neo mà **không còn** trong danh sách bản chụp là dòng đã bị xoá
+  khỏi DB → script **fail** (trừ ngày cũ hơn cửa sổ `--days`, chỉ ghi chú). Đây là
+  chỗ duy nhất bắt được một dòng GIỮA chuỗi bị xoá: health chỉ báo `warn` cho lỗ
+  giữa chuỗi vì không chốt bù được.
 
 **Rate limit:** mỗi ngày là một request vào `/api/track-record/snapshots/<ngày>`,
 trần `RADAR_SNAPSHOT_PAYLOAD_PER_IP_PER_MIN` (mặc định **30/phút/IP**). `--days 90`
@@ -317,7 +321,9 @@ từ một IP sẽ ăn `429` giữa chừng và script exit `1` với các ngày
 payload`. Chạy theo lô **≤ 25 ngày** (hoặc `--day` từng ngày), hoặc tạm nâng env
 này trên VPS rồi restart — đừng kết luận dữ liệu sai vì 429.
 
-Kỳ vọng: `OK <ngày> …` cho từng ngày và `TẤT CẢ KHỚP`, exit code `0`.
+Kỳ vọng: `OK <ngày> …` cho từng ngày và `TẤT CẢ KHỚP`, exit code `0`. Có
+`THẤT BẠI` thì đọc từng dòng `✗`: `payloadHash lệch`/`headHash lệch` = dữ liệu bị
+sửa, `THIẾU trong danh sách bản chụp` = một ngày đã neo bị xoá khỏi DB.
 
 ---
 

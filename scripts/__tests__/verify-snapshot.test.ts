@@ -278,6 +278,71 @@ describe("scripts/verify-snapshot.mjs", () => {
     expect(result.code).toBe(0);
   });
 
+  it("một dòng GIỮA chuỗi bị xoá khỏi DB nhưng còn trong bản neo → exit 1, chỉ đúng ngày mất", async () => {
+    // Ba ngày liền nhau rồi xoá ngày giữa: lỗ giữa chuỗi. Health chỉ báo lỗ này
+    // là `warn` (không chốt bù được), nên bản neo ngoài là chỗ duy nhất còn nói
+    // được "ngày này đã từng tồn tại".
+    const dayThree = "2026-11-24";
+    const one = fixture(DAY_ONE, payloadOne, SNAPSHOT_GENESIS_HASH);
+    const two = fixture(DAY_TWO, payloadTwo, one.headHash);
+    const three = fixture(dayThree, { summary: { totals: { picks: 4 } } }, two.headHash);
+    days = { [DAY_ONE]: one, [dayThree]: three };
+
+    const dir = await mkdtemp(join(tmpdir(), "snapshot-anchor-"));
+    try {
+      const logPath = join(dir, "anchors.log");
+      await writeFile(
+        logPath,
+        Object.entries({ [DAY_ONE]: one, [DAY_TWO]: two, [dayThree]: three })
+          .map(
+            ([day, fixture]) =>
+              `[SNAPSHOT-ANCHOR] day=${day} payloadHash=${fixture.payloadHash} head=${fixture.headHash}`
+          )
+          .join("\n"),
+        "utf8"
+      );
+
+      const result = await verify(["--anchor-file", logPath]);
+
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(`${DAY_TWO}: có trong bản neo ngoài`);
+      expect(result.stderr).toContain("THIẾU trong danh sách bản chụp");
+      // Head đã neo của ngày bị xoá vẫn in ra để đối chiếu tay.
+      expect(result.stderr).toContain(two.headHash.slice(0, 12));
+      // Ngày bị xoá không được báo OK (script không tự bịa payload cho nó).
+      expect(result.stdout).not.toContain(`OK ${DAY_TWO}`);
+      // Hai ngày còn lại vẫn sạch.
+      expect(result.stdout).toContain(`OK ${DAY_ONE}`);
+      expect(result.stdout).toContain(`OK ${dayThree}`);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ngày neo cũ hơn cửa sổ --days chỉ là ghi chú, không fail", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "snapshot-anchor-"));
+    try {
+      const logPath = join(dir, "anchors.log");
+      const outside = fixture("2026-10-01", { summary: { totals: { picks: 1 } } }, SNAPSHOT_GENESIS_HASH);
+      await writeFile(
+        logPath,
+        [`[SNAPSHOT-ANCHOR] day=2026-10-01 payloadHash=${outside.payloadHash} head=${outside.headHash}`]
+          .join("\n"),
+        "utf8"
+      );
+
+      // Không xoá dòng nào: ngày neo nằm ngoài lượt kiểm là bình thường khi chạy
+      // theo lô ≤25 ngày, không được báo mất dữ liệu.
+      const result = await verify(["--anchor-file", logPath]);
+
+      expect(result.code).toBe(0);
+      expect(result.stderr).toContain("ngoài cửa sổ");
+      expect(result.stderr).not.toContain("THIẾU trong danh sách bản chụp");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("ngày không có bản chụp (--day) → exit 1 với lỗi tải payload", async () => {
     const result = await verify(["--day", "2026-11-01"]);
 

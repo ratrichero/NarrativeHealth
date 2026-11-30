@@ -5,7 +5,7 @@
 // import gì từ repo, không cần cài package. Người ngoài copy một file là chạy
 // được — đó là điểm của nó.
 //
-// Nó làm đúng ba việc:
+// Nó làm bốn việc:
 //   1. Tải payload của từng ngày qua GET /api/track-record/snapshots/<ngày>.
 //   2. Tự băm lại payload → so với `payloadHash` đã công bố (bắt payload bị đổi),
 //      và kiểm payload còn mang `snapshot.capturedAt` (v2) — thời điểm chụp nằm
@@ -14,6 +14,10 @@
 //      với head ĐÃ NEO NGOÀI (`--head`, hoặc dòng `[SNAPSHOT-ANCHOR]` trong
 //      log/tin nhắn qua `--anchor-file`). Đây mới là phần chống sửa lịch sử:
 //      hash trong DB tự nó không chứng minh được gì.
+//   4. Đối chiếu DANH SÁCH ngày với bản đã neo: ngày có trong file/log neo mà
+//      không còn trong danh sách bản chụp = dòng đã bị xoá khỏi DB. Health chỉ
+//      báo lỗ giữa chuỗi là `warn` (không chốt bù được), nên đây là chỗ duy nhất
+//      phát hiện được việc xoá một dòng GIỮA chuỗi.
 //
 // Dùng:
 //   node scripts/verify-snapshot.mjs --base-url https://example.com
@@ -247,6 +251,30 @@ async function main() {
     }
   }
 
+  // 5. Ngày đã neo ngoài nhưng không còn trong danh sách bản chụp.
+  //
+  // Danh sách trả các dòng MỚI NHẤT rồi sắp cũ → mới, nên ngày neo cũ hơn dòng
+  // đầu chỉ là ngoài cửa sổ `--days` (ghi chú), còn nằm trong dải đã kiểm hoặc
+  // mới hơn dòng cuối nghĩa là dòng đó đã bị xoá khỏi DB. Đây là thứ health
+  // không còn nói được sau khi lỗ giữa chuỗi hạ xuống `warn`.
+  if (!singleDay && anchors.size > 0) {
+    const listed = new Set(entries.map((entry) => entry.day));
+    const firstDay = entries[0]?.day;
+    for (const day of [...anchors.keys()].sort()) {
+      if (listed.has(day)) continue;
+      if (day < firstDay) {
+        notes.push(
+          `ngày ${day} có trong bản neo nhưng nằm ngoài cửa sổ ${entries.length} ngày vừa kiểm (từ ${firstDay}) — chưa đối chiếu`
+        );
+        continue;
+      }
+      fail(
+        day,
+        `có trong bản neo ngoài (head ${anchors.get(day).head.slice(0, 12)}…) nhưng THIẾU trong danh sách bản chụp — dòng đã bị xoá khỏi DB`
+      );
+    }
+  }
+
   for (const note of notes) console.warn(`[ghi chú] ${note}`);
 
   if (!anchors.size && !anchoredHead) {
@@ -269,7 +297,11 @@ async function main() {
     return 1;
   }
 
-  console.log(`\nTẤT CẢ KHỚP — ${entries.length} ngày kiểm xong.`);
+  console.log(
+    `\nTẤT CẢ KHỚP — ${entries.length} ngày kiểm xong${
+      anchors.size > 0 ? `, đối chiếu ${anchors.size} dòng neo` : ""
+    }.`
+  );
   return 0;
 }
 
