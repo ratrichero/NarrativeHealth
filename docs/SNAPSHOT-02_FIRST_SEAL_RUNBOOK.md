@@ -346,8 +346,10 @@ Endpoint health trả **503** khi có bất kỳ check `fail`; `warn` vẫn `200
 monitor phân biệt "hỏng" với "cần xem". Lưu ý hai điều dễ đọc sai: (1) bản chụp
 hôm qua **ok** nhưng còn ngày thiếu trong 31 ngày vẫn là `warn` (detail nêu số
 ngày) — checklist bước 8 chỉ đạt `ok` khi không còn gap nào; (2) nếu check `read`
-fail, route trả sớm `503` với `{ok:false, checks}` **không có** field `status`,
-nên `jq '{status...}'` in `status: null` — đọc `checks` thay vì kết luận.
+fail, route trả sớm `503` với `{ok:false, status:"unhealthy", checks}` — thiếu
+`metricsVersion` (payload không dựng được nên không có), nhưng `status` luôn có,
+nên `jq '{status...}'` không in `status: null`. Đọc check `read` trong `checks` để
+biết lỗi đọc DB.
 
 ### Chính sách lỗ giữa chuỗi: `warn`, không `fail`
 

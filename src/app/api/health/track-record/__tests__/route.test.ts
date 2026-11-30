@@ -53,7 +53,12 @@ function payload() {
   };
 }
 
-type Body = { ok: boolean; checks: { id: string; status: string; detail: string }[] };
+type Body = {
+  ok: boolean;
+  /** Có ở mọi nhánh, kể cả 503 trả sớm khi check `read` fail. */
+  status?: string;
+  checks: { id: string; status: string; detail: string }[];
+};
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -73,6 +78,24 @@ beforeEach(() => {
     ageDays: 0,
     maxAgeDays: 1,
     stale: false,
+  });
+});
+
+describe("GET /api/health/track-record — read fail", () => {
+  it("không dựng được payload → 503 kèm status=unhealthy (jq không in null)", async () => {
+    readTrackRecord.mockRejectedValue(new Error("connection refused"));
+
+    const response = await GET();
+    const body = (await response.json()) as Body;
+
+    expect(response.status).toBe(503);
+    expect(body.ok).toBe(false);
+    // Nhánh trả sớm phải mang cùng field `status` như nhánh đầy đủ: thiếu nó
+    // thì `jq '{status, ...}'` in `null` đúng lúc route đang hỏng nhất.
+    expect(body.status).toBe("unhealthy");
+    const read = body.checks.find((check) => check.id === "read");
+    expect(read?.status).toBe("fail");
+    expect(read?.detail).toContain("connection refused");
   });
 });
 

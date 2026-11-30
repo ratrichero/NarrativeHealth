@@ -43,8 +43,12 @@ export async function GET(request?: Request) {
       status: "fail",
       detail: `Không dựng được payload: ${readError ?? "unknown"}`,
     });
+    // Cùng `status` cố định như nhánh đầy đủ: thiếu nó thì `jq '{status}'` in
+    // `null` và người đọc tưởng route không trả trạng thái, trong khi đây lại
+    // đúng là lúc cần biết nhất (không đọc được payload). `metricsVersion`
+    // không có vì payload không dựng được.
     return NextResponse.json(
-      { ok: false, checks, generatedAt: new Date().toISOString() },
+      { ok: false, status: "unhealthy", checks, generatedAt: new Date().toISOString() },
       { status: 503 }
     );
   }
