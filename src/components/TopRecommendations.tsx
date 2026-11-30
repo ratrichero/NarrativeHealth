@@ -281,7 +281,7 @@ export function TopRecommendations() {
         <Card>
           <CardContent className="flex items-center gap-3 p-5 text-sm text-amber-400">
             <AlertTriangle className="h-5 w-5 shrink-0" />
-            Không tải được đề xuất ({(error as Error).message}). Thử bấm Refresh Data.
+            Không tải được đề xuất ({(error as Error).message}). Thử tải lại trang hoặc quay lại sau.
           </CardContent>
         </Card>
       </section>
@@ -296,8 +296,7 @@ export function TopRecommendations() {
         <h2 className="text-lg font-semibold text-white mb-4">Đề xuất nổi bật</h2>
         <Card>
           <CardContent className="p-5 text-sm text-slate-400">
-            Chưa có dữ liệu đề xuất. Bấm <strong className="text-slate-200">Refresh Data</strong> để
-            chạy pipeline lần đầu.
+            Chưa có dữ liệu đề xuất. Dữ liệu sẽ xuất hiện sau lượt refresh tiếp theo.
           </CardContent>
         </Card>
       </section>
@@ -307,10 +306,11 @@ export function TopRecommendations() {
   const longPicks = data.recommendations.filter((r) => r.direction === "BULLISH");
   const shortPicks = data.recommendations.filter((r) => r.direction === "BEARISH");
 
-  // TOP-REC-CONCENTRATION: nhiều pick cùng một narrative không phải nhiều cơ
-  // hội độc lập — cảnh báo để người đọc không dồn rủi ro nhầm.
+  // TOP-REC-CONCENTRATION: chỉ đếm pick có setup thật — pick lấp chỗ (fill)
+  // không phải cơ hội nên không được làm phóng đại mức tập trung.
+  const setupPicks = data.recommendations.filter((rec) => rec.setup);
   const narrativeCounts = new Map<string, number>();
-  for (const rec of data.recommendations) {
+  for (const rec of setupPicks) {
     if (!rec.narrativeName) continue;
     narrativeCounts.set(rec.narrativeName, (narrativeCounts.get(rec.narrativeName) ?? 0) + 1);
   }
@@ -329,7 +329,7 @@ export function TopRecommendations() {
 
       {crowded && (
         <div className="mb-4 rounded-lg border border-amber-800/50 bg-amber-950/30 px-3 py-2 text-xs text-amber-300">
-          {crowded[1]}/{data.recommendations.length} pick cùng narrative {crowded[0]} — tương quan
+          {crowded[1]}/{setupPicks.length} pick có setup cùng narrative {crowded[0]} — tương quan
           cao, không phải {crowded[1]} cơ hội độc lập. Cân nhắc giảm quy mô mỗi lệnh.
         </div>
       )}

@@ -29,10 +29,16 @@ import type {
  * Logic dashboard dùng chung cho API `/api/dashboard` và trang chủ SSR.
  * Trả thẳng payload `data` (không bọc NextResponse) để server component gọi được.
  */
-export async function getDashboardData(): Promise<DashboardData> {
+export interface DashboardOptions {
+  /** Ngày dữ liệu cụ thể (permalink `/report/[date]`); bỏ trống = ngày mới nhất. */
+  date?: string;
+}
+
+export async function getDashboardData(options: DashboardOptions = {}): Promise<DashboardData> {
   try {
     const today = getBusinessDate();
     const yesterday = getYesterdayBusinessDate();
+    const requestedDate = options.date ?? null;
 
     // Fetch active narratives with their health scores
     const activeNarratives = await db
@@ -51,28 +57,30 @@ export async function getDashboardData(): Promise<DashboardData> {
     // hit Refresh Data manually. Instead: detect the latest date that actually
     // has narrative_health rows and query against that date, so both manual
     // refresh and scheduler refresh show up immediately, first visit included.
-    const [latestHealthRow] = await db
-      .select({ date: narrativeHealth.date })
-      .from(narrativeHealth)
-      .where(
-        sql`${narrativeHealth.narrativeId} IN (${sql.join(
-          activeNarratives.map((n) => sql`${n.id}`),
-          sql`, `
-        )})`
-      )
-      .orderBy(desc(narrativeHealth.date))
-      .limit(1);
-
-    const latestDataDate: string | null = latestHealthRow?.date ?? null;
-    // Primary date = freshest date with data (falls back from today),
-    // secondary = the day before it (for score-change comparison).
-    const dataDate = latestDataDate ?? today;
-    const prevDate = latestDataDate
-      ? getBusinessDate(
-          new Date(new Date(latestDataDate + "T00:00:00+07:00").getTime() - 24 * 60 * 60 * 1000)
+    let latestDataDate: string | null = null;
+    if (!requestedDate) {
+      const [latestHealthRow] = await db
+        .select({ date: narrativeHealth.date })
+        .from(narrativeHealth)
+        .where(
+          sql`${narrativeHealth.narrativeId} IN (${sql.join(
+            activeNarratives.map((n) => sql`${n.id}`),
+            sql`, `
+          )})`
         )
-      : yesterday;
-    const dataIsStale = latestDataDate !== null && latestDataDate !== today;
+        .orderBy(desc(narrativeHealth.date))
+        .limit(1);
+      latestDataDate = latestHealthRow?.date ?? null;
+    }
+
+    // Primary date = requested date, else freshest date with data (falls back
+    // from today); secondary = the day before it (for score-change comparison).
+    const { dataDate, prevDate, dataIsStale } = resolveDashboardDates({
+      today,
+      yesterday,
+      latestHealthDate: latestDataDate,
+      requestedDate,
+    });
     // Fetch narrative health data for the resolved data dates
     const narrativeHealthData = await db
       .select()
@@ -308,8 +316,12 @@ export async function getDashboardData(): Promise<DashboardData> {
       }
     }
 
-    const digest = await buildDigest(narrativeSummaries, dataDate);
-    const openPicksResult = await loadOpenPicks(dataDate, today);
+    // Report permalink chỉ cần số liệu của ngày: bỏ digest/open picks để không
+    // kéo thêm query và không hiển thị dữ liệu "hiện tại" lẫn vào bản in.
+    const digest = requestedDate ? [] : await buildDigest(narrativeSummaries, dataDate);
+    const openPicksResult = requestedDate
+      ? { picks: [], anomalies: 0 }
+      : await loadOpenPicks(dataDate, today);
 
     return {
       date: today,
@@ -354,6 +366,31 @@ export async function getDashboardData(): Promise<DashboardData> {
     console.error("Dashboard data error:", error);
     throw error;
   }
+}
+
+/**
+ * Chọn ngày dữ liệu cho dashboard/bản in. Requested date thắng ngày mới nhất;
+ * prevDate luôn là ngày trước dataDate (theo giờ VN) để so scoreChange.
+ */
+export function resolveDashboardDates(input: {
+  today: string;
+  yesterday: string;
+  latestHealthDate: string | null;
+  requestedDate: string | null;
+}): { dataDate: string; prevDate: string; dataIsStale: boolean } {
+  const { today, yesterday, latestHealthDate, requestedDate } = input;
+  if (requestedDate && !/^\d{4}-\d{2}-\d{2}$/.test(requestedDate)) {
+    throw new Error(`Invalid dashboard date: ${requestedDate}`);
+  }
+  const dataDate = requestedDate ?? latestHealthDate ?? today;
+  const prevDate = requestedDate
+    ? getBusinessDate(new Date(new Date(`${requestedDate}T00:00:00+07:00`).getTime() - 86_400_000))
+    : latestHealthDate
+      ? getBusinessDate(
+          new Date(new Date(`${latestHealthDate}T00:00:00+07:00`).getTime() - 86_400_000)
+        )
+      : yesterday;
+  return { dataDate, prevDate, dataIsStale: dataDate !== today };
 }
 
 /** 3–5 thay đổi đáng chú ý của ngày: narrative, cụm radar, catalyst. */
@@ -569,6 +606,39 @@ export interface OpenPickRow {
  * đổi đơn vị giá / dữ liệu lẫn — ẩn khỏi bảng thay vì hiển thị +1590%.
  */
 export const OPEN_PICK_MAX_PRICE_RATIO = 4;
+/** |% so entry| từ mức này trở lên vẫn hiển thị nhưng phải gắn cảnh báo. */
+export const OPEN_PICK_LARGE_MOVE_PCT = 25;
+
+/**
+ * Lãi/lỗ theo hướng pick. Với BEARISH, giá tăng là lỗ nên phải đảo dấu —
+ * không được tô xanh chỉ vì pctFromEntry dương.
+ */
+export function directionPnlPct(
+  direction: string,
+  entry: number | null,
+  price: number | null
+): number | null {
+  if (entry == null || entry <= 0 || price == null) return null;
+  const move = ((price - entry) / entry) * 100;
+  return +(direction === "BEARISH" ? -move : move).toFixed(2);
+}
+
+/** Setup sai chiều (TP/SL đặt ngược) = dữ liệu lỗi, không phải một pick thật. */
+function setupContradictsDirection(
+  direction: string,
+  entry: number | null,
+  tp1: number | null,
+  stopLoss: number | null
+): boolean {
+  if (entry == null || entry <= 0) return false;
+  if (direction === "BULLISH") {
+    return (tp1 != null && tp1 <= entry) || (stopLoss != null && stopLoss >= entry);
+  }
+  if (direction === "BEARISH") {
+    return (tp1 != null && tp1 >= entry) || (stopLoss != null && stopLoss <= entry);
+  }
+  return false;
+}
 
 export function toOpenPicks(
   rows: OpenPickRow[],
@@ -590,6 +660,10 @@ export function toOpenPicks(
         continue;
       }
     }
+    if (setupContradictsDirection(row.direction, entry, tp1, sl)) {
+      anomalies += 1;
+      continue;
+    }
 
     const pct = (target: number | null) =>
       price != null && price > 0 && target != null
@@ -606,9 +680,14 @@ export function toOpenPicks(
         entry != null && entry > 0 && price != null
           ? +(((price - entry) / entry) * 100).toFixed(2)
           : null,
+      pnlPct: directionPnlPct(row.direction, entry, price),
       tp1Pct: pct(tp1),
       slPct: pct(sl),
       daysOpen: Math.max(0, Math.round((Date.parse(today) - Date.parse(row.dataDate)) / 86400_000)),
+      largeMove:
+        entry != null && entry > 0 && price != null
+          ? Math.abs(((price - entry) / entry) * 100) >= OPEN_PICK_LARGE_MOVE_PCT
+          : false,
     });
   }
 

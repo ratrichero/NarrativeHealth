@@ -4,6 +4,8 @@ import {
   buildNarrativeCoinLookup,
   buildNarrativeDigestItems,
   describeClusterEvent,
+  directionPnlPct,
+  resolveDashboardDates,
   toOpenPicks,
   type OpenPickRow,
 } from "../get-dashboard-data";
@@ -128,6 +130,51 @@ describe("describeClusterEvent", () => {
   });
 });
 
+describe("resolveDashboardDates", () => {
+  const base = { today: "2026-12-01", yesterday: "2026-11-30" };
+
+  it("uses the freshest health date when no date is requested", () => {
+    expect(
+      resolveDashboardDates({ ...base, latestHealthDate: "2026-11-27", requestedDate: null })
+    ).toEqual({ dataDate: "2026-11-27", prevDate: "2026-11-26", dataIsStale: true });
+  });
+
+  it("falls back to today/yesterday when there is no health data", () => {
+    expect(
+      resolveDashboardDates({ ...base, latestHealthDate: null, requestedDate: null })
+    ).toEqual({ dataDate: "2026-12-01", prevDate: "2026-11-30", dataIsStale: false });
+  });
+
+  it("requested date wins and prevDate crosses the month boundary", () => {
+    expect(
+      resolveDashboardDates({ ...base, latestHealthDate: "2026-11-27", requestedDate: "2026-12-01" })
+    ).toEqual({ dataDate: "2026-12-01", prevDate: "2026-11-30", dataIsStale: false });
+    expect(
+      resolveDashboardDates({ ...base, latestHealthDate: null, requestedDate: "2026-11-01" })
+    ).toEqual({ dataDate: "2026-11-01", prevDate: "2026-10-31", dataIsStale: true });
+  });
+
+  it("rejects malformed dates instead of querying with them", () => {
+    expect(() =>
+      resolveDashboardDates({ ...base, latestHealthDate: null, requestedDate: "2026-2-1" })
+    ).toThrow("Invalid dashboard date");
+  });
+});
+
+describe("directionPnlPct", () => {
+  it("keeps BULLISH moves and inverts BEARISH moves", () => {
+    expect(directionPnlPct("BULLISH", 100, 110)).toBe(10);
+    expect(directionPnlPct("BEARISH", 100, 110)).toBe(-10);
+    expect(directionPnlPct("BEARISH", 100, 90)).toBe(10);
+  });
+
+  it("returns null for missing or invalid prices", () => {
+    expect(directionPnlPct("BULLISH", 0, 10)).toBeNull();
+    expect(directionPnlPct("BULLISH", 100, null)).toBeNull();
+    expect(directionPnlPct("BULLISH", null, 10)).toBeNull();
+  });
+});
+
 describe("toOpenPicks", () => {
   const today = "2026-12-01";
 
@@ -142,22 +189,67 @@ describe("toOpenPicks", () => {
       entryMid: 1,
       currentPrice: 1.1,
       pctFromEntry: 10,
+      pnlPct: 10,
       tp1Pct: 9.09,
       slPct: -18.18,
       daysOpen: 4,
     });
   });
 
+  it("turns a BEARISH price rise into a negative P&L", () => {
+    const { picks } = toOpenPicks(
+      [
+        pickRow({
+          symbol: "FET",
+          direction: "BEARISH",
+          entryMid: "1",
+          currentPrice: "1.1461",
+          tp1: "0.8",
+          stopLoss: "1.2",
+        }),
+      ],
+      today
+    );
+    expect(picks[0].pctFromEntry).toBe(14.61);
+    expect(picks[0].pnlPct).toBe(-14.61);
+    expect(picks[0].pnlPct).toBeLessThan(0);
+  });
+
   it("hides picks whose price is >4x (or <1/4) the entry and counts them", () => {
     const { picks, anomalies } = toOpenPicks(
       [
         pickRow({ entryMid: "0.017109", currentPrice: "0.2892", tp1: "0.0236", stopLoss: "0.012" }),
-        pickRow({ symbol: "OK", entryMid: "2", currentPrice: "1" }),
+        pickRow({ symbol: "OK", entryMid: "2", currentPrice: "1", tp1: "2.4", stopLoss: "1.6" }),
       ],
       today
     );
     expect(anomalies).toBe(1);
     expect(picks.map((p) => p.symbol)).toEqual(["OK"]);
+  });
+
+  it("hides picks whose TP/SL contradict the pick direction", () => {
+    const { picks, anomalies } = toOpenPicks(
+      [
+        // BULLISH nhưng TP1 nằm dưới entry → setup lỗi.
+        pickRow({ symbol: "BAD_TP", entryMid: "1", tp1: "0.8", currentPrice: "1.05" }),
+        // BEARISH nhưng SL nằm dưới entry → setup lỗi.
+        pickRow({ symbol: "BAD_SL", direction: "BEARISH", entryMid: "1", stopLoss: "0.9", tp1: "0.8", currentPrice: "1" }),
+        pickRow({ symbol: "OK", entryMid: "1", currentPrice: "1.05" }),
+      ],
+      today
+    );
+    expect(anomalies).toBe(2);
+    expect(picks.map((p) => p.symbol)).toEqual(["OK"]);
+  });
+
+  it("keeps a large but plausible move and flags it instead of styling it as profit", () => {
+    const { picks, anomalies } = toOpenPicks(
+      [pickRow({ entryMid: "1", currentPrice: "1.3", tp1: "1.5", stopLoss: "0.8" })],
+      today
+    );
+    expect(anomalies).toBe(0);
+    expect(picks[0].pctFromEntry).toBe(30);
+    expect(picks[0].largeMove).toBe(true);
   });
 
   it("keeps picks with missing price but leaves percentages null", () => {
@@ -166,5 +258,6 @@ describe("toOpenPicks", () => {
     expect(picks[0].currentPrice).toBeNull();
     expect(picks[0].pctFromEntry).toBeNull();
     expect(picks[0].tp1Pct).toBeNull();
+    expect(picks[0].largeMove).toBe(false);
   });
 });

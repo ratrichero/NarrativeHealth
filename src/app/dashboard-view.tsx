@@ -74,9 +74,11 @@ function OpenPicks({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Pick đang mở</CardTitle>
+        <CardTitle>Pick chưa chốt (PENDING)</CardTitle>
         <p className="text-xs text-slate-500 mt-1">
-          Pick có setup, còn PENDING trong 14 ngày gần nhất — giá hiện tại so với entry, TP1 và SL.
+          Pick có setup, chưa được backtest chốt trong 14 ngày gần nhất — TP1/SL có thể đã bị chạm;
+          chỉ chốt khi job backtest chạy. Giá hiện tại so với entry, TP1 và SL. Dấu ⚠ là biến động
+          ≥25%: kiểm tra lại dữ liệu giá trước khi tin.
         </p>
       </CardHeader>
       <CardContent className="p-0">
@@ -91,7 +93,7 @@ function OpenPicks({
               <tr className="border-b border-slate-800">
                 <th className="text-left font-medium px-4 py-2">Coin</th>
                 <th className="text-left font-medium px-4 py-2">Entry → nay</th>
-                <th className="text-right font-medium px-4 py-2">Thay đổi</th>
+                <th className="text-right font-medium px-4 py-2">Lãi/lỗ so entry</th>
                 <th className="text-right font-medium px-4 py-2">TP1</th>
                 <th className="text-right font-medium px-4 py-2">SL</th>
                 <th className="text-right font-medium px-4 py-2">Ngày</th>
@@ -115,16 +117,28 @@ function OpenPicks({
                   </td>
                   <td
                     className={`px-4 py-2 text-right font-mono ${
-                      pick.pctFromEntry == null
+                      pick.pnlPct == null
                         ? "text-slate-500"
-                        : pick.pctFromEntry >= 0
-                          ? "text-green-400"
-                          : "text-red-400"
+                        : pick.largeMove
+                          ? "text-amber-400"
+                          : pick.pnlPct > 0
+                            ? "text-green-400"
+                            : pick.pnlPct < 0
+                              ? "text-red-400"
+                              : "text-slate-400"
                     }`}
                   >
-                    {pick.pctFromEntry == null
+                    {pick.pnlPct == null
                       ? "—"
-                      : `${pick.pctFromEntry > 0 ? "+" : ""}${pick.pctFromEntry}%`}
+                      : `${pick.pnlPct > 0 ? "+" : ""}${pick.pnlPct}%`}
+                    {pick.largeMove && (
+                      <span
+                        className="ml-1"
+                        title="Biến động ≥25% trong ≤14 ngày — có thể do đổi đơn vị giá; kiểm tra trước khi tin."
+                      >
+                        ⚠
+                      </span>
+                    )}
                   </td>
                   <td className="px-4 py-2 text-right font-mono text-green-300">
                     {pick.tp1Pct == null ? "—" : `${pick.tp1Pct > 0 ? "+" : ""}${pick.tp1Pct}%`}
@@ -161,6 +175,10 @@ export function DashboardView({ initialDashboard }: { initialDashboard: Dashboar
     queryFn: fetchDashboard,
     initialData: initialDashboard,
     initialDataUpdatedAt: Date.parse(initialDashboard.lastUpdate),
+    // SSR-STALE: dữ liệu vừa render từ server phải được coi là còn tươi ít nhất
+    // 1 phút, nếu không react-query coi staleTime mặc định = 0 và refetch toàn
+    // bộ dashboard ngay khi mount — vô hiệu hoá lợi ích của SSR.
+    staleTime: 60 * 1000,
     // DASH-AUTO-REFRESH: dashboard thường được mở cả ngày (tab để qua đêm).
     // Khi scheduler 6h sáng ghi dữ liệu ngày mới, tab cũ phải tự bắt kịp thay
     // vì chờ người dùng F5 — poll nhẹ 5 phút/lần.

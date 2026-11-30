@@ -40,11 +40,15 @@ export interface OpenPick {
   currentPrice: number | null;
   /** % giá hiện tại so với entry (âm = đang dưới entry). */
   pctFromEntry: number | null;
+  /** Lãi/lỗ theo hướng pick: BEARISH đảo dấu pctFromEntry. */
+  pnlPct: number | null;
   /** % còn lại tới TP1 (theo giá hiện tại). */
   tp1Pct: number | null;
   /** % tới stop-loss (theo giá hiện tại). */
   slPct: number | null;
   daysOpen: number;
+  /** |% so entry| ≥ 25 trong ≤14 ngày — hiển thị cảnh báo, không tô như lãi thật. */
+  largeMove?: boolean;
 }
 
 export interface NarrativeSummary {
