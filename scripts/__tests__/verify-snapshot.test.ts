@@ -100,7 +100,11 @@ beforeAll(async () => {
 
     if (url.pathname === "/api/track-record/snapshots") {
       const all = entries();
-      return json(200, { success: true, data: { entries: all, head: all.at(-1)?.headHash ?? SNAPSHOT_GENESIS_HASH } });
+      const rawLimit = url.searchParams.get("limit");
+      const parsedLimit = rawLimit ? Number(rawLimit) : NaN;
+      const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(Math.floor(parsedLimit), all.length) : all.length;
+      const sliced = all.slice(all.length - limit);
+      return json(200, { success: true, data: { entries: sliced, head: sliced.at(-1)?.headHash ?? SNAPSHOT_GENESIS_HASH } });
     }
 
     const match = /^\/api\/track-record\/snapshots\/(\d{4}-\d{2}-\d{2})$/.exec(url.pathname);
@@ -375,6 +379,36 @@ describe("scripts/verify-snapshot.mjs", () => {
     }
   });
 
+  it("tin nhắn neo field đảo thứ tự (head trước payloadHash) → vẫn đối chiếu được, exit 0", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "snapshot-anchor-"));
+    try {
+      const anchorPath = join(dir, "reordered-anchor.txt");
+      await writeFile(
+        anchorPath,
+        [
+          `🔒 [NarrativeHealth] Track record snapshot — ${DAY_ONE}`,
+          `day: ${DAY_ONE}`,
+          `head: ${days[DAY_ONE].headHash}`,
+          `payloadHash: ${days[DAY_ONE].payloadHash}`,
+          "metricsVersion: track-record-v11",
+          "",
+          `day: ${DAY_TWO}`,
+          `payloadHash: ${days[DAY_TWO].payloadHash}`,
+          `head: ${days[DAY_TWO].headHash}`,
+        ].join("\n"),
+        "utf8"
+      );
+
+      const result = await verify(["--anchor-file", anchorPath, "--require-anchor"]);
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain("[đã đối chiếu neo]");
+      expect(result.stdout).toContain("đối chiếu 2 dòng neo");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("--require-anchor mà không có neo ngoài → exit 1 (kiểm ngoài VPS phải đối chiếu được)", async () => {
     const result = await verify(["--require-anchor"]);
 
@@ -429,25 +463,51 @@ describe("scripts/verify-snapshot.mjs", () => {
     }
   });
 
-  it("ngày neo cũ hơn cửa sổ --days chỉ là ghi chú, không fail", async () => {
+  it("ngày neo cũ hơn cửa sổ --days nhưng còn tồn tại (GET 200) → chỉ ghi chú, không fail", async () => {
+    const outsideDay = "2026-10-01";
+    const outside = fixture(outsideDay, { summary: { totals: { picks: 1 } } }, SNAPSHOT_GENESIS_HASH);
+    // Giữ dòng này trong DB nhưng giới hạn --days để nó nằm ngoài cửa sổ kiểm.
+    days = { [outsideDay]: outside, [DAY_ONE]: days[DAY_ONE], [DAY_TWO]: days[DAY_TWO] };
+
     const dir = await mkdtemp(join(tmpdir(), "snapshot-anchor-"));
     try {
       const logPath = join(dir, "anchors.log");
-      const outside = fixture("2026-10-01", { summary: { totals: { picks: 1 } } }, SNAPSHOT_GENESIS_HASH);
       await writeFile(
         logPath,
-        [`[SNAPSHOT-ANCHOR] day=2026-10-01 payloadHash=${outside.payloadHash} head=${outside.headHash}`]
+        [`[SNAPSHOT-ANCHOR] day=${outsideDay} payloadHash=${outside.payloadHash} head=${outside.headHash}`]
           .join("\n"),
         "utf8"
       );
 
-      // Không xoá dòng nào: ngày neo nằm ngoài lượt kiểm là bình thường khi chạy
-      // theo lô ≤25 ngày, không được báo mất dữ liệu.
-      const result = await verify(["--anchor-file", logPath]);
+      const result = await verify(["--anchor-file", logPath, "--days", "2"]);
 
       expect(result.code).toBe(0);
       expect(result.stderr).toContain("ngoài cửa sổ");
       expect(result.stderr).not.toContain("THIẾU trong danh sách bản chụp");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ngày neo cũ hơn cửa sổ --days và đã bị xoá (GET 404) → fail, báo dòng bị xoá", async () => {
+    const outsideDay = "2026-10-02";
+    const dir = await mkdtemp(join(tmpdir(), "snapshot-anchor-"));
+    try {
+      const logPath = join(dir, "anchors.log");
+      // Không thêm vào `days` → GET trả 404, coi như dòng đã bị xoá khỏi DB.
+      const fakeHash = "a".repeat(64);
+      await writeFile(
+        logPath,
+        [`[SNAPSHOT-ANCHOR] day=${outsideDay} payloadHash=${fakeHash} head=${fakeHash}`]
+          .join("\n"),
+        "utf8"
+      );
+
+      const result = await verify(["--anchor-file", logPath, "--days", "2"]);
+
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(`${outsideDay}: có trong bản neo ngoài`);
+      expect(result.stderr).toContain("THIẾU trong danh sách bản chụp");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

@@ -115,9 +115,11 @@ async function getJson(url) {
  *      `[SNAPSHOT-ANCHOR]`. Tin nhắn là bản neo người vận hành hay giữ nhất,
  *      nên phải dùng thẳng làm `--anchor-file` được.
  *
- * Khối tin nhắn được chốt khi gặp dòng `head:`; dòng `day:` mới bắt đầu khối
- * mới (nên hai tin dán liền nhau không trộn field của nhau). Thiếu field nào
- * thì bỏ khối đó — thà báo "không có neo" còn hơn đối chiếu với neo nửa vời.
+ * Khối tin nhắn được chốt ngay khi đủ cả ba field (`day`, `payloadHash`,
+ * `head`) — thứ tự các dòng không quan trọng; `day:` mới bắt đầu khối mới
+ * (nên hai tin dán liền nhau không trộn field của nhau), và cuối file cũng
+ * chốt khối đang mở. Thiếu field nào thì bỏ khối đó — thà báo "không có neo"
+ * còn hơn đối chiếu với neo nửa vời.
  */
 function parseAnchorLines(text) {
   const anchors = new Map();
@@ -152,13 +154,13 @@ function parseAnchorLines(text) {
     const payloadHash = /^\s*payloadHash:\s*([0-9a-f]{64})\s*$/i.exec(line)?.[1];
     if (payloadHash) {
       block.payloadHash = payloadHash;
-      continue;
     }
     const head = /^\s*head:\s*([0-9a-f]{64})\s*$/i.exec(line)?.[1];
     if (head) {
       block.head = head;
-      commit();
     }
+    // Chốt ngay khi đủ cả ba field, bất kể thứ tự xuất hiện.
+    if (block.day && block.payloadHash && block.head) commit();
   }
   commit();
 
@@ -313,16 +315,39 @@ async function main() {
     const firstDay = entries[0]?.day;
     for (const day of [...anchors.keys()].sort()) {
       if (listed.has(day)) continue;
-      if (day < firstDay) {
-        notes.push(
-          `ngày ${day} có trong bản neo nhưng nằm ngoài cửa sổ ${entries.length} ngày vừa kiểm (từ ${firstDay}) — chưa đối chiếu`
+      // Ngày neo nằm ngoài danh sách trả về: có thể chỉ là ngoài cửa sổ
+      // `--days`, cũng có thể là dòng đã bị xoá khỏi DB. Chỉ còn cách gọi
+      // thẳng GET /api/track-record/snapshots/<ngày>: 404 = đã bị xoá (fail),
+      // 200 = còn tồn tại, chỉ ngoài cửa sổ (ghi chú).
+      let exists = false;
+      let fetchError = null;
+      try {
+        await getJson(`${baseUrl}/api/track-record/snapshots/${day}`);
+        exists = true;
+      } catch (error) {
+        fetchError = error;
+        exists = !String(error?.message ?? "").includes("HTTP 404");
+      }
+      if (fetchError && exists) {
+        fail(day, `không kiểm tra được ngày neo (${fetchError.message})`);
+        continue;
+      }
+      if (!exists) {
+        fail(
+          day,
+          `có trong bản neo ngoài (head ${anchors.get(day).head.slice(0, 12)}…) nhưng THIẾU trong danh sách bản chụp — dòng đã bị xoá khỏi DB`
         );
         continue;
       }
-      fail(
-        day,
-        `có trong bản neo ngoài (head ${anchors.get(day).head.slice(0, 12)}…) nhưng THIẾU trong danh sách bản chụp — dòng đã bị xoá khỏi DB`
-      );
+      if (day < firstDay) {
+        notes.push(
+          `ngày ${day} có trong bản neo nhưng nằm ngoài cửa sổ ${entries.length} ngày vừa kiểm (từ ${firstDay}) — còn tồn tại, chưa đối chiếu`
+        );
+      } else {
+        notes.push(
+          `ngày ${day} có trong bản neo, còn tồn tại nhưng không nằm trong danh sách ${entries.length} ngày vừa kiểm`
+        );
+      }
     }
   }
 
