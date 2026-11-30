@@ -393,14 +393,16 @@ export default function CoinDetailPage() {
               <span className="hidden sm:inline">Refresh</span>
             </Button>
           )}
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => setWatchlistDialogOpen(true)}
-          >
-            <Star className="h-4 w-4 mr-2" />
-            <span className="hidden sm:inline">Watchlist</span>
-          </Button>
+          {isAdmin && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setWatchlistDialogOpen(true)}
+            >
+              <Star className="h-4 w-4 mr-2" />
+              <span className="hidden sm:inline">Watchlist</span>
+            </Button>
+          )}
           {coin.currentHealth && (
             <>
               <HealthBadge

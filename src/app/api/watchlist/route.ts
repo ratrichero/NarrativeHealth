@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isAdminRequest, unauthorizedResponse } from "@/lib/auth/admin-guard";
 import { db } from "@/db";
 import { watchlists, coins, healthScores, recommendations } from "@/db/schema";
 import { eq, and, desc } from "drizzle-orm";
@@ -9,6 +10,9 @@ export const dynamic = "force-dynamic";
 // GET - Get watchlist
 export async function GET() {
   try {
+    // WATCHLIST-PRIVATE: bảng watchlists không có userId — chỉ admin được đọc.
+    if (!(await isAdminRequest())) return unauthorizedResponse();
+
     const today = getBusinessDate();
 
     const watchlistItems = await db
@@ -54,7 +58,10 @@ export async function GET() {
       })
     );
 
-    return NextResponse.json({ success: true, data: enrichedItems });
+    return NextResponse.json(
+      { success: true, data: enrichedItems },
+      { headers: { "cache-control": "no-store" } }
+    );
   } catch (error) {
     console.error("Error fetching watchlist:", error);
     return NextResponse.json(
@@ -67,6 +74,8 @@ export async function GET() {
 // POST - Add coin to watchlist
 export async function POST(request: NextRequest) {
   try {
+    if (!(await isAdminRequest())) return unauthorizedResponse();
+
     const body = await request.json();
     const { coinId, note, priority } = body;
 

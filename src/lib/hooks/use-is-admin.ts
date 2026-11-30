@@ -23,14 +23,22 @@ async function fetchIsAdmin(): Promise<boolean> {
   return body?.data?.admin === true;
 }
 
-export function useIsAdmin(): boolean {
-  const { data } = useQuery({
+function useIsAdminQuery() {
+  return useQuery({
     queryKey: IS_ADMIN_QUERY_KEY,
     queryFn: fetchIsAdmin,
     staleTime: IS_ADMIN_STALE_TIME_MS,
     refetchOnWindowFocus: false,
     retry: false,
   });
+}
 
-  return data === true;
+/** `isResolved` = đã có câu trả lời từ server (tránh nháy màn "không có quyền"). */
+export function useIsAdminState(): { isAdmin: boolean; isResolved: boolean } {
+  const { data, isFetched } = useIsAdminQuery();
+  return { isAdmin: data === true, isResolved: isFetched };
+}
+
+export function useIsAdmin(): boolean {
+  return useIsAdminState().isAdmin;
 }

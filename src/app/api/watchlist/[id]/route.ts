@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isAdminRequest, unauthorizedResponse } from "@/lib/auth/admin-guard";
 import { db } from "@/db";
 import { watchlists } from "@/db/schema";
 import { eq } from "drizzle-orm";
@@ -11,6 +12,8 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    if (!(await isAdminRequest())) return unauthorizedResponse();
+
     const { id } = await params;
     const watchlistId = parseInt(id);
 
@@ -49,6 +52,8 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    if (!(await isAdminRequest())) return unauthorizedResponse();
+
     const { id } = await params;
     const watchlistId = parseInt(id);
     const body = await request.json();
