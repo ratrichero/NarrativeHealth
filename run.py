@@ -14,7 +14,11 @@ import uvicorn
 if __name__ == "__main__":
     uvicorn.run(
         "backend.main:app",
-        host="0.0.0.0",
+        # SECURITY: FastAPI chỉ phục vụ nội bộ (Next gọi qua loopback). Bind
+        # 127.0.0.1 thay vì 0.0.0.0 để cổng 8000 không lộ ra Internet — toàn bộ
+        # router ở đây dùng chung SCHEDULER_REFRESH_TOKEN, nhưng không có lý do
+        # gì để mở cổng này cho bên ngoài.
+        host="127.0.0.1",
         port=8000,
         reload=False,
         workers=1,

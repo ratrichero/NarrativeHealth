@@ -35,6 +35,7 @@ function AdminLoginForm() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [bootstrap, setBootstrap] = useState<boolean | null>(null);
+  const [bootstrapToken, setBootstrapToken] = useState("");
 
   // Is this the very first admin? (bootstrap mode)
   // AUTH-FIX: this probe must NEVER keep the submit button disabled — on a
@@ -46,8 +47,8 @@ function AdminLoginForm() {
     fetch("/api/auth/status", { signal: AbortSignal.timeout(2500) })
       .then((r) => r.json())
       .then((json) => {
-        if (json.success && typeof json.data?.adminCount === "number") {
-          setBootstrap(json.data.adminCount === 0);
+        if (json.success && typeof json.data?.bootstrapRequired === "boolean") {
+          setBootstrap(json.data.bootstrapRequired);
         } else {
           setBootstrap(false);
         }
@@ -63,7 +64,7 @@ function AdminLoginForm() {
       const res = await fetch("/api/auth/admin/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({ username, password, bootstrapToken }),
       });
       const json = await res.json();
       if (!json.success) {
@@ -142,6 +143,28 @@ function AdminLoginForm() {
                 </p>
               )}
             </div>
+
+            {bootstrap === true && (
+              <div>
+                <label htmlFor="bootstrapToken" className="block text-sm text-slate-400 mb-1">
+                  Bootstrap token
+                </label>
+                <input
+                  id="bootstrapToken"
+                  name="bootstrapToken"
+                  type="password"
+                  autoComplete="off"
+                  required
+                  value={bootstrapToken}
+                  onChange={(e) => setBootstrapToken(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:ring-1 focus:ring-cyan-500 focus:border-cyan-500"
+                  placeholder="ADMIN_BOOTSTRAP_TOKEN trên server"
+                />
+                <p className="text-[11px] text-slate-500 mt-1.5">
+                  Bắt buộc để tạo admin đầu tiên — lấy từ biến môi trường máy chủ.
+                </p>
+              </div>
+            )}
 
             <button
               type="submit"

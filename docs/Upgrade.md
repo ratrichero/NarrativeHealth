@@ -4086,3 +4086,30 @@ lại job (`catalyst_announcements`, `catalyst_news`, `catalyst_unlocks`) — kh
 restart backend. Chỉ `SCHEDULER_CATALYST_TOKEN` vẫn là env-only (bí mật, không đưa
 vào form). `src/lib/catalyst/health.ts` đọc cùng nguồn nhịp để ngưỡng STALE khớp
 với lịch chạy thực tế.
+
+## SEC-AUDIT-01 (2026-11-30) — vá theo audit bảo mật
+
+- **Catalog & watchlist**: `POST/PUT/DELETE /api/coins|narratives` giờ yêu cầu
+  admin session + ENV-GUARD (`authorizeCatalogWrite`); watchlist scope theo
+  `user_id`, 401 khi auth bật mà chưa đăng nhập (`authorizeWatchlistWrite`).
+- **Phiên có thể thu hồi**: JWT mang `uid`/`ver`; `/api/auth/check` đối chiếu
+  `session_version` + `is_active`; middleware fail-closed cho admin. Đổi mật khẩu
+  bump version (migration 0041).
+- **Login/register**: rate limit DB (`rate_limits`, 20/IP + 8/user mỗi 15' cho
+  login; 5/IP/giờ cho register). Bootstrap admin cần `ADMIN_BOOTSTRAP_TOKEN` và
+  dựa trên `countActiveAdmins()`. `/api/auth/status` không còn trả `adminCount`.
+- **CSRF**: middleware chặn mọi mutation có `Origin` khác host.
+- **Chat**: rate limit theo IP thật + fingerprint; quota theo `IP|sessionId`;
+  `GET /api/chat` đòi `fp` khớp chủ phiên.
+- **SSRF**: `safeFetch` chặn IP private/loopback/link-local + redirect, dùng cho
+  test-webhook Radar và test provider LLM.
+- **FastAPI**: bind loopback, mọi router dữ liệu yêu cầu `X-Scheduler-Token`,
+  docs tắt khi `APP_ENV=production`; scheduler fallback chỉ khi mất kết nối và
+  gửi token.
+- **Refresh**: lock chung cho mọi job (bỏ qua `*_trigger`), stale 30'; Square
+  pipeline chỉ chạy khi guard `publish` cho phép; `source_status` upsert thay
+  delete+insert; `maxDuration` 300.
+- **Hiệu năng/đúng đắn**: bỏ chạy P5 trong GET `/api/narratives/[id]`; sửa ngày
+  UTC → `getBusinessDate()`; gom N+1 (watchlist, narrative detail); pool có
+  timeout; xoá `drizzle/schema.ts` trùng lặp.
+- **Headers**: `poweredByHeader: false` + nosniff/frame-options/referrer/HSTS.

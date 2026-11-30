@@ -5,30 +5,34 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { verifySession, SESSION_COOKIE } from "@/lib/auth/session";
-import { getUserAuthEnabled, countAdminUsers } from "@/lib/auth/store";
+import { getUserAuthEnabled, countActiveAdmins } from "@/lib/auth/store";
+import { logError } from "@/lib/obs/redact";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
     const token = request.cookies.get(SESSION_COOKIE)?.value;
-    const [session, authEnabled, adminCount] = await Promise.all([
+    // AUTH-HARDEN: không còn trả `adminCount` (chỉ điểm cho kẻ tấn công biết
+    // lúc DB trống để chiếm bootstrap). UI chỉ cần biết CÓ phải chế độ
+    // bootstrap hay không.
+    const [session, authEnabled, activeAdmins] = await Promise.all([
       verifySession(token),
       getUserAuthEnabled(),
-      countAdminUsers(),
+      countActiveAdmins(),
     ]);
     return NextResponse.json({
       success: true,
       data: {
         authEnabled,
-        adminCount,
+        bootstrapRequired: activeAdmins === 0,
         session: session
           ? { sub: session.sub, username: session.username, displayName: session.displayName }
           : null,
       },
     });
   } catch (error) {
-    console.error("[GET /api/auth/status] Error:", error);
+    logError("[GET /api/auth/status] Error:", error);
     return NextResponse.json(
       { success: false, error: "Failed to read auth status" },
       { status: 500 }

@@ -30,6 +30,12 @@ export async function GET() {
       .from(narratives)
       .where(eq(narratives.isActive, true));
 
+    // DASH-EMPTY-IN: `IN (${sql.join([])})` render ra `IN ()` — Postgres từ chối
+    // (42601) chứ không trả rỗng. DB mới migrate (chưa có narrative active) làm
+    // cả /api/dashboard trả 500, tức dashboard chết đúng lúc chưa có dữ liệu.
+    // Khi không có narrative nào thì bỏ hẳn hai truy vấn theo id.
+    const activeNarrativeIds = activeNarratives.map((n) => n.id);
+
     // SQ-FIX: Always serve the freshest available data, never a blank report.
     // The business date (Asia/Ho_Chi_Minh) rolls over at midnight VN. If the
     // daily refresh has not run yet, there is no row for `today` and the old
@@ -37,17 +43,19 @@ export async function GET() {
     // hit Refresh Data manually. Instead: detect the latest date that actually
     // has narrative_health rows and query against that date, so both manual
     // refresh and scheduler refresh show up immediately, first visit included.
-    const [latestHealthRow] = await db
-      .select({ date: narrativeHealth.date })
-      .from(narrativeHealth)
-      .where(
-        sql`${narrativeHealth.narrativeId} IN (${sql.join(
-          activeNarratives.map((n) => sql`${n.id}`),
-          sql`, `
-        )})`
-      )
-      .orderBy(desc(narrativeHealth.date))
-      .limit(1);
+    const [latestHealthRow] = activeNarrativeIds.length
+      ? await db
+          .select({ date: narrativeHealth.date })
+          .from(narrativeHealth)
+          .where(
+            sql`${narrativeHealth.narrativeId} IN (${sql.join(
+              activeNarrativeIds.map((id) => sql`${id}`),
+              sql`, `
+            )})`
+          )
+          .orderBy(desc(narrativeHealth.date))
+          .limit(1)
+      : [];
 
     const latestDataDate: string | null = latestHealthRow?.date ?? null;
     // Primary date = freshest date with data (falls back from today),
@@ -60,19 +68,21 @@ export async function GET() {
       : yesterday;
     const dataIsStale = latestDataDate !== null && latestDataDate !== today;
     // Fetch narrative health data for the resolved data dates
-    const narrativeHealthData = await db
-      .select()
-      .from(narrativeHealth)
-      .where(
-        and(
-          gte(narrativeHealth.date, prevDate),
-          sql`${narrativeHealth.narrativeId} IN (${sql.join(
-            activeNarratives.map((n) => sql`${n.id}`),
-            sql`, `
-          )})`
-        )
-      )
-      .orderBy(desc(narrativeHealth.date));
+    const narrativeHealthData = activeNarrativeIds.length
+      ? await db
+          .select()
+          .from(narrativeHealth)
+          .where(
+            and(
+              gte(narrativeHealth.date, prevDate),
+              sql`${narrativeHealth.narrativeId} IN (${sql.join(
+                activeNarrativeIds.map((id) => sql`${id}`),
+                sql`, `
+              )})`
+            )
+          )
+          .orderBy(desc(narrativeHealth.date))
+      : [];
 
     // Get coin counts per narrative
     const coinCountsResult = await db

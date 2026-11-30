@@ -400,11 +400,16 @@ async function getCoinAnalysis(symbol: string, days: number, benchmark: string) 
   const capped = Math.min(Math.max(days || 60, 10), 180);
   const base = process.env.FASTAPI_URL || "http://localhost:8000";
 
-  // 1) FastAPI (pandas) — preferred
+  // 1) FastAPI (pandas) — preferred. FastAPI yêu cầu X-Scheduler-Token; thiếu
+  // token thì response không ok và rơi xuống fallback TS bên dưới.
+  const schedulerToken = (process.env.SCHEDULER_REFRESH_TOKEN ?? "").trim();
   try {
     const res = await fetch(
       `${base}/api/compute/coin-analysis?symbol=${encodeURIComponent(symbol)}&days=${capped}&benchmark=${encodeURIComponent(benchmark)}`,
-      { signal: AbortSignal.timeout(5000) }
+      {
+        signal: AbortSignal.timeout(5000),
+        headers: schedulerToken ? { "X-Scheduler-Token": schedulerToken } : {},
+      }
     );
     if (res.ok) {
       const data = await res.json();

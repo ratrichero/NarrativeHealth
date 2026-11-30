@@ -26,7 +26,8 @@
     "migrate:p3": "node src/lib/p3/__tests__/execute-migrations.js",
     "check:radar-ui": "tsx scripts/check-radar-ui.ts",
     "check:env-drift": "node scripts/check-env-drift.js",
-    "check:env-values": "node scripts/check-env-values.js"
+    "check:env-values": "node scripts/check-env-values.js",
+    "check:env-tracked": "node scripts/check-tracked-secrets.js"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.101.4",

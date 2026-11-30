@@ -15,6 +15,7 @@ import {
   primaryKey,
   index,
   unique,
+  uniqueIndex,
   check,
 } from "drizzle-orm/pg-core";
 import { relations, sql } from "drizzle-orm";
@@ -30,9 +31,11 @@ export const narratives = pgTable("narratives", {
 });
 
 // ==================== COIN ====================
-export const coins = pgTable("coins", {
-  id: serial("id").primaryKey(),
-  symbol: varchar("symbol", { length: 20 }).notNull(),
+export const coins = pgTable(
+  "coins",
+  {
+    id: serial("id").primaryKey(),
+    symbol: varchar("symbol", { length: 20 }).notNull(),
   name: varchar("name", { length: 100 }).notNull(),
   binanceSpotSymbol: varchar("binance_spot_symbol", { length: 30 }),
   binanceFuturesSymbol: varchar("binance_futures_symbol", { length: 30 }),
@@ -41,7 +44,11 @@ export const coins = pgTable("coins", {
   isActive: boolean("is_active").default(true).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+  },
+  (table) => ({
+    symbolUnique: uniqueIndex("coins_symbol_unique").on(sql`upper(${table.symbol})`),
+  })
+);
 
 // ==================== COIN_NARRATIVE (Many-to-Many) ====================
 export const coinNarratives = pgTable(
@@ -127,6 +134,13 @@ export const sourceStatus = pgTable(
   (table) => ({
     sourceIdx: index("source_status_idx").on(table.source, table.coinId),
     uniqueSourceCoin: unique("source_status_unique").on(table.source, table.coinId),
+    // B-8: dòng global (coin_id IS NULL) không được unique (source, coin_id)
+    // bảo vệ vì mỗi NULL là khác nhau. Index phải khai báo ở đây để `db:push`
+    // và migration tạo cùng một schema — thiếu nó thì upsert ON CONFLICT
+    // (source) WHERE coin_id IS NULL lỗi 42P10 và refresh chết.
+    globalSourceUnique: uniqueIndex("source_status_global_unique")
+      .on(table.source)
+      .where(sql`${table.coinId} IS NULL`),
   })
 );
 
@@ -421,27 +435,45 @@ export const watchlists = pgTable(
     coinId: integer("coin_id")
       .notNull()
       .references(() => coins.id, { onDelete: "cascade" }),
+    // ACC-MGMT: watchlist thuộc về một end-user (null = watchlist công khai của
+    // chế độ không bật user-auth). Trước đây bảng không có chủ sở hữu nên mọi
+    // người dùng đọc/sửa chung một danh sách.
+    userId: integer("user_id").references(() => users.id, { onDelete: "cascade" }),
     note: text("note"),
     priority: integer("priority").default(0),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => ({
-    uniqueWatchlist: unique("watchlist_unique").on(table.coinId),
+    userCoin: unique("watchlist_user_coin_unique").on(table.userId, table.coinId),
+    userIdx: index("watchlist_user_idx").on(table.userId),
+    publicCoin: uniqueIndex("watchlist_public_coin_unique").on(table.coinId).where(sql`${table.userId} IS NULL`),
   })
 );
 
 // ==================== SCHEDULER_LOG ====================
-export const schedulerLogs = pgTable("scheduler_logs", {
-  id: serial("id").primaryKey(),
-  jobName: varchar("job_name", { length: 100 }).notNull(),
-  status: varchar("status", { length: 20 }).notNull(), // STARTED, COMPLETED, FAILED
-  startedAt: timestamp("started_at").notNull(),
-  completedAt: timestamp("completed_at"),
-  duration: integer("duration"), // in seconds
-  recordsProcessed: integer("records_processed").default(0),
-  errorMessage: text("error_message"),
-  details: jsonb("details"),
-});
+export const schedulerLogs = pgTable(
+  "scheduler_logs",
+  {
+    id: serial("id").primaryKey(),
+    jobName: varchar("job_name", { length: 100 }).notNull(),
+    status: varchar("status", { length: 20 }).notNull(), // STARTED, COMPLETED, FAILED
+    startedAt: timestamp("started_at").notNull(),
+    completedAt: timestamp("completed_at"),
+    duration: integer("duration"), // in seconds
+    recordsProcessed: integer("records_processed").default(0),
+    errorMessage: text("error_message"),
+    details: jsonb("details"),
+  },
+  (table) => ({
+    // REFRESH-LOCK: tối đa một lượt refresh đang chạy. Dùng index DB (atomic
+    // với mọi connection) thay cho advisory lock session-scoped — advisory
+    // lock bị reentrant khi hai request dùng chung một connection trong pool.
+    // Bỏ qua dòng `*_trigger` do wrapper FastAPI tạo (chúng chỉ đánh dấu lượt gọi).
+    singleStarted: uniqueIndex("scheduler_logs_single_started")
+      .on(table.status)
+      .where(sql`${table.status} = 'STARTED' AND ${table.jobName} NOT LIKE '%_trigger'`),
+  })
+);
 
 // ==================== EVENT_RISKS ====================
 export const eventRisks = pgTable("event_risks", {
@@ -1553,6 +1585,9 @@ export const adminUsers = pgTable(
     // ACC-MGMT: "superadmin" (default) manages other admins; "admin" is a
     // regular admin without admin-account management rights.
     role: varchar("role", { length: 20 }).notNull().default("superadmin"),
+    // AUTH-REVOKE: bump khi đổi mật khẩu; JWT mang `ver` phải khớp giá trị này
+    // nên phiên cũ chết ngay thay vì sống đủ 24h.
+    sessionVersion: integer("session_version").notNull().default(0),
     lastLoginAt: timestamp("last_login_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
@@ -1576,6 +1611,8 @@ export const users = pgTable(
     passwordHash: text("password_hash").notNull(),
     displayName: varchar("display_name", { length: 100 }),
     isActive: boolean("is_active").notNull().default(true),
+    // AUTH-REVOKE: xem admin_users.session_version.
+    sessionVersion: integer("session_version").notNull().default(0),
     lastLoginAt: timestamp("last_login_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
@@ -1583,6 +1620,17 @@ export const users = pgTable(
     unique("users_username_unique").on(table.username),
   ]
 );
+
+/**
+ * AUTH-RATE: bộ đếm dùng chung cho login/register (không nằm trong RAM nên
+ * restart hay nhiều instance vẫn giữ nguyên hạn mức). Mỗi `key` là một cửa sổ
+ * cố định: `login:ip:1.2.3.4`, `login:user:alice`, `register:ip:...`.
+ */
+export const rateLimits = pgTable("rate_limits", {
+  key: varchar("key", { length: 200 }).primaryKey(),
+  windowStart: timestamp("window_start").notNull(),
+  count: integer("count").notNull().default(0),
+});
 
 /**
  * Key-value app settings. Used by the AUTH toggle:

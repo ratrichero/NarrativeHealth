@@ -9,13 +9,14 @@ import os
 from pathlib import Path
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 
 from backend.config import resolve_log_level, settings
 from backend.database import init_db
+from backend.api.deps import require_scheduler_token
 from backend.api import (
     dashboard_router,
     narratives_router,
@@ -73,14 +74,17 @@ async def lifespan(app: FastAPI):
     print("Shutting down...")
 
 
+# SECURITY: OpenAPI/docs là bản đồ API — chỉ mở ngoài production.
+IS_PRODUCTION_ENV = (settings.app_env or "").strip().lower() == "production"
+
 app = FastAPI(
     title="Crypto Narrative Health Dashboard",
     description="Decision Support Dashboard for Crypto Narratives",
     version="1.3.0",
     lifespan=lifespan,
-    docs_url="/api/docs",
-    redoc_url="/api/redoc",
-    openapi_url="/api/openapi.json",
+    docs_url=None if IS_PRODUCTION_ENV else "/api/docs",
+    redoc_url=None if IS_PRODUCTION_ENV else "/api/redoc",
+    openapi_url=None if IS_PRODUCTION_ENV else "/api/openapi.json",
 )
 
 # CORS - needed for development mode
@@ -96,14 +100,20 @@ app.add_middleware(
 )
 
 # API Routes - prefix /api
+#
+# SCHEDULER-AUTH: mọi router đọc/ghi dữ liệu (kể cả CRUD công khai trước đây)
+# yêu cầu `X-Scheduler-Token` khớp SCHEDULER_REFRESH_TOKEN. Chỉ health/dashboard
+# nội bộ là công khai; frontend không gọi FastAPI trực tiếp (Next dùng DB).
+_guarded = [Depends(require_scheduler_token)]
+
 app.include_router(system_router, prefix="/api")
-app.include_router(dashboard_router, prefix="/api")
-app.include_router(narratives_router, prefix="/api")
-app.include_router(coins_router, prefix="/api")
-app.include_router(watchlist_router, prefix="/api")
-app.include_router(refresh_router, prefix="/api")
-app.include_router(admin_router, prefix="/api/admin")
-app.include_router(chat_compute_router, prefix="/api/compute")
+app.include_router(dashboard_router, prefix="/api", dependencies=_guarded)
+app.include_router(narratives_router, prefix="/api", dependencies=_guarded)
+app.include_router(coins_router, prefix="/api", dependencies=_guarded)
+app.include_router(watchlist_router, prefix="/api", dependencies=_guarded)
+app.include_router(refresh_router, prefix="/api", dependencies=_guarded)
+app.include_router(admin_router, prefix="/api/admin", dependencies=_guarded)
+app.include_router(chat_compute_router, prefix="/api/compute", dependencies=_guarded)
 
 # Production: Serve Next.js static files
 if IS_PRODUCTION:

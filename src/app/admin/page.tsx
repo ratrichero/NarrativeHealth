@@ -55,7 +55,7 @@ async function fetchNarratives(): Promise<AdminNarrative[]> {
 }
 
 async function fetchCoins(): Promise<AdminCoin[]> {
-  const response = await fetch("/api/coins");
+  const response = await fetch("/api/coins?limit=1000");
   const data = await response.json();
   if (!data.success) throw new Error(data.error);
   return data.data;

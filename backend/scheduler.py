@@ -525,6 +525,10 @@ class DataRefreshScheduler:
         error_message = None
         completed_at = datetime.now(self.vietnam_tz)
         
+        # Chỉ fallback sang FastAPI khi KHÔNG kết nối được Next. Timeout 30'
+        # thường có nghĩa pipeline vẫn đang chạy — fallback sẽ chạy trùng.
+        primary_connect_failed = False
+
         try:
             # Try Next.js API first (primary)
             try:
@@ -548,6 +552,7 @@ class DataRefreshScheduler:
                         error_message = f"Next.js API returned status {response.status_code}: {response.text}"
                         print(error_message)
             except ConnectError as e:
+                primary_connect_failed = True
                 error_message = f"Next.js API connection failed: {e}"
                 print(error_message)
             except TimeoutException as e:
@@ -557,13 +562,19 @@ class DataRefreshScheduler:
                 error_message = f"Next.js API error: {e}"
                 print(error_message)
             
-            # Fallback to FastAPI endpoint if primary failed
-            if error_message:
+            # Fallback to FastAPI endpoint chỉ khi Next không kết nối được.
+            if primary_connect_failed:
                 print("Falling back to FastAPI refresh (localhost:8000)...")
                 try:
                     async with httpx.AsyncClient() as client:
+                        # SCHEDULER-AUTH: FastAPI giờ yêu cầu cùng token.
                         response = await client.post(
                             "http://localhost:8000/api/refresh",
+                            headers=(
+                                {"X-Scheduler-Token": refresh_token}
+                                if refresh_token
+                                else {}
+                            ),
                             timeout=timeout
                         )
                         if response.status_code == 200:

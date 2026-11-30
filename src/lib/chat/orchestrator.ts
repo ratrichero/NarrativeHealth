@@ -10,7 +10,7 @@
 
 import { db } from "@/db";
 import { chatSessions, chatMessages } from "@/db/schema";
-import { eq, asc, sql } from "drizzle-orm";
+import { eq, asc, desc, sql } from "drizzle-orm";
 import { chatCompletion, chatCompletionStream, type ChatMessage } from "./llm";
 import { CHAT_TOOLS_OPENAI_FORMAT, executeChatTool } from "./tools";
 import {
@@ -84,19 +84,41 @@ export async function ensureSession(sessionId: string, fingerprint: string | nul
 }
 
 export async function loadHistory(sessionId: string): Promise<ChatMessage[]> {
+  // CHAT-HISTORY-LIMIT: chỉ đọc N dòng cuối ngay trong SQL. Trước đây select
+  // toàn bộ hội thoại rồi mới `.slice(-N)`: một phiên dài (không giới hạn số
+  // tin nhắn) khiến mỗi lượt chat kéo cả bảng vào RAM.
   const rows = await db
     .select({ role: chatMessages.role, content: chatMessages.content })
     .from(chatMessages)
     .where(eq(chatMessages.sessionId, sessionId))
-    .orderBy(asc(chatMessages.createdAt));
+    .orderBy(desc(chatMessages.createdAt), desc(chatMessages.id))
+    .limit(HISTORY_LIMIT);
 
-  // Only last N, and map to LLM messages (skip tool rows — tool context is per-turn)
+  // Map to LLM messages, oldest first (skip tool rows — tool context is per-turn)
   return rows
-    .slice(-HISTORY_LIMIT)
+    .reverse()
     .map((r) => ({
       role: r.role === "assistant" ? ("assistant" as const) : ("user" as const),
       content: r.content,
     }));
+}
+
+/**
+ * CHAT-IDOR: sessionId do client sinh, nên phải đối chiếu fingerprint trước
+ * khi trả lịch sử — nếu không, ai biết id là đọc được hội thoại người khác.
+ * Session chưa tồn tại → coi như hợp lệ (lịch sử rỗng).
+ */
+export async function sessionBelongsTo(
+  sessionId: string,
+  fingerprint: string | null
+): Promise<boolean> {
+  const [row] = await db
+    .select({ fp: chatSessions.clientFingerprint })
+    .from(chatSessions)
+    .where(eq(chatSessions.id, sessionId))
+    .limit(1);
+  if (!row) return true;
+  return (row.fp ?? "anon") === (fingerprint ?? "anon");
 }
 
 async function persistUserMessage(sessionId: string, content: string): Promise<void> {
@@ -264,14 +286,16 @@ function quotaRefusalMessage(reason: string | undefined): string {
 
 export async function runChatTurn(
   sessionId: string,
-  userMessage: string
+  userMessage: string,
+  /** Khoá hạn mức ngày; route truyền IP|sessionId để mở session mới không reset quota. */
+  quotaKey: string = sessionId
 ): Promise<{ reply: string; provider: string; toolCalls: { name: string; latencyMs: number }[] } | { error: string }> {
   const cached = getCachedAnswer(sessionId, userMessage);
   if (cached) {
     return { reply: cached.text, provider: `cache:${cached.provider}`, toolCalls: [] };
   }
 
-  const quota = chatQuotaFor(sessionId);
+  const quota = chatQuotaFor(quotaKey);
   if (quota.state === "hard") return { error: quotaRefusalMessage(quota.reason) };
 
   const trace = startLlmTrace("chat", { sessionId });
@@ -308,7 +332,7 @@ export async function runChatTurn(
         messages
       );
       trace.finish({ ok: true, provider });
-      recordChatQuota(sessionId, {
+      recordChatQuota(quotaKey, {
         tokens: estimateTokens(messages.map((m) => m.content).join(" ")) + estimateTokens(reply),
         toolCalls: executedTools.length,
       });
@@ -350,7 +374,7 @@ export async function runChatTurn(
   }
   const reply = await applyGrounding(final.message.content ?? "", toolOutputs, messages);
   trace.finish({ ok: true, provider: final.provider });
-  recordChatQuota(sessionId, {
+  recordChatQuota(quotaKey, {
     tokens: estimateTokens(messages.map((m) => m.content).join(" ")) + estimateTokens(reply),
     toolCalls: executedTools.length,
   });
@@ -386,8 +410,13 @@ const TOOL_STATUS_VI: Record<string, string> = {
 export async function runChatTurnStream(
   sessionId: string,
   userMessage: string,
-  events: StreamTurnEvents
+  events: StreamTurnEvents,
+  /** Xem `runChatTurn` — mặc định giữ nguyên hành vi theo session. */
+  quotaKey: string = sessionId,
+  /** CHAT-ABORT: huỷ lượt khi client ngắt kết nối (route truyền `req.signal`). */
+  signal?: AbortSignal
 ): Promise<void> {
+  if (signal?.aborted) return;
   // LLM-CACHE-01: a repeated data question can be answered without a turn.
   // LLM-OPS-02: cached per session — never replay another session's answer.
   const cached = getCachedAnswer(sessionId, userMessage);
@@ -400,7 +429,7 @@ export async function runChatTurnStream(
   }
 
   // CHAT-QUOTA-01: refuse before spending a single provider attempt.
-  const quota = chatQuotaFor(sessionId);
+  const quota = chatQuotaFor(quotaKey);
   if (quota.state === "hard") {
     events.onError(quotaRefusalMessage(quota.reason));
     return;
@@ -437,8 +466,9 @@ export async function runChatTurnStream(
       let contentBuf = "";
       const toolAccums = new Map<number, ToolCallAccum>();
 
+      if (signal?.aborted) return;
       const streamed = await chatCompletionStream(
-        { messages, tools, trace, maxTokens },
+        { messages, tools, trace, maxTokens, signal },
         {
           onContentDelta: (text) => {
             // Only stream content deltas to the client on the FINAL round.
@@ -461,6 +491,7 @@ export async function runChatTurnStream(
         }
       );
 
+      if (signal?.aborted) return;
       if (!streamed) {
         trace.finish({ ok: false, error: "all providers failed" });
         events.onError(
@@ -471,6 +502,7 @@ export async function runChatTurnStream(
       lastProvider = streamed.provider;
 
       if (toolAccums.size === 0) {
+        if (signal?.aborted) return;
         // Final answer streamed. LLM-GROUND-01 may replace it with a repaired
         // version — the client already has the draft, so reset then resend.
         const finalText = await applyGrounding(contentBuf, toolOutputs, messages, (text) => {
@@ -479,7 +511,7 @@ export async function runChatTurnStream(
           events.onDelta(text);
         });
         trace.finish({ ok: true, provider: lastProvider });
-        recordChatQuota(sessionId, {
+        recordChatQuota(quotaKey, {
           tokens:
             estimateTokens(messages.map((m) => m.content).join(" ")) + estimateTokens(finalText),
           toolCalls: executedTools.length,
@@ -506,6 +538,7 @@ export async function runChatTurnStream(
       messages.push(assistantMsg);
 
       for (const acc of toolAccums.values()) {
+        if (signal?.aborted) return;
         events.onStatus(TOOL_STATUS_VI[acc.name] ?? `Đang gọi ${acc.name}...`);
         const { content, executed } = await runToolCall(acc.name, acc.args, toolCtx);
         if (executed) {
@@ -523,11 +556,14 @@ export async function runChatTurnStream(
     }
 
     // Rounds exhausted — final non-streaming without tools
+    if (signal?.aborted) return;
     const final = await chatCompletion({
       messages: [...messages, { role: "user", content: "Tổng hợp câu trả lời dựa trên data đã có, không gọi tool nữa." }],
       trace,
       hedgeMs: 0,
+      signal,
     });
+    if (signal?.aborted) return;
     if (!final) {
       trace.finish({ ok: false, error: "no final completion" });
       events.onError(`LLM không phản hồi sau khi gọi tools.${traceRef(trace)}`);
@@ -538,7 +574,7 @@ export async function runChatTurnStream(
       events.onDelta(text);
     });
     trace.finish({ ok: true, provider: final.provider });
-    recordChatQuota(sessionId, {
+    recordChatQuota(quotaKey, {
       tokens:
         estimateTokens(messages.map((m) => m.content).join(" ")) + estimateTokens(finalText),
       toolCalls: executedTools.length,

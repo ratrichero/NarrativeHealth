@@ -15,6 +15,7 @@ import { sql } from "drizzle-orm";
 import { db } from "@/db";
 import { radarAlertOutbox } from "@/db/schema";
 import { peekRadarRuntimeConfig } from "@/lib/settings/radar-config";
+import { safeFetch } from "@/lib/net/safe-fetch";
 import {
   deliverTelegramMessage,
   type TelegramInlineButton,
@@ -253,7 +254,7 @@ export function productionDeps(): RadarOutboxDeps {
         FROM radar_alert_outbox
         WHERE target_key = ${targetKey}
           AND status = 'SENT'
-          AND sent_at >= date_trunc('day', ${new Date(now)})
+          AND sent_at >= date_trunc('day', ${new Date(now)}::timestamptz)
       `);
       return Number(rowsOf(result)[0]?.sent ?? 0);
     },
@@ -263,7 +264,7 @@ export function productionDeps(): RadarOutboxDeps {
         const url = peekRadarRuntimeConfig().alertWebhookUrl;
         if (!url) return { ok: false, error: "alertWebhookUrl chưa cấu hình" };
         try {
-          const response = await fetch(url, {
+          const response = await safeFetch(url, {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify(row.payload),

@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { watchlists } from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
+import { authorizeWatchlistWrite } from "@/lib/auth/guard";
 
 export const dynamic = "force-dynamic";
+
+function scopeWhere(userId: number | null) {
+  return userId === null ? isNull(watchlists.userId) : eq(watchlists.userId, userId);
+}
 
 // DELETE - Remove from watchlist
 export async function DELETE(
@@ -11,6 +16,9 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const scope = await authorizeWatchlistWrite(request);
+    if (!scope.ok) return scope.response;
+
     const { id } = await params;
     const watchlistId = parseInt(id);
 
@@ -21,9 +29,10 @@ export async function DELETE(
       );
     }
 
+    // Chỉ xoá được mục thuộc đúng scope của người gọi.
     const [deleted] = await db
       .delete(watchlists)
-      .where(eq(watchlists.id, watchlistId))
+      .where(and(eq(watchlists.id, watchlistId), scopeWhere(scope.userId)))
       .returning();
 
     if (!deleted) {
@@ -49,6 +58,9 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const scope = await authorizeWatchlistWrite(request);
+    if (!scope.ok) return scope.response;
+
     const { id } = await params;
     const watchlistId = parseInt(id);
     const body = await request.json();
@@ -69,7 +81,7 @@ export async function PUT(
     const [updated] = await db
       .update(watchlists)
       .set(updateData)
-      .where(eq(watchlists.id, watchlistId))
+      .where(and(eq(watchlists.id, watchlistId), scopeWhere(scope.userId)))
       .returning();
 
     if (!updated) {

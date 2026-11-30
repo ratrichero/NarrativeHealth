@@ -3,16 +3,32 @@
  * afterwards requires an existing admin session (setup stays locked).
  */
 
+import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import {
-  countAdminUsers,
+  countActiveAdmins,
   createAdminUser,
   verifyAdminCredentials,
   touchLastLogin,
 } from "@/lib/auth/store";
 import { signSession, SESSION_COOKIE, SESSION_TTL_SECONDS } from "@/lib/auth/session";
+import {
+  consumeRateLimit,
+  LOGIN_IP_LIMIT,
+  LOGIN_USER_LIMIT,
+  LOGIN_WINDOW_MS,
+} from "@/lib/auth/rate-limit";
+import { trustedClientIp } from "@/lib/market/rate-limit";
+import { logError } from "@/lib/obs/redact";
 
 export const dynamic = "force-dynamic";
+
+/** So sánh token bootstrap timing-safe (độ dài khác → false). */
+function tokenEquals(expected: string, got: string): boolean {
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(got, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 
 /**
  * TOP-REC-DEPLOY FIX — set `secure` only when the login request itself is
@@ -48,7 +64,36 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const total = await countAdminUsers().catch(() => -1);
+    // AUTH-RATE: hai cửa sổ (IP + username) chặn brute-force và DoS bcrypt.
+    // Không có IP tin cậy thì bỏ bucket IP dùng chung (xem login/route.ts);
+    // giới hạn theo username admin vẫn giữ.
+    const ip = trustedClientIp(request.headers);
+    const [ipLimit, userLimit] = await Promise.all([
+      ip
+        ? consumeRateLimit(`login:ip:${ip}`, LOGIN_IP_LIMIT, LOGIN_WINDOW_MS)
+        : Promise.resolve(null),
+      consumeRateLimit(
+        `login:admin:${username.toLowerCase()}`,
+        LOGIN_USER_LIMIT,
+        LOGIN_WINDOW_MS
+      ),
+    ]);
+    if (!userLimit.allowed || (ipLimit && !ipLimit.allowed)) {
+      const retryAfterSec = Math.max(
+        userLimit.retryAfterSec,
+        ipLimit?.retryAfterSec ?? 0,
+        1
+      );
+      return NextResponse.json(
+        { success: false, error: "Quá nhiều lần đăng nhập. Vui lòng thử lại sau ít phút." },
+        { status: 429, headers: { "retry-after": String(retryAfterSec) } }
+      );
+    }
+
+    // Bootstrap chỉ khi KHÔNG còn admin active — tránh trường hợp mọi admin bị
+    // tắt nhưng count>0 làm hệ thống khoá vĩnh viễn. Phải kèm
+    // ADMIN_BOOTSTRAP_TOKEN (fail-closed khi chưa cấu hình).
+    const total = await countActiveAdmins().catch(() => -1);
     if (total < 0) {
       return NextResponse.json(
         { success: false, error: "Không kết nối được cơ sở dữ liệu." },
@@ -56,8 +101,27 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // ── Bootstrap: the very first admin can self-register ──
     if (total === 0) {
+      const expected = (process.env.ADMIN_BOOTSTRAP_TOKEN ?? "").trim();
+      const provided =
+        (body as { bootstrapToken?: unknown } | null)?.bootstrapToken;
+      if (!expected) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              "Chưa cấu hình ADMIN_BOOTSTRAP_TOKEN trên server — không thể tạo admin đầu tiên qua API.",
+          },
+          { status: 503 }
+        );
+      }
+      if (typeof provided !== "string" || !tokenEquals(expected, provided)) {
+        return NextResponse.json(
+          { success: false, error: "Bootstrap token không đúng." },
+          { status: 401 }
+        );
+      }
+
       const admin = await createAdminUser({
         username,
         password,
@@ -67,6 +131,8 @@ export async function POST(request: NextRequest) {
         sub: "admin",
         username: admin.username,
         displayName: admin.displayName ?? undefined,
+        uid: admin.id,
+        ver: admin.sessionVersion,
       });
       const res = NextResponse.json({
         success: true,
@@ -104,6 +170,8 @@ export async function POST(request: NextRequest) {
         sub: "admin",
         username: admin.username,
         displayName: admin.displayName ?? undefined,
+        uid: admin.id,
+        ver: admin.sessionVersion,
       });
     } catch (signError) {
       console.error("[POST /api/auth/admin/login] signSession failed:", signError);
@@ -129,7 +197,7 @@ export async function POST(request: NextRequest) {
     });
     return res;
   } catch (error) {
-    console.error("[POST /api/auth/admin/login] Error:", error);
+    logError("[POST /api/auth/admin/login] Error:", error);
     return NextResponse.json(
       { success: false, error: "Đăng nhập thất bại. Vui lòng thử lại." },
       { status: 500 }

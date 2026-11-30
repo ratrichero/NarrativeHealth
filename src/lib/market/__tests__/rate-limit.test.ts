@@ -28,7 +28,12 @@ describe("SlidingWindowLimiter", () => {
 });
 
 describe("clientIpFromHeaders", () => {
+  beforeEach(() => {
+    process.env.TRUST_PROXY = "1";
+  });
+
   afterEach(() => {
+    delete process.env.TRUST_PROXY;
     delete process.env.RADAR_TRUST_XFF;
   });
 

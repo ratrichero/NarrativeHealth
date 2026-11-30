@@ -12,6 +12,8 @@
  * hoạt động đúng như trước khi có delivery.
  */
 
+import { safeFetch } from "@/lib/net/safe-fetch";
+
 export interface AlertDeliveryRule {
   id: number;
   name: string;
@@ -165,7 +167,7 @@ async function sendWebhook(
   if (!url) return false;
 
   try {
-    const res = await fetch(url, {
+    const res = await safeFetch(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

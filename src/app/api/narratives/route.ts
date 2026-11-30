@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { narratives, coinNarratives, coins } from "@/db/schema";
 import { eq, sql } from "drizzle-orm";
+import { authorizeCatalogWrite } from "@/lib/auth/guard";
+import { isUniqueViolation } from "@/lib/db/errors";
 
 export const dynamic = "force-dynamic";
 
@@ -50,6 +52,10 @@ export async function GET() {
 
 // POST - Create a new narrative
 export async function POST(request: NextRequest) {
+  // AUTH-GUARD: catalog là dữ liệu dùng chung — chỉ admin được tạo.
+  const blocked = await authorizeCatalogWrite(request);
+  if (blocked) return blocked;
+
   try {
     const body = await request.json();
     const { name, description } = body;
@@ -73,12 +79,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ success: true, data: newNarrative }, { status: 201 });
   } catch (error: unknown) {
     console.error("Error creating narrative:", error);
-    if (
-      error &&
-      typeof error === "object" &&
-      "code" in error &&
-      (error as { code: string }).code === "23505"
-    ) {
+    if (isUniqueViolation(error)) {
       return NextResponse.json(
         { success: false, error: "Narrative with this name already exists" },
         { status: 409 }

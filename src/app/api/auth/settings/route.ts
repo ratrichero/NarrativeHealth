@@ -5,8 +5,10 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { verifySession, SESSION_COOKIE } from "@/lib/auth/session";
+import { SESSION_COOKIE } from "@/lib/auth/session";
+import { verifySessionStrict } from "@/lib/auth/guard";
 import { getUserAuthEnabled, setUserAuthEnabled } from "@/lib/auth/store";
+import { logError } from "@/lib/obs/redact";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +17,7 @@ export async function GET() {
     const authEnabled = await getUserAuthEnabled();
     return NextResponse.json({ success: true, data: { authEnabled } });
   } catch (error) {
-    console.error("[GET /api/auth/settings] Error:", error);
+    logError("[GET /api/auth/settings] Error:", error);
     return NextResponse.json(
       { success: false, error: "Failed to read auth settings" },
       { status: 500 }
@@ -26,7 +28,8 @@ export async function GET() {
 export async function PATCH(request: NextRequest) {
   // Fail-closed: no valid admin session → no change
   const token = request.cookies.get(SESSION_COOKIE)?.value;
-  const session = await verifySession(token).catch(() => null);
+  // AUTH-REVOKE: route nằm ngoài /api/admin/* nên tự kiểm tra cả DB state.
+  const session = await verifySessionStrict(token).catch(() => null);
   if (session?.sub !== "admin") {
     return NextResponse.json(
       { success: false, error: "Unauthorized — admin session required." },
@@ -50,7 +53,7 @@ export async function PATCH(request: NextRequest) {
       data: { authEnabled: body.enabled },
     });
   } catch (error) {
-    console.error("[PATCH /api/auth/settings] Error:", error);
+    logError("[PATCH /api/auth/settings] Error:", error);
     return NextResponse.json(
       { success: false, error: "Failed to update auth settings" },
       { status: 500 }

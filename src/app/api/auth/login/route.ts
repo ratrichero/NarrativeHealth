@@ -7,6 +7,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyUserCredentials, touchUserLastLogin } from "@/lib/auth/store";
 import { signSession, SESSION_COOKIE, SESSION_TTL_SECONDS } from "@/lib/auth/session";
+import {
+  consumeRateLimit,
+  LOGIN_IP_LIMIT,
+  LOGIN_USER_LIMIT,
+  LOGIN_WINDOW_MS,
+} from "@/lib/auth/rate-limit";
+import { trustedClientIp } from "@/lib/market/rate-limit";
+import { logError } from "@/lib/obs/redact";
 
 export const dynamic = "force-dynamic";
 
@@ -33,6 +41,34 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // AUTH-RATE: giới hạn theo IP và theo username trước khi chạm bcrypt —
+    // chặn brute-force đồng thời chặn DoS CPU (mỗi lượt bcrypt ~60ms).
+    // Không có IP tin cậy (chưa bật TRUST_PROXY) thì BỎ bucket IP: bucket chung
+    // `unknown` biến 20 lần thử sai của bất kỳ ai thành lệnh khoá đăng nhập của
+    // toàn site trong 15 phút. Giới hạn theo username vẫn giữ nguyên.
+    const ip = trustedClientIp(request.headers);
+    const [ipLimit, userLimit] = await Promise.all([
+      ip
+        ? consumeRateLimit(`login:ip:${ip}`, LOGIN_IP_LIMIT, LOGIN_WINDOW_MS)
+        : Promise.resolve(null),
+      consumeRateLimit(
+        `login:user:${username.toLowerCase()}`,
+        LOGIN_USER_LIMIT,
+        LOGIN_WINDOW_MS
+      ),
+    ]);
+    if (!userLimit.allowed || (ipLimit && !ipLimit.allowed)) {
+      const retryAfterSec = Math.max(
+        userLimit.retryAfterSec,
+        ipLimit?.retryAfterSec ?? 0,
+        1
+      );
+      return NextResponse.json(
+        { success: false, error: "Quá nhiều lần đăng nhập. Vui lòng thử lại sau ít phút." },
+        { status: 429, headers: { "retry-after": String(retryAfterSec) } }
+      );
+    }
+
     const user = await verifyUserCredentials(username, password);
     if (!user) {
       return NextResponse.json(
@@ -48,6 +84,8 @@ export async function POST(request: NextRequest) {
         sub: "user",
         username: user.username,
         displayName: user.displayName ?? undefined,
+        uid: user.id,
+        ver: user.sessionVersion,
       });
     } catch (signError) {
       console.error("[POST /api/auth/login] signSession failed:", signError);
@@ -74,7 +112,7 @@ export async function POST(request: NextRequest) {
     });
     return res;
   } catch (error) {
-    console.error("[POST /api/auth/login]", error);
+    logError("[POST /api/auth/login]", error);
     return NextResponse.json(
       { success: false, error: "Đăng nhập thất bại." },
       { status: 500 }

@@ -10,6 +10,7 @@
 // sau khi request đã await bản async ở đầu).
 
 import { eq } from "drizzle-orm";
+import { assertPublicHttpUrl } from "@/lib/net/safe-fetch";
 import { db } from "@/db";
 import { appSettings } from "@/db/schema";
 import {
@@ -564,6 +565,20 @@ export async function updateRadarRuntimeConfig(
 ): Promise<RadarConfigSnapshot> {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
     throw new RadarConfigError("Payload phải là object { values }.");
+  }
+
+  // SSRF-GUARD: validate URL webhook ngay khi lưu config.
+  if (Object.prototype.hasOwnProperty.call(patch, "alertWebhookUrl")) {
+    const raw = patch.alertWebhookUrl;
+    if (raw !== null && raw !== undefined && String(raw).trim() !== "") {
+      try {
+        await assertPublicHttpUrl(String(raw).trim());
+      } catch (error) {
+        throw new RadarConfigError(
+          error instanceof Error ? error.message : "Webhook URL không an toàn."
+        );
+      }
+    }
   }
   const current = await readRadarRuntimeConfig();
   const values: Partial<RadarRuntimeConfig> = { ...current.stored };

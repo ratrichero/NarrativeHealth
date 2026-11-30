@@ -18,6 +18,7 @@ import { keyOverBudget, recordTokenUsage } from "@/lib/llm/budget";
 import { learnModelRejectsTools, modelSupportsTools } from "@/lib/llm/capabilities";
 import { noteTierFailure, noteTierSuccess } from "@/lib/llm/breaker";
 import { recordLlmCost } from "@/lib/llm/cost";
+import { safeFetch } from "@/lib/net/safe-fetch";
 import type { LlmTraceHandle } from "@/lib/llm/trace";
 import {
   llmHedgeMs,
@@ -121,7 +122,8 @@ async function postChatCompletion(
   let response: Response | null = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const timeout = AbortSignal.timeout(timeoutMs);
-    response = await fetch(`${provider.baseUrl}/chat/completions`, {
+    // SSRF-GUARD: baseUrl do admin cấu hình — không cho trỏ vào mạng nội bộ.
+    response = await safeFetch(`${provider.baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -246,6 +248,12 @@ export interface LLMCompletionOptions {
   trace?: LlmTraceHandle;
   /** LLM-HEDGE-01: overrides LLM_HEDGE_MS for this call (0 disables). */
   hedgeMs?: number;
+  /**
+   * CHAT-ABORT: caller's cancellation (client disconnected). Aborts the
+   * in-flight provider request and stops the fallback chain, so a dead SSE
+   * connection does not keep spending tokens across tiers.
+   */
+  signal?: AbortSignal;
 }
 
 export interface LLMCompletionResult {
@@ -265,6 +273,7 @@ export async function chatCompletion(opts: LLMCompletionOptions): Promise<LLMCom
   const hasTools = Boolean(opts.tools && opts.tools.length > 0);
 
   for (const provider of chain) {
+    if (opts.signal?.aborted) return null;
     // LLM-CAP-01: never send a tool payload to a model known to reject it.
     if (hasTools && !modelSupportsTools(provider.model)) continue;
     if (keyOverBudget(provider.apiKey, 800)) continue;
@@ -274,7 +283,8 @@ export async function chatCompletion(opts: LLMCompletionOptions): Promise<LLMCom
       const response = await postChatCompletion(
         provider,
         buildChatBody(provider, opts),
-        opts.timeoutMs ?? provider.timeoutMs ?? llmRequestTimeoutMs(30_000)
+        opts.timeoutMs ?? provider.timeoutMs ?? llmRequestTimeoutMs(30_000),
+        opts.signal
       );
 
       if (!response.ok) {
@@ -425,6 +435,7 @@ async function streamSequential(
   const hasTools = Boolean(opts.tools && opts.tools.length > 0);
 
   for (const provider of chain) {
+    if (opts.signal?.aborted) return null;
     if (hasTools && !modelSupportsTools(provider.model)) continue;
     if (keyOverBudget(provider.apiKey, 800)) continue;
 
@@ -434,9 +445,12 @@ async function streamSequential(
       response = await postChatCompletion(
         provider,
         buildChatBody(provider, opts, { stream: true }),
-        streamTimeoutMs(opts, provider)
+        streamTimeoutMs(opts, provider),
+        opts.signal
       );
     } catch (e) {
+      // Client hung up: not a provider failure, don't pollute telemetry/breaker.
+      if (opts.signal?.aborted) return null;
       console.warn(`[CHAT-LLM] ${provider.name} stream failed: ${String(e).slice(0, 150)}`);
       if (provider.baseUrl === GOOGLE_POOL_BASE_URL) {
         reportGoogleKeyOutcome(provider.apiKey, false, undefined);
@@ -609,10 +623,14 @@ async function streamHedged(
       timer = null;
     };
 
+    const externalSignal = opts.signal;
+    const onExternalAbort = () => finish(null);
+
     const finish = (value: { provider: string } | null) => {
       if (settled) return;
       settled = true;
       clearTimer();
+      externalSignal?.removeEventListener("abort", onExternalAbort);
       for (const attempt of attempts) {
         if (!attempt.done) {
           attempt.abortedByUs = true;
@@ -623,7 +641,7 @@ async function streamHedged(
     };
 
     const startNext = (): boolean => {
-      if (settled || nextIndex >= chain.length) return false;
+      if (settled || externalSignal?.aborted || nextIndex >= chain.length) return false;
       const provider = chain[nextIndex++];
       if (hasTools && !modelSupportsTools(provider.model)) return startNext();
       if (keyOverBudget(provider.apiKey, 800)) return startNext();
@@ -685,7 +703,9 @@ async function streamHedged(
           provider,
           buildChatBody(provider, opts, { stream: true }),
           streamTimeoutMs(opts, provider),
-          attempt.controller.signal
+          externalSignal
+            ? AbortSignal.any([attempt.controller.signal, externalSignal])
+            : attempt.controller.signal
         );
         if (attempt.abortedByUs) return;
 
@@ -768,6 +788,10 @@ async function streamHedged(
         finish({ provider: provider.name });
       } catch (e) {
         if (attempt.abortedByUs || settled) return;
+        if (externalSignal?.aborted) {
+          finish(null);
+          return;
+        }
         console.warn(`[CHAT-LLM] ${provider.name} stream failed: ${String(e).slice(0, 150)}`);
         if (provider.baseUrl === GOOGLE_POOL_BASE_URL) {
           reportGoogleKeyOutcome(provider.apiKey, false, undefined);
@@ -805,6 +829,11 @@ async function streamHedged(
       }
     };
 
+    if (externalSignal?.aborted) {
+      resolve(null);
+      return;
+    }
+    externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
     if (!startNext()) {
       resolve(null);
       return;

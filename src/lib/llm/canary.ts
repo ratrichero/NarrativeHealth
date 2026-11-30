@@ -21,6 +21,7 @@
 //    when the endpoint answers (opt-in: not every provider implements it).
 
 import { resolveProviderChain, type LlmProvider } from "./provider-chain";
+import { safeFetch } from "@/lib/net/safe-fetch";
 import { recordLlmOutcome } from "./monitor";
 import { recordLlmTelemetry } from "./telemetry";
 import { classifyLlmFailure, type LlmFailureKind } from "./errors";
@@ -90,7 +91,8 @@ interface Attempt {
 async function probeOnce(provider: LlmProvider, timeoutMs: number): Promise<Attempt> {
   const startedAt = Date.now();
   try {
-    const response = await fetch(`${provider.baseUrl}/chat/completions`, {
+    // SSRF-GUARD: baseUrl cấu hình từ Admin/env.
+    const response = await safeFetch(`${provider.baseUrl}/chat/completions`, {
       method: "POST",
       headers: headerAuth(provider),
       body: JSON.stringify({
@@ -144,7 +146,7 @@ async function probeWithRetry(provider: LlmProvider, timeoutMs: number): Promise
 async function preflightOk(provider: LlmProvider, timeoutMs: number): Promise<boolean | null> {
   if (process.env.LLM_CANARY_PREFLIGHT !== "1") return null;
   try {
-    const response = await fetch(`${provider.baseUrl}/models`, {
+    const response = await safeFetch(`${provider.baseUrl}/models`, {
       method: "GET",
       headers: headerAuth(provider),
       signal: AbortSignal.timeout(Math.min(timeoutMs, 5_000)),

@@ -4,6 +4,7 @@
 // Schema: { code: "000000", data: { catalogs: [{ articles: [{ id, code, title, releaseDate }] }] } }
 // Không có rate limit công bố → cache 5 phút/catalog, gọi tuần tự.
 
+import { readResponseTextCapped } from "@/lib/net/safe-fetch";
 import {
   binanceArticleUrl,
   classifyBinanceAnnouncement,
@@ -22,6 +23,7 @@ export type BinanceCatalogKey = keyof typeof BINANCE_CATALOGS;
 const API = "https://www.binance.com/bapi/composite/v1/public/cms/article/list/query";
 const UA = "Mozilla/5.0 (compatible; NarrativeHealth/1.0; +https://coins.run.place)";
 const CACHE_MS = 5 * 60_000;
+const MAX_BODY_BYTES = 1 * 1024 * 1024;
 
 interface BinanceArticle {
   id?: number;
@@ -91,7 +93,9 @@ export async function fetchBinanceCatalog(
   if (!response.ok) {
     throw new Error(`Binance announcement HTTP ${response.status} (catalog ${catalogId})`);
   }
-  const payload = (await response.json()) as unknown;
+  // JSON của Binance có thể lớn bất thường (pageSize do caller đặt); cap body
+  // trước khi parse để một response lỗi/độc hại không chiếm hết RAM.
+  const payload = JSON.parse(await readResponseTextCapped(response, MAX_BODY_BYTES)) as unknown;
   const facts = parseBinanceAnnouncementPayload(payload, catalogId);
   if (facts.length === 0) {
     throw new Error(`Binance announcement catalog ${catalogId}: payload rỗng/không hợp lệ`);
