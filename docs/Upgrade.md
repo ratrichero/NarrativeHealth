@@ -94,6 +94,539 @@ win rate mà người đọc không biết. `track-record-v7` tách hai phần b
 - **Không đổi lịch sử**: `picked_at` đã có từ 0031; hàng cũ `picked_origin = NULL` giữ nguyên
   heuristic cũ nên không bị đổi nhãn hồi tố, và hàng cũ được migration gán
   `picked_at = now()` vẫn tự nhiên rơi vào backfill.
+## ENV-AUDIT — 4 field cấu hình chết trong backend (2026-11-26)
+
+Rà 32 field của `backend/config.py` và 70 key của `.env.example` để tìm biến được khai báo nhưng
+không nơi nào đọc. Kết quả: `.env.example` không có key mồ côi (mọi key đều có consumer hoặc map
+vào một field Settings), nhưng `backend/config.py` có **4 field không được dùng ở đâu** — cả bốn
+vào từ commit MVP `e3c7ef6` và chưa từng được đọc lại.
+
+| Field | Xử lý | Lý do |
+|---|---|---|
+| `log_level` (`LOG_LEVEL`) | **Nối vào chỗ dùng** | Là biến vận hành thật: `backend/main.py` gọi `logging.basicConfig(level=resolve_log_level(settings.log_level))` trước khi tạo app, nên `LOG_LEVEL=DEBUG` từ nay mới có tác dụng. |
+| `coingecko_api_key` | **Bỏ** | Backend không gọi CoinGecko — không có HTTP client nào trong `backend/`. |
+| `binance_api_key` | **Bỏ** | Backend chỉ đọc cột `binance_*_symbol` từ DB, không gọi Binance API. |
+| `binance_secret` | **Bỏ** | Như trên; giữ lại chỉ khiến người vận hành tưởng backend cần credential Binance. |
+
+- `resolve_log_level()` (`backend/config.py`): nhận `DEBUG/INFO/WARNING/ERROR/CRITICAL` (không
+  phân biệt hoa/thường, cắt khoảng trắng), giá trị lạ/để trống → `INFO` thay vì làm chết startup.
+  `logging.basicConfig` chỉ đặt mức cho root logger; handler/level riêng của uvicorn không bị ghi đè.
+- Bỏ luôn `import os` không dùng trong `backend/config.py`.
+- `.env.example`: giữ `LOG_LEVEL` (nay có consumer) và ghi rõ đây là mức log của FastAPI, Next.js
+  không đọc.
+- Không sửa `docs/mvp_spec.md:670-672` — đó là spec MVP lịch sử, vẫn mô tả 3 khoá API là tuỳ chọn.
+
+Không cần migration và không phải sửa `.env` trên VPS: ba khoá kia vốn không có trong
+`.env.example`, và `Settings.Config.extra = "ignore"` nên `.env` có sót cũng không lỗi. Thay đổi
+hành vi duy nhất là `LOG_LEVEL` từ nay thật sự đặt mức log của backend.
+
+### Phần 2 — biến đang đọc trong code nhưng thiếu key trong `.env.example`
+
+Chiều ngược lại của cùng đợt rà: 54 tên biến được đọc bằng `process.env` trong `src/` nhưng
+không có dòng `KEY=` nào trong `.env.example`. Đa số là biến test/canary/dev (`LLM_CANARY_*`,
+`LLM_FORCE_ENV`, `BT_*`, `CHAT_*`, `NEXT_RUNTIME`, `PORT`, `NO_PROXY`, `SQ_TEST_MODE`…) nên giữ
+nguyên. Nhóm vận hành thật đã được bổ sung key (không đổi code — chúng đã có consumer, drift nằm
+ở tài liệu):
+
+| Biến | Đọc ở | Ghi chú khi thêm vào `.env.example` |
+|---|---|---|
+| `AUTH_SECRET` | `src/lib/auth/session.ts:24` | **Bắt buộc ≥ 32 ký tự**, thiếu là login fail-closed; cũng là khoá dự phòng mã hoá key LLM (`LLM_CONFIG_SECRET` ưu tiên hơn). Đổi giá trị = mọi phiên bị đăng xuất. |
+| `TELEGRAM_BOT_TOKEN` | `alert-outbox.ts:271`, `alerts.ts:526/899`, `alert-delivery.service.ts` | Token @BotFather, dùng chung cho alert Radar + alert vận hành + bot `/start`. |
+| `TELEGRAM_CHAT_ID` | `alert-delivery.service.ts:155` | Kênh alert vận hành kiểu cũ; alert Radar dùng `RADAR_TELEGRAM_TARGETS`, không dùng biến này. |
+| `ALERT_WEBHOOK_SECRET` | `alert-delivery.service.ts:172` | Header `X-Webhook-Secret` gửi kèm webhook, để receiver xác thực nguồn gọi. |
+| `RESEND_API_KEY` | `alert-delivery.service.ts:190` | Kênh email chỉ chạy khi có **đủ bộ ba** `RESEND_API_KEY` + `ALERT_EMAIL_FROM` + `ALERT_EMAIL_TO`. |
+| `ALERT_EMAIL_FROM` / `ALERT_EMAIL_TO` | `alert-delivery.service.ts:191-192` | `TO` nhận nhiều địa chỉ, cách nhau dấu phẩy. |
+| `UNLOCK_DATA_URL` | `src/lib/collectors/unlocks.ts:199` | Endpoint JSON lịch unlock; không set = collector no-op (không lỗi). |
+| `UNLOCK_DATA_API_KEY` | `src/lib/collectors/unlocks.ts:205` | Chỉ dùng khi endpoint cần `Authorization: Bearer`. |
+| `BINANCE_SQUARE_OPENAPI_KEY` | `src/lib/square/publisher.ts:332/391` | Thiếu key = publish trả lỗi mềm, pipeline vẫn chạy nhưng không đăng bài. |
+
+### Phần 3 — nguồn unlock Apify (`APIFY_*`)
+
+Collector unlock (`src/lib/collectors/unlocks.ts`) đọc `APIFY_TOKEN` và `APIFY_UNLOCK_DAYS_AHEAD`
+(mặc định 45) để chạy actor `foxlabs/token-unlocks-calendar`, fallback `UNLOCK_DATA_URL` khi
+không có token. Hai biến này **bị audit bỏ sót** vì code cũ đọc bằng tên ghép chuỗi
+(`process.env["APIFY" + "_TOKEN"]`) nên `git grep APIFY_TOKEN` không thấy gì — đó là lý do
+`APIFY_*` từng nằm trong danh sách “chưa có key”, không phải comment lỗi thời.
+
+- `.env.example`: thêm `APIFY_TOKEN` và `APIFY_UNLOCK_DAYS_AHEAD=45` vào block ALERT-06, ghi rõ
+  thứ tự ưu tiên (Apify → `UNLOCK_DATA_URL` → no-op) và chi phí theo bản ghi của actor.
+- `unlocks.ts`: bỏ ghép chuỗi, đọc thẳng `process.env.APIFY_TOKEN` / `process.env.APIFY_UNLOCK_DAYS_AHEAD`
+  — cùng giá trị, không đổi hành vi, nhưng audit env lần sau thấy được consumer.
+- **Kiểm:** `npm run typecheck` pass; audit env báo 0 key không có consumer.
+
+### Phần 4 — rà 44 biến còn lại (đính chính con số)
+
+Con số “44 biến đọc trong code nhưng chưa có key” ở Phần 2 đo theo **key active** (`^KEY=`),
+nên đếm nhầm cả những biến đã được document dưới dạng dòng comment ví dụ. Đo lại theo nghĩa
+“tên biến có xuất hiện ở đâu trong `.env.example` không”: **28/44 đã có**, chỉ **16/44 là chưa hề
+nhắc tới**.
+
+**Đã có sẵn (không phải drift):** `LLM_KEY_TOKENS_PER_MIN`, `LLM_CONTEXT_TOKENS`,
+`LLM_TOOL_CALLS_PER_MIN`, `LLM_HEDGE_MS`, `LLM_DAILY_BUDGET_USD`, `LLM_COST_INPUT_SHARE`,
+`LLM_SQUARE_JSON`, `LLM_GROUNDING_REPAIR`(+`_INTERVAL_MS`), `LLM_PERSIST`, `LLM_BREAKER_TEST`,
+`LLM_FORCE_ENV`, `LLM_CANARY_ENABLED/PREFLIGHT/RETRY_DELAY_MS/SKIP/STAGGER_MS`, `CHAT_TURNS_PER_DAY`,
+`CHAT_TOKENS_PER_DAY`, `CHAT_QUOTA_SOFT_PCT`, `EVAL_MIN_PASS_RATE`, `GOOGLE_AI_API_KEYS/MODEL_NAME`,
+`GOOGLE_AI_KEY_COOLDOWN_MS/AUTH_COOLDOWN_MS`, `GOOGLE_AI_API_KEY` (mô tả dạng prose: dùng một key
+thay cho pool), `NODE_ENV`, `PORT`. Không sửa gì — chúng nằm trong block LLM/Google đã có.
+
+**Knob vận hành thật, đã bổ sung vào `.env.example` (8):**
+
+| Biến | Default (kẹp biên) | Vì sao phải document |
+|---|---|---|
+| `BT_FEE_BPS` | 5 (0–1000) | Đổi là đổi chi phí round-trip hiển thị trên track-record |
+| `BT_SLIPPAGE_BPS` | 2 (0–1000) | Như trên; round-trip = 2 × (fee + slippage) |
+| `BT_EPISODE_TOLERANCE_PCT` | 3 (0.5–20) | Quyết định gộp các lần chốt thành episode |
+| `BT_MIN_CANDLE_COVERAGE` | 100 (1–100) | Hạ ngưỡng = chốt trên dữ liệu thiếu, ghi sai vĩnh viễn |
+| `BT_DIGEST_ENABLED` | BẬT | Tắt digest backtest gửi qua alert-delivery |
+| `SQUARE_LLM_ENABLED` | BẬT | Kill switch: `false` = chỉ đăng template khi provider sập |
+| `SQUARE_PUBLISH_STAGGER_MS` | 90000 | Giãn cách các bài movers để không dồn lên Square |
+| `FASTAPI_URL` | `http://localhost:8000` | Đổi khi FastAPI khác host/port; tool chat fallback pure-TS nếu chết |
+
+Nhóm `BT_*` để dạng comment kèm default vì chúng chỉ nên set khi chủ động đổi ngữ nghĩa record.
+
+**Để nguyên có chủ đích (8 biến, không thêm key riêng):**
+
+- Nền tảng/Next tự cấp, không thuộc `.env`: `NEXT_RUNTIME`, `LLM_SETTINGS_TEST_DB` (chỉ test),
+  `NEXT_ALLOWED_DEV_ORIGINS` (chỉ `next dev` qua proxy preview).
+- Dev/test: `SQ_TEST_MODE` (đặt stagger = 0; ghi ngay trong comment của
+  `SQUARE_PUBLISH_STAGGER_MS`).
+- Chỉ thuộc script `scripts/radar-mirror.mjs`, đã có runbook riêng
+  (`docs/RADAR-LIVE-MIRROR_RUNBOOK.md`): `NO_PROXY`, `RADAR_BASE`, `RADAR_MIRROR_MAP`,
+  `RADAR_MIRROR_PORT` — không đưa vào `.env.example` để tránh người vận hành tưởng app đọc chúng.
+
+Quy ước từ đây: một biến được coi là “đã document” khi tên nó xuất hiện trong `.env.example` (kể cả
+dòng comment kèm default), không chỉ khi có key active — nếu không, audit sẽ lặp lại false positive
+này.
+
+**Kiểm tự động (2026-11-26):** `npm run check:env-drift` → `scripts/check-env-drift.js`, chạy trong
+CI ở job `env-drift`. Ba loại lỗi, đúng những thứ vừa phải rà tay:
+
+| Loại | Nghĩa | Sửa thế nào |
+|---|---|---|
+| `dead-key` | `.env.example` có `KEY=` nhưng không nơi nào đọc | nối vào chỗ dùng, bỏ key, hoặc allowlist + lý do |
+| `scoped-only` | `KEY` chỉ được test/script đọc, runtime không dùng | nối vào runtime, bỏ key, hoặc allowlist + lý do |
+| `undocumented` | code đọc env (`process.env.KEY`, `os.getenv("KEY")`, field pydantic Settings) mà `.env.example` không nhắc tới | thêm key/comment, hoặc allowlist |
+| `stale-allowlist` | mục allowlist không còn được đọc | bỏ khỏi allowlist |
+| `allowlist-no-reason` | mục allowlist thiếu lý do | thêm lý do vì sao biến được phép |
+
+Quy tắc đo (chi tiết ở header `scripts/check-env-drift.js`): consumer là `process.env.KEY`,
+`process.env["KEY"]`, `process.env[CONST]` (với `const CONST = "KEY"`), call site
+`helper("KEY")` của helper nội file nhận tên env rồi đọc `process.env[name]`, hoặc một field
+`Settings` (`backend/config.py`) có `settings.<field>` / `cfg.<field>`
+dùng thật. Key phải là token riêng (không khớp giữa một định danh dài hơn), và **dòng comment bị
+bỏ ở cả hai chiều**: key chỉ nằm trong comment không tính là có người dùng, cũng không tính là nơi
+đọc env. `docs/`, `README.md`, `.env*` không bao giờ là consumer.
+
+**Phân loại consumer theo đường dẫn (2026-11-27):** consumer chỉ giữ một key sống khi nằm trong
+file `runtime` (app, backend, thư viện). File `test` (`__tests__/`, `*.test.ts`, `*.spec.ts`,
+`tests/`, `e2e/`) và `script` (`scripts/`, `.github/`) **không** tính: biến chỉ test/script đọc vẫn
+là biến chết ở production và bị báo `scoped-only`. Muốn giữ, phải thêm vào `ALLOWLIST` kèm lý do
+(ví dụ `TEST_DATABASE_URL`). Mục allowlist không có lý do bị báo `allowlist-no-reason`, nên
+allowlist không thể là nơi giấu biến chết mà không giải thích. Field Settings cũng chỉ tính là
+“đang dùng” khi có `settings.<field>` / `cfg.<field>` trong file runtime của `backend/`.
+Baseline sau khi phân loại: chỉ `TEST_DATABASE_URL` lộ ra (CI + test tích hợp), đã allowlist kèm lý do;
+83 key còn lại đều có consumer runtime hoặc là platform/dev-only đã allowlist.
+
+Chiều `undocumented` coi **mọi**
+field pydantic Settings là một chỗ đọc env (tên field → `FIELD_NAME`, tôn trọng `alias` và
+`env_prefix`), nên thêm field mà quên `.env.example` là đỏ; ngoài Settings chỉ có
+`backend/main.py` (`PRODUCTION_ALLOWED_HOSTS`) và các script `backend/*_p3_*.py` (`DATABASE_URL`).
+
+**Mở rộng 2026-11-27:** guard đọc thêm pydantic Settings (`backend/config.py`),
+`process.env[CONST]`, và call site của helper nhận tên env (ví dụ
+`numberFromEnv("LLM_MAX_RETRIES")`). Lượt đầu bắt được 6 key backend đọc nhưng chưa document — đã
+bổ sung vào `.env.example` dạng comment kèm default: `SCHEDULER_TIMEOUT`,
+`SCHEDULER_MOVERS_ENABLED/HOUR/MINUTE`, `SCHEDULER_P3_ENABLED/INTERVAL_HOURS`.
+
+**Kiểm giá trị (2026-11-27):** `npm run check:env-values` → `scripts/check-env-values.js`, dùng trên
+`.env` thật ở VPS (không chạy trong CI vì CI không có `.env`): `AUTH_SECRET` ≥ 32 ký tự,
+`TEST_DATABASE_URL` không trỏ DB production, `PRODUCTION_ALLOWED_HOSTS` là hostname trần, số nằm
+trong khoảng code clamp, giá trị placeholder còn sót từ template (`gsk_your-…`, `your-api-key`,
+`changeme`, `xxx` khi đứng riêng, `<...>` kể cả nằm giữa giá trị như `<output của: …>`, `sk-ant-...`),
+và cờ boolean được so với **cách code thật hiểu từng key**: `flag()`/pydantic Settings nhận đủ 8
+literal, còn `SQ_TEST_MODE`, `SQUARE_LLM_ENABLED`, `LLM_PERSIST`… chỉ so token chính xác — nên
+`SQ_TEST_MODE=true` bị báo "ngược ý định" thay vì lọt, còn `2`/`enable` bị báo là không phải giá
+trị bật/tắt. (`CATALYST_LLM_ENABLED` đã sửa về `flag()` nên không còn quirk.) Ngoài ra so **tên** key
+với `.env.example` (key lạ/typo, key trùng, key bắt buộc thiếu). Giá trị được tách đúng như
+dotenv trước khi kiểm — bỏ `#…` cuối dòng (kể cả không có dấu cách trước `#`) và phần sau quote
+đóng, nên `SCHEDULER_HOUR=6 # ghi chú` vẫn là số, còn comment không cộng vào độ dài
+`AUTH_SECRET`; `#` nằm trong quote vẫn là dữ liệu. Output chỉ có tên key + số dòng, không bao
+giờ in giá trị. Xem §4 của
+`docs/VPS_ENV_CHECKLIST.md`.
+Allowlist nằm ngay trong script kèm lý do; mục không còn ai đọc bị báo `stale-allowlist`.
+
+Đã kiểm ngược cả bốn nhánh: xoá consumer của `FASTAPI_URL` → báo `dead-key`; thêm
+`process.env.DRIFT_PROBE_KEY` → báo `undocumented` (kèm `next.config.ts:40`); thêm
+`os.getenv("DRIFT_PROBE_PY")` trong một file `.py` → báo `undocumented` ở đúng `file:line`;
+thêm mục allowlist không ai đọc → báo `stale-allowlist`; khôi phục → `0 dead-key, 0 undocumented, 0 stale-allowlist`,
+exit 0.
+
+## RADAR-TG P3-fix — `SCHEDULER_RADAR_FAST_TIMEOUT` nối vào lượt gọi fast lane (2026-11-25)
+
+`SCHEDULER_RADAR_FAST_TIMEOUT` được khai báo ở `backend/config.py` và `.env.example` nhưng
+không nơi nào đọc: `_run_radar_cohort()` luôn dùng `SCHEDULER_RADAR_COHORT_TIMEOUT` (300s) cho cả
+lane `fast`, nên đặt 120s trong env không có tác dụng và một lượt fast bị treo vẫn giữ slot tới
+5 phút.
+
+- `_run_radar_cohort(minutes, mode)`: `mode == "fast"` dùng
+  `max(30, SCHEDULER_RADAR_FAST_TIMEOUT)`; lane `full` giữ nguyên
+  `max(60, SCHEDULER_RADAR_COHORT_TIMEOUT)`. Sàn 30s để giá trị 0/âm không thành timeout tức thì.
+- `.env.example` + `backend/config.py`: ghi rõ đây là timeout HTTP của lượt fast, không phải nhịp
+  và không dùng chung với cohort đầy đủ.
+- Hành vi mặc định không đổi với lane `full`; lane `fast` chỉ hết timeout sớm hơn (120s) như
+  giá trị vốn được ghi trong docs.
+
+Không cần migration; Next.js không đọc biến này.
+
+## SCHEDULER-AUTH — `GET /api/refresh/status` chỉ trả trạng thái tối thiểu (2026-11-24)
+
+Sau khi bỏ ghi DB ở endpoint này (read-only), phần đọc vẫn public và trả `errorMessage`,
+`details`, `recordsProcessed`, `latestJob.id` của job gần nhất — lỗi nội bộ (host DB, stack,
+payload) lộ ra ngoài cho bất kỳ ai gọi được URL.
+
+- Rà soát: **không có monitor/script nào trong repo gọi `/api/refresh/status`** (chỉ docs curl tay và
+  test) → không cần giữ chữ ký cũ cho consumer tự động.
+- Giữ endpoint public (uptime/verify) nhưng response chỉ còn
+  `{ isRefreshing, status, latestJob: { jobName }, startedAt, completedAt, duration }`;
+  `errorMessage`, `details`, `recordsProcessed` và `latestJob.id` **không trả nữa**. Admin vẫn xem
+  log đầy đủ ở trang Admin (scheduler logs).
+- **Test** (`src/app/api/refresh/__tests__/status-readonly.test.ts`): job stale → FAILED mà không
+  `update/insert/delete`; response không chứa `errorMessage`/`details`/`recordsProcessed` (kể cả
+  khi chúng có giá trị nhạy cảm); job COMPLETED có lỗi cũ cũng không lộ; chưa có log → IDLE đúng
+  bộ trường tối thiểu.
+
+Không cần migration; FastAPI không đọc các trường bị bỏ.
+
+## RADAR-TG P3-fix — WATCH trở lại Telegram ở cohort đầy đủ (2026-11-24)
+
+Chính sách RADAR-TG P3 cho WATCH chỉ đi webhook ở cohort đầy đủ (để tránh spam Telegram) làm mất
+các alert WATCH khỏi Telegram so với hành vi trước khi phân tầng — mọi row đủ ngưỡng trước đây đều
+đi cả webhook lẫn Telegram. Nay:
+
+- `alertDeliveryPolicy()`: lane `full` → URGENT/ACTIONABLE/WATCH đều `{ webhook: true, telegram: true }`;
+  lane `fast` không đổi (chỉ URGENT). Dedupe/cooldown/outbox không đổi.
+- **Test**: `fast-lane.test.ts` (WATCH × full = 2 kênh, fast = không kênh), `alerts.test.ts`
+  (dispatch full: WATCH có delivery webhook + telegram, tổng 6 delivery cho 3 tier).
+- Hệ quả: kênh Telegram nhận thêm alert tier WATCH khi cohort đầy đủ chạy; muốn giảm nhiễu thì
+  siết `minScore` alert hoặc `minScore` riêng của từng target.
+
+Không cần migration.
+
+## RADAR-TG P4-fix — `/settings reset` xoá ngưỡng riêng (2026-11-24)
+
+`/settings <0–100>` đặt `min_score` cho từng chat/topic nhưng trước đây không có đường quay lại
+ngưỡng alert chung. Nay:
+
+- `/settings reset` (hoặc `/settings auto`, không phân biệt hoa/thường) xoá `min_score` của đúng
+  `(chat_id, thread_id)` → `clearRadarSubscriberMinScore` set `NULL`, các alert sau dùng ngưỡng
+  chung. `/settings <0–100>` không đổi hành vi.
+- Trả lời xác nhận kèm chat/topic: đã xoá → "Đã xoá ngưỡng riêng … quay lại ngưỡng alert
+  chung"; chưa từng đặt ngưỡng → báo đang dùng ngưỡng chung, **không ghi DB**; chat chưa đăng ký →
+  nhắc `/start`, không tạo dòng.
+- `/settings` (xem trạng thái) thêm dòng hướng dẫn `Xoá ngưỡng riêng: /settings reset`.
+- **Test** (`telegram-bot.test.ts`): reset đúng chat/topic khi có ngưỡng, `auto` khi không có
+  ngưỡng (không ghi DB), và reset khi chưa đăng ký.
+
+Không cần migration.
+
+## RADAR-CONFIG — kênh Telegram vào cấu hình runtime (2026-11-24)
+
+`RADAR_TELEGRAM_TARGETS` trước đây chỉ đọc env, đổi kênh/topic/ngưỡng phải restart. Nay danh sách
+kênh là field `telegramTargets` của `radar.config` (Admin → Radar & Catalyst), cùng quy tắc
+DB > env > default như mọi tham số radar khác:
+
+- Kiểu field mới `targets` trong `RADAR_CONFIG_FIELDS`; lưu mảng đã chuẩn hoá
+  `{ chatId, threadId?, label?, minScore? }`, tối đa 50 kênh. Trùng chat+topic bị gộp; entry hỏng
+  khi admin lưu bị từ chối thay vì bỏ im lặng.
+- `RADAR_TELEGRAM_TARGETS` vẫn là fallback (JSON array hoặc `chatId[:threadId]`) và parser cũ giữ
+  nguyên hành vi; bỏ ghim field trong Admin là quay lại env.
+- Alert row và cluster alert đọc `telegramTargets` từ snapshot runtime (`peekRadarRuntimeConfig()`)
+  sau khi await bản async, nên sửa trên Admin áp dụng ngay (cache 10 giây). Subscriber `/start`
+  vẫn được ghép thêm; target tĩnh thắng khi trùng chat+topic.
+- Admin hiển thị field dưới dạng JSON trong group "Alert radar"; ô trống = xoá hết kênh tĩnh
+  (subscriber và webhook không đổi).
+- **Test**: env fallback/parse, DB thay toàn bộ env (kể cả mảng rỗng), coerce/validate target,
+  payload Admin so sánh env không phụ thuộc thứ tự, và các test alert cũ vẫn xanh.
+
+Không cần migration (giá trị nằm trong `app_settings.radar.config`).
+
+## RADAR-TG P2-fix3 — cluster alert đi qua outbox (2026-11-23)
+
+Alert cấp cụm trước đây gửi webhook trực tiếp và chỉ ghi dedupe khi thành công, nên một lần 5xx là
+mất tin. Nay đi chung outbox với alert row:
+
+- `dispatchClusterAlerts` dựng delivery rồi `enqueueRadarOutbox` TRƯỚC khi gửi; dedupe
+  `radar.alerts.clusters.sent` chỉ ghi sau khi enqueue thành công; drain ngay trong lượt cohort,
+  lỗi tạm thời để lại `PENDING` cho job `radar_alert_outbox` retry/backoff.
+- Kênh: webhook (payload cũ `text/clusterId/clusterLabel/event/side/at/url` giữ nguyên) + Telegram
+  HTML cho target env và subscriber (dùng chung `buildRadarTelegramTargets`), kèm nút deep link
+  `/radar?side=…&cluster=…`.
+- Hàm thuần mới: `buildClusterAlertText`, `buildClusterAlertHtml`, `buildClusterAlertButtons`,
+  `buildClusterWebhookPayload`, `buildClusterDeliveries` — test không cần DB/network.
+- Gỡ dedupe khi `FAILED` áp cho cả hai store (`radar.alerts.sent` và
+  `radar.alerts.clusters.sent`); dòng FAILED được enqueue hồi sinh như alert row.
+- **Test**: payload text/webhook giữ shape cũ, HTML escape + deep link, deliveries webhook/telegram
+  đúng `alertKey`/`chatId`/`threadId`, chọn kênh theo cấu hình; outbox cluster retry giữ payload và
+  gỡ dedupe ở lần thứ 4.
+
+Không cần migration.
+
+## RADAR-TG P2-fix2 — lease claim outbox phủ hết batch (2026-11-23)
+
+Lease cố định 60 giây trong claim outbox ngắn hơn thời gian xấu nhất của batch 20 dòng (20 ×
+timeout gửi 8s = 160s+), nên worker thứ hai có thể nhặt lại dòng cuối batch và gửi trùng.
+
+- `radarOutboxLeaseMs(limit)` = `max(60s, limit × 10s)` (10s/dòng gồm gửi + count cap +
+  mark); batch mặc định 20 → **200 giây**. `drain` truyền lease này vào `claimDue`, và claim set
+  `next_attempt_at = now + lease` thay vì `interval '60 seconds'`.
+- Hai worker chạy chồng vẫn an toàn: `FOR UPDATE SKIP LOCKED` giữ mỗi dòng một worker, còn lease
+  dài hơn tổng batch nên worker B không nhặt lại dòng đang được A gửi. Process chết giữa chừng thì
+  dòng PENDING chỉ được nhặt lại sau khi lease hết (chấp nhận chậm thay vì gửi trùng).
+- **Test** (`alert-outbox.test.ts`): lease batch 20 = 200s ≥ 20 × timeout 8s; sàn 60s cho batch
+  nhỏ; drain truyền đúng lease; mô phỏng hai worker — B không claim/gửi trong lease của A, chỉ nhặt
+  lại sau khi lease hết.
+
+Không cần migration hay đổi cấu hình.
+
+## RADAR-TG P2-fix — alert FAILED không còn bị dedupe chặn 7 ngày (2026-11-23)
+
+`radar.alerts.sent` được ghi ngay khi enqueue, nên alert thất bại hết 4 lần thử bị chặn tới 7
+ngày dù chưa từng tới tay người nhận.
+
+- **Drain** (`alert-outbox.ts`): khi chuyển `FAILED`, kiểm tra còn delivery `PENDING`/`SENT` khác
+  cho cùng `alert_key` không. Không còn → gọi `releaseDedupe(alertKey)` để gỡ đúng entry
+  `radar.alerts.sent` (SQL lọc theo `key`); còn kênh khác đã gửi/đang chờ → giữ dedupe để không gửi
+  lặp kênh thành công. Lỗi DB khi kiểm tra/gỡ thì bỏ qua (an toàn hơn gửi trùng).
+- **Enqueue**: dòng trùng `(alert_key, channel, target_key)` ở trạng thái `FAILED` được upsert hồi
+  sinh thành `PENDING` (attempts 0, payload mới, `sent_at`/`last_error` xoá) — nếu chỉ gỡ dedupe thì
+  unique key của dòng FAILED vẫn chặn alert quay lại. `PENDING`/`SENT`/`SUPPRESSED` giữ nguyên
+  (`setWhere status = 'FAILED'`).
+- Không cần migration; dedupe vẫn là lớp chống trùng thứ nhất, cooldown theo symbol cũng được gỡ
+  cùng entry nên lượt cohort kế tiếp có thể báo lại.
+- **Test** (`alert-outbox.test.ts`): lần thứ 4 thất bại không còn kênh active → gỡ dedupe đúng
+  alertKey; còn kênh active → giữ; lỗi kiểm tra → vẫn FAILED nhưng không gỡ; retry/SENT không đụng
+  dedupe; enqueue chỉ upsert FAILED → PENDING.
+
+## RADAR-TG Phase 3 — fast lane 3 phút + tier quyết định kênh/nhịp (2026-11-23)
+
+Alert URGENT trước đây phải chờ nhịp cohort 30 phút. Thêm làn phụ 3 phút quét universe nhỏ và
+để tier quyết định kênh/nhịp, không thêm bảng hay job đo mới.
+
+- **Fast lane** (`src/lib/market/fast-lane.ts`): `fastCohortIntervalMinutes()` mặc định 3, 0 = tắt,
+  kẹp 1–5 phút; `selectFastUniverse()` lấy top 30 symbol theo quoteVolume (không sửa mảng vào).
+- **Snapshot** (`radar.ts`): `RadarQuery.fast` → universe ~30 symbol, enrich 10 row/side, cluster
+  universe 30, cache key riêng `…|fast` (TTL snapshot vẫn 60s nên lượt 3 phút có dữ liệu mới).
+- **Cohort** (`track-record.ts`): `recordAllRadarCohorts({ mode })` với `mode="fast"` dùng khoá
+  riêng `radar.cohort.fast.lock` và lease bằng đúng nhịp (sàn 1 phút) thay vì sàn 10 phút của cohort
+  đầy đủ; fast lane chỉ fetch 3 snapshot nhỏ rồi `dispatchRadarAlerts(..., { lane: "fast" })` —
+  không ghi ledger/cluster/bias log và không gửi ACTIONABLE/WATCH.
+- **Tier → kênh/nhịp** (`alertDeliveryPolicy()`): URGENT đi cả fast lane lẫn cohort đầy đủ, webhook
+  + Telegram; ACTIONABLE chỉ cohort đầy đủ, webhook + Telegram; WATCH chỉ cohort đầy đủ và chỉ
+  webhook (không spam Telegram); tier không rõ giữ hành vi cũ ở cohort đầy đủ. Dedupe/cooldown và
+  outbox không đổi. *(Đổi 2026-11-24: WATCH đi cả Telegram ở cohort đầy đủ — xem entry
+  RADAR-TG P3-fix.)*
+- **API**: `POST /api/market/radar/cohort` nhận thêm `{ mode: "fast" }` (mặc định `full`);
+  response thêm `mode`.
+- **Scheduler** (`backend/scheduler.py`, `backend/config.py`): job `radar_fast` gọi cohort
+  `mode=fast` mỗi `SCHEDULER_RADAR_FAST_MINUTES` (mặc định 3, 0 = tắt, timeout
+  `SCHEDULER_RADAR_FAST_TIMEOUT=120`); lượt đầu sau (re)start 30 giây.
+- **Test**: `src/lib/market/__tests__/fast-lane.test.ts` — nhịp/kẹp 1–5, mode, top‑30 universe,
+  ngưỡng tier 85/70/3h, 75/50/12h, 65, và bảng policy URGENT/ACTIONABLE/WATCH × fast/full.
+
+**Deploy**: không cần migration; thêm env `SCHEDULER_RADAR_FAST_MINUTES` (và timeout nếu muốn),
+restart FastAPI để job fast lane được đăng ký. Tắt nhanh bằng `SCHEDULER_RADAR_FAST_MINUTES=0`.
+
+## RADAR-TG Phase 4 — bot tự phục vụ: /start, /settings, /stop (2026-11-23)
+
+Kênh/group của người dùng tự đăng ký nhận cảnh báo thay vì chỉ các target tĩnh trong env.
+
+- **Bảng `radar_subscribers`** (`src/db/schema.ts` + `drizzle/migrations/0040_radar_subscribers.sql`):
+  `(chat_id, thread_id)` unique, `status ACTIVE|STOPPED`, `chat_type`, `title`, `telegram_user_id`,
+  `min_score` (null = ngưỡng chung). Thread 0 = chat không có topic.
+- **Bot** (`src/lib/radar/bot.ts`): `/start` upsert ACTIVE, `/stop` → STOPPED, `/settings` đọc trạng
+  thái/ngưỡng, `/settings <0–100>` đặt `min_score` riêng cho đúng chat/topic (chỉ số nguyên,
+  validate trước khi ghi; chat chưa đăng ký thì nhắc `/start`, không tự bật lại kênh đã `/stop`).
+  Hiểu `/start@BotName`; chỉ ba lệnh này được xử lý.
+- **Webhook** `POST /api/telegram/webhook`: bắt buộc header
+  `X-Telegram-Bot-Api-Secret-Token` khớp `TELEGRAM_WEBHOOK_SECRET` (timing-safe, fail-closed khi
+  chưa set), luôn 200 sau khi secret hợp lệ để Telegram không retry lặp lệnh. Middleware user-auth
+  được miễn trừ path này (secret là lớp xác thực riêng).
+- **Rate limit theo chat**: sliding window trong bộ nhớ
+  (`TELEGRAM_BOT_RATE_LIMIT_PER_MINUTE`, mặc định 5/phút); vượt hạn mức thì bỏ lệnh, không ghi DB.
+  Alert thật không đi qua limiter này mà qua outbox/retry.
+- **Fan-out**: `dispatchRadarAlerts` gộp target env `RADAR_TELEGRAM_TARGETS` với mọi subscriber
+  `ACTIVE` (dedupe chat+topic); `minScore` của subscriber siết riêng từng kênh. Lỗi đọc subscriber
+  chỉ bỏ lượt đó, target tĩnh vẫn chạy.
+- **Test**: `src/lib/radar/__tests__/telegram-bot.test.ts` — secret đúng/sai/thiếu/fail-closed,
+  rate limit 3 lệnh/phút + cô lập theo chat + mở lại sau cửa sổ, `/start` ghi đúng chat/topic,
+  `/stop` `/settings`, vượt limit không ghi DB/không trả lời, lệnh lạ bị bỏ qua.
+- **Cần làm trên VPS**: chạy migration `0040`; set `TELEGRAM_WEBHOOK_SECRET` rồi gọi `setWebhook`
+  kèm `secret_token` cùng giá trị; restart Next (bot đọc env qua token của alert-delivery).
+
+## RADAR-ALERT-METRICS — đo hiệu quả alert trên outcome sẵn có (2026-11-23)
+
+Alert đã gửi nhưng không biết có "đúng" không, cũng không biết kênh nào đang kẹt. Bổ sung đo lường
+trên đúng hai bảng đã có (`radar_alert_outbox`, `radar_bias_log`/`radar_bias_outcome`) — không tạo
+bảng hay job đo thứ hai.
+
+- **Gắn alert với tín hiệu**: `radar_alert_outbox.bias_log_id` + `tier` (migration
+  `0039_radar_alert_metrics.sql`). `recordBiasSnapshot()` trả `idsBySymbolSide`; cohort truyền
+  `biasLogIds` vào `dispatchRadarAlerts` để mọi dòng outbox (webhook + từng chat) cùng trỏ một row
+  log. Alert cũ trước deploy không có id → thống kê vào nhóm `UNKNOWN`.
+- **Tier là dữ liệu**: `classifyAlertTier(row)` (URGENT ≥85/≥70 và impulse ≤3h + catalyst hoặc cụm
+  ≥3 coin; ACTIONABLE ≥75/≥50, impulse ≤12h; WATCH ≥65) — dùng cho thống kê, không đổi ngưỡng gửi.
+- **Outcome 1h/4h/24h**: job `recordBiasOutcomes` hiện có tính thêm `atr_multiple` (MFE/ATR của row
+  log) và `invalidation_hit` (long: low ≤ invalidation, short: high ≥ invalidation, chỉ trong cửa sổ
+  horizon). Outcome cũ đã ghi trước deploy giữ `null` — số liệu mới chỉ có từ lượt tính kế tiếp.
+- **Thống kê**: `readRadarAlertStats(7)` → `sent/failed/suppressed/pending` theo tier và
+  **p95 detection→delivery** (`sent_at − bias_log.logged_at`, fallback `created_at`). Hàm thuần
+  `summarizeRadarAlertStats()` để test; `alertPercentile()` nội suy tuyến tính.
+  - `GET /api/admin/radar/alert-stats` (admin session) trả đầy đủ.
+  - `GET /api/health` trả thêm `radar.stats` (7 ngày) cạnh trạng thái outbox.
+- **Test**: `src/lib/market/__tests__/alert-metrics.test.ts` — tier (kể cả thiếu xác nhận → tụt
+  ACTIONABLE), ATR multiple, invalidation theo chiều + cửa sổ horizon, đếm theo tier và p95
+  (bỏ delta âm/thiếu mốc).
+- **Cần làm trên VPS**: chạy migration `0039_radar_alert_metrics.sql` cùng `0038` trước khi deploy;
+  không cần restart riêng — job outcome/outbox đã có sẵn.
+
+## RADAR-TG Phase 2 — outbox cho alert radar: retry, 429, cap, health (2026-11-23)
+
+P1 gửi thẳng trong `dispatchRadarAlerts`, nên Telegram 429/5xx hay webhook sập một lần là alert mất;
+dedupe cũng chỉ ghi khi gửi thành công. P2 đảo thứ tự thành **enqueue → gửi → retry**.
+
+- **Bảng `radar_alert_outbox`** (`src/db/schema.ts` + `drizzle/migrations/0038_radar_alert_outbox.sql`):
+  mỗi dòng = một `(alert_key, channel, target_key)`, `payload` jsonb, `status`
+  `PENDING|SENT|FAILED|SUPPRESSED`, `attempts`, `next_attempt_at`, `last_error`, `sent_at`. Unique
+  `(alert_key, channel, target_key)` nên lượt cohort sau không tạo trùng; job chết giữa chừng vẫn
+  còn dòng PENDING.
+- **`src/lib/market/alert-outbox.ts`**: `enqueueRadarOutbox()` ghi trước khi gửi;
+  `drainRadarAlertOutbox()` gửi dòng tới hạn, backoff **30s → 2m → 10m**, tối đa **4 lần** rồi
+  `FAILED`; khi Telegram trả **429** thì dùng `parameters.retry_after` (kẹp 1 giờ) làm
+  `next_attempt_at` thay vì backoff thường. Lỗi mạng/throw cũng đi đường retry, không làm hỏng lượt.
+- **Cap tin/ngày/kênh**: `RADAR_ALERT_DAILY_CAP` (mặc định 12, 0 = không giới hạn), đếm dòng `SENT`
+  theo `target_key` trong ngày; kênh đã đủ cap thì dòng chuyển   `SUPPRESSED`, không gọi kênh gửi. Cap áp riêng cho từng chat/topic và cho webhook.
+- **Không gửi trùng khi hai worker chạy cùng lúc**: claim dùng
+  `UPDATE ... WHERE id IN (SELECT ... FOR UPDATE SKIP LOCKED)` và lease 60s qua `next_attempt_at`.
+  Process chết giữa lượt thì lease hết hạn và dòng PENDING được nhặt lại (không có trạng thái treo).
+- **`dispatchRadarAlerts`**: dựng delivery cho webhook + từng Telegram target, ghi outbox, chỉ ghi
+  dedupe sau khi enqueue thành công, rồi drain ngay trong lượt cohort (alert thường vẫn đi tức thì).
+  Payload webhook vẫn đúng shape cũ.
+- **Drain theo nhịp riêng**: `POST /api/market/radar/outbox` (SCHEDULER-AUTH như cohort) + job FastAPI
+  `radar_alert_outbox` mỗi phút (`SCHEDULER_RADAR_OUTBOX_MINUTES`, 0 = tắt) để retry đúng backoff
+  thay vì chờ cohort kế tiếp.
+- **`GET /api/health`** trả thêm `radar`: `pending`, `failed`, `sentToday`, `suppressedToday`,
+  `oldestPendingAt`, `lastSentAt`, `lastError` (`checked:false` nếu bảng chưa migrate).
+- **Test**: `src/lib/market/__tests__/alert-outbox.test.ts` — 429 dùng đúng `retry_after`,
+  backoff 30s/2m/10m, lần 4 → FAILED, cap → SUPPRESSED không gọi kênh, cap 0 = không giới hạn.
+- **Cần làm trên VPS**: chạy migration `0038_radar_alert_outbox.sql` trước khi deploy code, và
+  restart FastAPI để nhận job drain.
+
+## RADAR-TG Phase 1 — Telegram native cho alert radar, bỏ gate bias-vừa-lật (2026-11-23)
+
+Hai điểm nghẽn của Radar: alert chỉ đi qua **một** webhook (muốn Telegram phải dựng bridge riêng),
+và `dispatchRadarAlerts()` nằm trong `if (fresh.length > 0)` — chỉ báo khi bias **vừa đổi**, nên
+setup đẹp trên coin đã bullish từ trước không bao giờ tới người dùng.
+
+- **Adapter Telegram dùng lại được** (`src/lib/services/alert-delivery.service.ts`):
+  `sendTelegramMessage({ chatId, threadId, html, buttons })` — `parse_mode: HTML`,
+  `message_thread_id` cho topic trong group forum, `link_preview_options.is_disabled`, inline URL
+  buttons. `dispatchCustomText` (digest/guard/heartbeat) giữ nguyên chữ ký và vẫn gửi text thuần.
+- **Nhiều đích, cấu hình linh hoạt** (`src/lib/market/alerts.ts`): env `RADAR_TELEGRAM_TARGETS`
+  nhận JSON array hoặc danh sách gọn `chatId[:threadId]`. Mỗi target có `label` (để đọc log) và
+  `minScore` riêng (kênh công khai siết hơn DM admin). Entry hỏng bị bỏ qua, trùng chat+topic bị gộp;
+  thiếu `TELEGRAM_BOT_TOKEN` hoặc danh sách rỗng = không gửi Telegram. `RADAR_PUBLIC_URL` dựng deep
+  link `/radar?symbol=…` cho nút “Mở Radar” (thiếu thì bỏ nút, không hardcode domain).
+- **Tin HTML đủ để quyết định**: hướng/score/entry quality, giá + 24h + impulse, cluster/regime,
+  1–3 catalyst có link, **vùng entry + mức vô hiệu tham chiếu** (ATR, cùng công thức trang chi tiết),
+  giờ ICT. Ticker/label/fact được escape.
+- **Giữ tương thích webhook cũ**: payload tách thành `buildRadarWebhookPayload()` với đúng 7 field cũ
+  (`text, symbol, bias, score, price, at, url`) + `catalyst/facts` như trước; `url` vẫn tương đối.
+  Webhook và Telegram là hai kênh song song — cấu hình kênh nào chạy kênh đó.
+- **Bỏ gate bias-vừa-lật**: `recordSignalBatch()` (export từ `track-record.ts`) tách “ghi ledger”
+  khỏi “gửi alert”. Ledger vẫn chỉ ghi khi bias đổi; alert chạy **mỗi lượt cohort** và dedupe
+  `symbol|bias|ngày` + cooldown/symbol sẵn có chống trùng. Lỗi dispatch vẫn bị nuốt (alert không
+  làm hỏng cohort).
+- **Test**: `src/lib/services/__tests__/alert-delivery-telegram.test.ts` (payload Telegram: HTML,
+  topic, nút, lỗi 429/network); `src/lib/market/__tests__/alerts.test.ts` (parse nhiều target, HTML
+  entry/invalidation + escape + giờ ICT, payload webhook cũ);
+  `src/lib/market/__tests__/signal-batch.test.ts` (không lật bias vẫn dispatch, ledger không ghi).
+- **Chưa làm (đúng lộ trình P2–P4)**: outbox/retry + tôn trọng 429, cap/ngày + digest ACTIONABLE,
+  fast lane 3 phút, phân tầng URGENT/ACTIONABLE/WATCH, bot `/start`–`/stop`. Cluster alert vẫn chỉ
+  đi webhook.
+
+## SCHEDULER-AUTH cho 6 route ghi còn chỉ dựa vào ENV-GUARD (2026-11-23)
+
+`/api/refresh` đã có token từ W16, nhưng sáu route ghi khác vẫn chỉ chặn theo Host qua
+`runtimeGuardResponse` — mà `Host` do client gửi, nên trên host production bất kỳ ai cũng gọi được:
+
+- `POST /api/refresh/coin/[id]`, `POST /api/refresh/narrative/[id]`, `POST /api/refresh/cleanup`
+  (ghi `health_scores`, `recommendations`, `scheduler_logs`; refresh coin/narrative còn gọi Binance
+  và ghi `source_status`).
+- `POST /api/catalyst/sync`, `POST /api/market/radar/cohort`, `POST /api/market/radar/bias-outcomes`
+  (trước đây có token `SCHEDULER_CATALYST_TOKEN` nhưng **opt-in**: chưa set token thì cho qua kèm
+  warning, và không chấp nhận admin session).
+
+Cả sáu route nay gọi `authorizeSchedulerRequest()` như `/api/refresh`: `X-Scheduler-Token` khớp
+`SCHEDULER_REFRESH_TOKEN` (nhóm refresh) hoặc `SCHEDULER_CATALYST_TOKEN` (nhóm catalyst/radar),
+hoặc admin session cookie, hoặc `APP_ENV=development`; còn lại **401 fail-closed** (không còn
+nhánh “chưa set token thì cho qua”, không có ngoại lệ loopback). Token đã có sẵn trong FastAPI
+(`scheduler_refresh_token` / `scheduler_catalyst_token`), không thêm env mới.
+
+- Test: `src/app/api/__tests__/scheduler-auth-write-routes.test.ts` — mỗi route: thiếu token → 401
+  `UNAUTHORIZED`, token sai → 401, chưa set token (kể cả `Host: localhost`) → 401, và không có lệnh
+  `select/insert/update/delete` nào chạm DB.
+
+## Data-quality gate cho nguồn derivative (2026-11-23)
+
+Khi fetch futures metrics thất bại, feature engine ghi `derivative_score = 50` với
+`no_futures: true` — giống hệt một coin thật sự không có futures. Vì vậy một sự cố nguồn
+(Binance 451, mất OI/funding toàn bộ) vẫn được dùng để tính health score, recommendation
+và có thể đăng bài Square như dữ liệu trung tính hợp lệ.
+
+- Module thuần `src/lib/p6/ingestion/source-degradation.ts`: so số coin **có** futures symbol với
+  số coin **thực sự** lấy được OI/funding. `coverage < DERIVATIVE_DEGRADED_MIN_COVERAGE`
+  (mặc định 0.5) → `degraded`; `coverage = 0` → `blocked`.
+- `coin-processor`: mỗi row feature ghi `derivative_detail.degraded` và thêm marker
+  `binance_futures:degraded` vào `missing_sources`, nên không còn bị đọc như trung tính thật.
+- `/api/refresh`: ghi `dataQuality` vào `scheduler_logs.details`, đổi `source_status` của
+  `binance_futures` sang `PARTIAL`/`FAILED` kèm `error_message` (trước đây luôn `OK` chỉ vì coin
+  *có cấu hình* symbol), và **bỏ Square pipeline** khi `blocked` (0/N) thay vì đăng bài dựa trên
+  fallback 50.
+- Test: `src/lib/p6/ingestion/__tests__/source-degradation.test.ts` — 40 coin đều `no_futures` dù
+  có symbol → blocked; coverage thiếu một phần → degraded nhưng vẫn publish; coin spot-only không
+  bị tính thiếu.
+
+## Cảnh báo ENV-GUARD 403, heartbeat scheduler và token cho /api/refresh (2026-11-23)
+
+Ba lỗ hổng vận hành sau khi ENV-GUARD-01 lên production:
+
+1. **Guard chặn mà không ai biết.** `guardBlockedResponse` chỉ `console.warn`, nên VPS thiếu
+   `PRODUCTION_ALLOWED_HOSTS` sẽ 403 mọi lượt refresh/scheduler trong im lặng. Thêm
+   `src/lib/env/guard-alerts.ts`: gửi cảnh báo qua alert-delivery sẵn có (Telegram/webhook/email),
+   cooldown theo (mã lỗi, hostname) — `ENV_GUARD_ALERT_COOLDOWN_MINUTES` (mặc định 60 phút).
+   Side-effect là best-effort, không làm chậm/không đổi response 403.
+2. **Scheduler chết âm thầm.** `GET /api/health` giờ trả thêm `scheduler` (lượt refresh/scheduler
+   `COMPLETED` gần nhất từ `scheduler_logs`, `stalled`, `hoursSince`, `stallHours`). Khi quá hạn,
+   cảnh báo được đẩy qua cùng kênh alert, dedupe trong `app_settings`
+   (`ops.scheduler.stall.alert`) với cooldown `SCHEDULER_STALL_ALERT_COOLDOWN_HOURS` (mặc định 6h).
+   Ngưỡng: `SCHEDULER_STALL_HOURS`, hoặc suy ra từ `SCHEDULER_INTERVAL_HOURS` (1.5 nhịp + 1h, tối
+   thiểu 3h), mặc định 26h cho nhịp 1 lần/ngày. Chỉ tính job scheduler — refresh tay không che cron chết.
+3. **`/api/refresh` không có xác thực.** Trước đây chỉ có ENV-GUARD theo Host, và nút “Refresh Data”
+   nằm trên trang chủ công khai → bất kỳ ai cũng chạy được pipeline 6–17 phút trên host production.
+   Thêm `src/lib/env/scheduler-token.ts`: chấp nhận `X-Scheduler-Token` khớp
+   `SCHEDULER_REFRESH_TOKEN` (FastAPI gửi qua `scheduler_refresh_token`), hoặc admin session cookie,
+   hoặc `APP_ENV=development`; còn lại 401. Không có ngoại lệ loopback vì `Host: localhost` do
+   client tự đặt — cho qua theo hostname sẽ mở lại đúng lỗ hổng cần đóng. Áp cùng cơ chế cho
+   `/api/square/movers` với `SCHEDULER_MOVERS_TOKEN` (trước đó token là opt-in → nay fail-closed
+   ngoài development). `RefreshButton` ẩn với người không phải admin (hỏi `/api/auth/admin`).
+
+Kèm `docs/VPS_ENV_CHECKLIST.md` (các bước set `PRODUCTION_ALLOWED_HOSTS`, token, kênh cảnh báo,
+restart, 3 lệnh kiểm tra an toàn và rollback). Test: `src/lib/env/__tests__/guard-alerts.test.ts`,
+`src/lib/ops/__tests__/heartbeat.test.ts`.
+
+---
+
+## Ngày cập nhật: 2026-11-22
 
 ## Sửa trộn mốc cluster base của radar (W7 follow-up, 2026-11-22)
 
@@ -3465,7 +3998,7 @@ docs/deploy-vps-domain.md                     — MỚI: runbook VPS/domain/pm2
   - Provider chain đọc từ env: `OPENAI_API_KEY`/`OPENAI_BASE_URL`/`MODEL_NAME`, `FALLBACK_OPENAI_*`, `FALLBACK2_OPENAI_*`.
   - Failover tự động khi HTTP lỗi / timeout 15s / trả rỗng / output fail validation; mọi tầng fail đều log `[SQ-LLM]` rõ ràng (hết fail im lặng).
   - Giữ nguyên: `buildLLMPrompt()`, `validateLLMOutput()` (whole-word check BUY/SELL/LONG/SHORT), template fallback, analytics `llm_used`.
-  - Cập nhật `production.ts`, `scripts/check-env.js` đọc `OPENAI_API_KEY` thay cho `GOOGLE_API_KEY`; `backend/provider/config.py` resolve `.env` từ project root bất kể cwd.
+  - Cập nhật `production.ts`, `scripts/check-env.js` đọc `OPENAI_API_KEY` thay cho `GOOGLE_API_KEY`.
 
 ### 2. Theo dõi provider tier cho từng bài post
 
@@ -3498,15 +4031,15 @@ docs/deploy-vps-domain.md                     — MỚI: runbook VPS/domain/pm2
 - **API** `GET /api/dashboard/top-recommendations`: top 3 coin tốt nhất theo composite ranking (health×0.4 + trend×0.35 + momentum×0.15 + scoreChange), kèm signal + reason từ recommendation engine, và setup Entry/TP/SL tính từ ATR_14 (cùng công thức với Square engine) + R:R + % gain/risk. Dùng "freshest date with data" — refresh mới luôn hiển thị ngay.
 - **UI** (`src/components/TopRecommendations.tsx`): 3 card trên dashboard (trên Narratives grid) hiển thị symbol, signal badge, hướng đọc (Bullish/Neutral/Bearish — advisory-only, không phải lệnh), health/change/price, khối Entry/TP/SL/R:R, chip metric nhanh (Trend/RSI/Funding/EMA20), reason từ rule engine, disclaimer. Section tự ẩn khi chưa có dữ liệu.
 
-### 7. Module Python LLM provider (chuẩn bị Hướng B cho P6)
+### 7. Module Python LLM provider (chuẩn bị Hướng B cho P6) — đã xoá
 
-- `backend/provider/config.py` + `backend/provider/llm.py`: LLM factory LangChain (`ChatOpenAI` + `with_fallbacks` 2 tầng), cấu hình qua pydantic-settings, hỗ trợ mọi OpenAI-compatible endpoint (OpenAI/Groq/DeepSeek/OpenRouter/Ollama/vLLM). Chưa wire vào pipeline nào — giữ cho P6 dùng trực tiếp không cần HTTP hop.
+- `backend/provider/` (config.py + llm.py) là module chết (`get_llm()` không consumer nào import), đã xoá. Env drift guard không còn đọc `backend/provider/config.py`; LLM runtime của app nằm ở TS (`src/lib/llm`).
 
 ### Files changed (SQ-BATCH-09-2026)
 
 ```
 .env.example, requirements.txt, scripts/check-env.js, scripts/test-square-image-upload.js (mới)
-backend/api/refresh.py, backend/provider/ (mới)
+backend/api/refresh.py (backend/provider/ đã xoá sau này)
 src/app/api/dashboard/route.ts, src/app/api/dashboard/top-recommendations/ (mới)
 src/app/api/admin/square/analytics/route.ts, src/app/square-analytics/page.tsx
 src/app/page.tsx, src/components/TopRecommendations.tsx (mới), src/components/NarrativeCard.tsx
