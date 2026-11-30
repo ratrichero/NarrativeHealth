@@ -282,6 +282,9 @@ Ba nơi ghi nhận, **làm ít nhất hai** (DB không tính — đó chính là
    chốt. Dòng `[SNAPSHOT-ANCHOR] delivered=1 …` chỉ có `head`, và dòng
    `[SNAPSHOT-02] head=…` của scheduler cũng thiếu `payloadHash` — cả hai **không**
    dùng được cho `--anchor-file` (script cần đủ `day` + `payloadHash` + `head`).
+   Tin nhắn neo ở mục 1 thì dùng được thẳng: dán nguyên tin nhắn vào một file
+   (giữ đủ ba dòng `day:`, `payloadHash:`, `head:`) rồi truyền file đó cho
+   `--anchor-file` — không cần thêm prefix `[SNAPSHOT-ANCHOR]`.
 3. **Một bản ghi bất biến bên ngoài**: commit rỗng vào repo, ticket, hoặc gist —
    miễn là có timestamp và không sửa lại được:
 
@@ -309,7 +312,11 @@ Cờ của script (đọc từ `scripts/verify-snapshot.mjs`):
 - `--base-url` — mặc định `http://localhost:3000` (hoặc env
   `NARRATIVEHEALTH_BASE_URL`).
 - `--head <hash>` — so với head của **bản mới nhất trong lượt kiểm**.
-- `--anchor-file <file log>` — đối chiếu nhiều dòng `[SNAPSHOT-ANCHOR]` một lượt.
+- `--anchor-file <file neo>` — đối chiếu nhiều neo một lượt. Nhận cả hai định
+  dạng: dòng log `[SNAPSHOT-ANCHOR] day=… payloadHash=… head=…` và tin nhắn neo
+  dán từ Telegram (khối `day: …` / `payloadHash: …` / `head: …`, không prefix).
+  Khối tin nhắn được chốt khi gặp dòng `head:`; thiếu một trong ba field thì bỏ
+  khối đó và script cảnh báo "không có neo nào đọc được".
   Ngày có trong file neo mà **không còn** trong danh sách bản chụp là dòng đã bị xoá
   khỏi DB → script **fail** (trừ ngày cũ hơn cửa sổ `--days`, chỉ ghi chú). Đây là
   chỗ duy nhất bắt được một dòng GIỮA chuỗi bị xoá: health chỉ báo `warn` cho lỗ

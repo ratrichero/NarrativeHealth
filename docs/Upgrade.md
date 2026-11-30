@@ -34,6 +34,10 @@ công khai theo hướng phá vỡ: mọi field mới là cộng thêm.
   chốt ghi thêm một dòng `[SNAPSHOT-ANCHOR] day=… payloadHash=… head=…` vào file
   ngoài DB. Cùng định dạng với log/tin nhắn nên `verify-snapshot.mjs --anchor-file`
   đọc thẳng; lỗi ghi file không chặn việc chốt (`fileAnchor: "error"` trong outcome).
+  `--anchor-file` nhận **cả hai** định dạng neo: dòng log `[SNAPSHOT-ANCHOR] day=…
+  payloadHash=… head=…` và tin nhắn neo dán từ Telegram (khối `day:` /
+  `payloadHash:` / `head:`, không có prefix) — tin nhắn đã lưu dùng làm neo được
+  ngay, không phải chép lại thành dòng log.
 - **Verify ngoài VPS.** `--require-anchor` biến "không có head neo ngoài" từ cảnh
   báo thành lỗi (exit 1): lượt kiểm chạy ngoài máy chủ mà không đối chiếu được với
   bản đã in ra ngoài thì không chứng minh thêm gì.

@@ -4,7 +4,8 @@
 // Test dựng một server giả phục vụ đúng hai endpoint công khai rồi gọi script.
 // Điều cần khoá: (a) chain hợp lệ → exit 0; (b) payload bị đổi → exit 1 và chỉ
 // đúng ngày; (c) head neo ngoài lệch → exit 1; (d) dòng `[SNAPSHOT-ANCHOR]`
-// lệch cũng bị bắt.
+// lệch cũng bị bắt; (e) tin nhắn neo dán từ Telegram (khối `day:` /
+// `payloadHash:` / `head:`, không prefix) cũng dùng được cho `--anchor-file`.
 
 import { execFile } from "node:child_process";
 import { createServer, type Server } from "node:http";
@@ -260,6 +261,115 @@ describe("scripts/verify-snapshot.mjs", () => {
 
       expect(result.code).toBe(0);
       expect(result.stdout).toContain("TẤT CẢ KHỚP");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("tin nhắn neo dán từ Telegram (khối day:/payloadHash:/head:) → đối chiếu được, exit 0", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "snapshot-anchor-"));
+    try {
+      const anchorPath = join(dir, "telegram-anchor.txt");
+      // Đúng nội dung bot gửi, để nguyên cả tiêu đề lẫn phần giải thích.
+      await writeFile(
+        anchorPath,
+        [
+          `🔒 [NarrativeHealth] Track record snapshot — ${DAY_ONE}`,
+          `day: ${DAY_ONE}`,
+          `payloadHash: ${days[DAY_ONE].payloadHash}`,
+          `head: ${days[DAY_ONE].headHash}`,
+          "metricsVersion: track-record-v11",
+          `createdAt: ${DAY_ONE}T23:59:00.000Z`,
+          "",
+          "Giữ tin nhắn này để đối chiếu: head = băm(head ngày trước · ngày · payloadHash).",
+          "",
+          `🔒 [NarrativeHealth] Track record snapshot — ${DAY_TWO}`,
+          `day: ${DAY_TWO}`,
+          `payloadHash: ${days[DAY_TWO].payloadHash}`,
+          `head: ${days[DAY_TWO].headHash}`,
+          "metricsVersion: track-record-v11",
+          `createdAt: ${DAY_TWO}T23:59:00.000Z`,
+        ].join("\n"),
+        "utf8"
+      );
+
+      const result = await verify(["--anchor-file", anchorPath, "--require-anchor"]);
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain(`OK ${DAY_ONE}`);
+      expect(result.stdout).toContain(`OK ${DAY_TWO}`);
+      expect(result.stdout).toContain("[đã đối chiếu neo]");
+      expect(result.stdout).toContain("đối chiếu 2 dòng neo");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("tin nhắn neo có head bị sửa → exit 1, chỉ đúng ngày", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "snapshot-anchor-"));
+    try {
+      const anchorPath = join(dir, "telegram-anchor.txt");
+      await writeFile(
+        anchorPath,
+        [
+          `day: ${DAY_TWO}`,
+          `payloadHash: ${days[DAY_TWO].payloadHash}`,
+          `head: ${"c".repeat(64)}`,
+          "metricsVersion: track-record-v11",
+        ].join("\n"),
+        "utf8"
+      );
+
+      const result = await verify(["--anchor-file", anchorPath]);
+
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(`${DAY_TWO}: headHash khác bản đã neo`);
+      // Ngày không có trong tin nhắn vẫn sạch.
+      expect(result.stdout).toContain(`OK ${DAY_ONE}`);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("file neo trộn dòng log và tin nhắn Telegram → gộp đủ cả hai định dạng", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "snapshot-anchor-"));
+    try {
+      const anchorPath = join(dir, "mixed-anchors.txt");
+      await writeFile(
+        anchorPath,
+        [
+          `[SNAPSHOT-ANCHOR] day=${DAY_ONE} payloadHash=${days[DAY_ONE].payloadHash} head=${days[DAY_ONE].headHash}`,
+          `day: ${DAY_TWO}`,
+          `payloadHash: ${days[DAY_TWO].payloadHash}`,
+          `head: ${days[DAY_TWO].headHash}`,
+        ].join("\n"),
+        "utf8"
+      );
+
+      const result = await verify(["--anchor-file", anchorPath, "--require-anchor"]);
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain("đối chiếu 2 dòng neo");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("tin nhắn neo thiếu field (không có payloadHash) → không được coi là neo", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "snapshot-anchor-"));
+    try {
+      const anchorPath = join(dir, "partial-anchor.txt");
+      await writeFile(
+        anchorPath,
+        [`day: ${DAY_TWO}`, `head: ${days[DAY_TWO].headHash}`].join("\n"),
+        "utf8"
+      );
+
+      const result = await verify(["--anchor-file", anchorPath, "--require-anchor"]);
+
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("không có neo nào đọc được");
+      expect(result.stderr).toContain("Không có head neo ngoài");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
