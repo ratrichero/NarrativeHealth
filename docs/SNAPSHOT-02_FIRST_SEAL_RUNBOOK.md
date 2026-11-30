@@ -368,6 +368,36 @@ curl -sS -o /dev/null -w '%{http_code}\n' \
   -H "If-None-Match: $ETAG" https://<domain>/api/track-record/snapshots/2026-11-23
 ```
 
+### 5a. Uptime monitor: gọi chế độ rẻ `?probe=1`
+
+Monitor **không** nên gọi bản đầy đủ mỗi phút: bản đầy đủ dựng lại toàn bộ
+track record (đắt) và có thể `503` vì lý do dữ liệu chứ không phải vì hạ tầng
+chết. Chế độ probe chỉ chạy ba check rẻ — `schema`, `snapshot`,
+`snapshot-freshness` — không dựng payload và không có
+`read`/`freshness`/`live-since`/`origin`/`settlement`/`window`/`anchor`:
+
+```
+GET https://<domain>/api/health/track-record?probe=1
+```
+
+(`?mode=probe`, `?probe` và `?probe=true` cũng bật chế độ này.)
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' \
+  'https://<domain>/api/health/track-record?probe=1'   # 200 = ok, 503 = có check fail
+```
+
+- Đặt monitor **1–2 phút/lần** vào đúng URL trên; đây là endpoint duy nhất nên
+  gọi dày.
+- `200` = không check nào `fail`; vẫn có thể có `warn` (chưa cấu hình neo, bản
+  chụp trễ một ngày, …).
+- `503` = có `fail`: schema thiếu cột/migration chưa chạy, payload bị sửa, head
+  không nối, lỗ giữa chuỗi, hoặc `snapshot-freshness` đã vượt
+  `SNAPSHOT_STALE_FAIL_DAYS`.
+- Bản đầy đủ (`/api/health/track-record`) giữ nhịp thưa hơn: checklist bước 8,
+  kiểm tay, hoặc một monitor nhịp giờ. Check `anchor` **chỉ có** ở bản đầy đủ,
+  nên đừng bỏ hẳn nó khỏi lịch.
+
 ### 5b. Kiểm NGOÀI VPS (bắt buộc có neo ngoài)
 
 Chạy `verify-snapshot` trên máy khác (hoặc CI) mới chứng minh được endpoint công
@@ -408,6 +438,7 @@ GET list luôn băm lại payload của từng dòng — không có chế độ 
 [ ] 7. node scripts/verify-snapshot.mjs --base-url https://<domain> --head <head> --days 25
        → TẤT CẢ KHỚP (chia lô ≤ 25 ngày để không ăn 429)
 [ ] 8. /api/health/track-record                  → snapshot: ok (không phải warn/fail)
+[ ] 8b. monitor trỏ GET /api/health/track-record?probe=1 → 200 (§5a)
 [ ] 9. KHÔNG rollback code sau bước 1 (0041 đã drop cột cũ) — xem §1b
 ```
 

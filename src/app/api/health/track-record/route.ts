@@ -7,9 +7,7 @@ import {
   readSnapshotFreshness,
 } from "@/lib/backtest/snapshot-store";
 import { snapshotStaleFailDays } from "@/lib/backtest/snapshot";
-import { readLatestSnapshotAnchorOutcome } from "@/lib/backtest/snapshot-anchor";
-import { access, constants } from "node:fs/promises";
-import { dirname } from "node:path";
+import { checkSnapshotAnchor } from "@/lib/backtest/snapshot-anchor-health";
 import { getBusinessDate, getYesterdayBusinessDate } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
@@ -29,18 +27,7 @@ export async function GET(request?: Request) {
 
   const checks: HealthCheck[] = [];
 
-  const schema = await preflightTrackRecordSchema();
-  checks.push({
-    id: "schema",
-    status: schema.ok ? "ok" : "fail",
-    detail: schema.ok
-      ? "Đủ cột cho code hiện tại."
-      : `${schema.action ?? "Thiếu cột."}${
-          schema.missing.length
-            ? ` Thiếu: ${schema.missing.map((m) => `${m.table}.${m.column}`).join(", ")}`
-            : ""
-        }`,
-  });
+  await appendSchemaCheck(checks);
 
   let payload: Awaited<ReturnType<typeof readTrackRecord>>["payload"] | null = null;
   let readError: string | null = null;
@@ -127,141 +114,7 @@ export async function GET(request?: Request) {
   await appendSnapshotChecks(checks);
 
   // SNAPSHOT-02-ANCHOR
-  try {
-    const anchorFile = process.env.SNAPSHOT_ANCHOR_FILE?.trim() || null;
-    const anchorEnabledRaw = process.env.SNAPSHOT_ANCHOR_ENABLED;
-    const anchorEnabled =
-      anchorEnabledRaw == null || anchorEnabledRaw.trim() === ""
-        ? true
-        : !["0", "false", "off", "no"].includes(anchorEnabledRaw.trim().toLowerCase());
-
-    const telegramToken = process.env.TELEGRAM_BOT_TOKEN;
-    const telegramChat = process.env.TELEGRAM_CHAT_ID;
-    const webhookUrl = process.env.ALERT_WEBHOOK_URL;
-    const resendKey = process.env.RESEND_API_KEY;
-    const resendFrom = process.env.ALERT_EMAIL_FROM;
-    const resendTo = process.env.ALERT_EMAIL_TO;
-
-    const telegramConfigured = !!telegramToken && !!telegramChat;
-    const webhookConfigured = !!webhookUrl;
-    const emailConfigured = !!resendKey && !!resendFrom && !!resendTo;
-    const channelsConfigured = telegramConfigured || webhookConfigured || emailConfigured;
-    const partialChannel =
-      ((!!telegramToken || !!telegramChat) && !telegramConfigured) ||
-      ((!!resendKey || !!resendFrom || !!resendTo) && !emailConfigured);
-
-    const configured = channelsConfigured || !!anchorFile || partialChannel;
-
-    let fileError: string | null = null;
-    if (anchorFile) {
-      let exists = true;
-      try {
-        await access(anchorFile, constants.F_OK);
-      } catch {
-        exists = false;
-      }
-      try {
-        if (exists) {
-          await access(anchorFile, constants.W_OK);
-        } else {
-          await access(dirname(anchorFile), constants.W_OK);
-        }
-      } catch (error) {
-        fileError = error instanceof Error ? error.message : String(error);
-      }
-    }
-
-    if (!configured) {
-      checks.push({
-        id: "anchor",
-        status: "warn",
-        detail:
-          "Chưa cấu hình kênh neo (Telegram/Webhook/Resend) lẫn SNAPSHOT_ANCHOR_FILE — head chỉ còn trong log, không có bằng chứng ngoài DB.",
-      });
-    } else if (!anchorEnabled) {
-      checks.push({
-        id: "anchor",
-        status: "warn",
-        detail: "Neo bị tắt bằng SNAPSHOT_ANCHOR_ENABLED=0 — head chỉ còn trong log.",
-      });
-    } else if (partialChannel) {
-      checks.push({
-        id: "anchor",
-        status: "fail",
-        detail:
-          "Cấu hình kênh neo không đầy đủ (thiếu token/chat id hoặc Resend from/to) — neo sẽ luôn trả 0.",
-      });
-    } else if (fileError) {
-      checks.push({
-        id: "anchor",
-        status: "fail",
-        detail: `SNAPSHOT_ANCHOR_FILE không ghi được (${anchorFile}): ${fileError}`,
-      });
-    } else {
-      const latestAnchor = readLatestSnapshotAnchorOutcome();
-      const failed =
-        (channelsConfigured &&
-          latestAnchor !== null &&
-          (latestAnchor.outcome.delivered ?? 0) <= 0 &&
-          latestAnchor.outcome.skipped !== "disabled" &&
-          !(anchorFile && latestAnchor.outcome.fileAnchor === "appended")) ||
-        (!!anchorFile && latestAnchor !== null && latestAnchor.outcome.fileAnchor === "error");
-
-      if (latestAnchor === null) {
-        checks.push({
-          id: "anchor",
-          status: "warn",
-          detail: `Đã cấu hình neo nhưng chưa từng chốt/neo lần nào — chưa có bằng chứng gửi ra ngoài.${
-            anchorFile ? ` (anchor file ${anchorFile})` : ""
-          }`,
-        });
-      } else if (failed) {
-        const reasons: string[] = [];
-        if (latestAnchor.outcome.skipped === "error") reasons.push("gửi kênh alert lỗi");
-        if (
-          channelsConfigured &&
-          (latestAnchor.outcome.delivered ?? 0) <= 0 &&
-          latestAnchor.outcome.skipped !== "disabled"
-        ) {
-          reasons.push("không kênh alert nào nhận");
-        }
-        if (anchorFile && latestAnchor.outcome.fileAnchor === "error") {
-          reasons.push("ghi anchor file lỗi");
-        }
-        checks.push({
-          id: "anchor",
-          status: "fail",
-          detail: `Lần neo gần nhất thất bại (${reasons.join(", ") || "không rõ lý do"}) — head chưa có bằng chứng ngoài DB.`,
-        });
-      } else if (latestAnchor.outcome.skipped === "disabled") {
-        checks.push({
-          id: "anchor",
-          status: "warn",
-          detail: "Neo bị tắt bằng SNAPSHOT_ANCHOR_ENABLED=0 — head chỉ còn trong log.",
-        });
-      } else {
-        checks.push({
-          id: "anchor",
-          status: "ok",
-          detail: anchorFile
-            ? `Neo đã cấu hình: kênh ${channelsConfigured ? "alert" : "không có"}, anchor file ${anchorFile} (lần gần nhất: delivered ${latestAnchor.outcome.delivered ?? 0}, file ${latestAnchor.outcome.fileAnchor ?? "n/a"}).`
-            : `Neo đã cấu hình qua kênh alert (${[
-                telegramConfigured ? "Telegram" : null,
-                webhookConfigured ? "Webhook" : null,
-                emailConfigured ? "Email" : null,
-              ]
-                .filter(Boolean)
-                .join(", ")}) (lần gần nhất: delivered ${latestAnchor.outcome.delivered ?? 0}).`,
-        });
-      }
-    }
-  } catch (error) {
-    checks.push({
-      id: "anchor",
-      status: "fail",
-      detail: `Không kiểm tra được anchor: ${error instanceof Error ? error.message : String(error)}`,
-    });
-  }
+  checks.push({ id: "anchor", ...(await checkSnapshotAnchor()) });
 
   const ok = checks.every((check) => check.status !== "fail");
   return NextResponse.json(
@@ -274,6 +127,21 @@ export async function GET(request?: Request) {
     },
     { status: ok ? 200 : 503 }
   );
+}
+
+async function appendSchemaCheck(checks: HealthCheck[]): Promise<void> {
+  const schema = await preflightTrackRecordSchema();
+  checks.push({
+    id: "schema",
+    status: schema.ok ? "ok" : "fail",
+    detail: schema.ok
+      ? "Đủ cột cho code hiện tại."
+      : `${schema.action ?? "Thiếu cột."}${
+          schema.missing.length
+            ? ` Thiếu: ${schema.missing.map((m) => `${m.table}.${m.column}`).join(", ")}`
+            : ""
+        }`,
+  });
 }
 
 async function appendSnapshotChecks(checks: HealthCheck[]): Promise<void> {
@@ -371,18 +239,7 @@ async function appendSnapshotChecks(checks: HealthCheck[]): Promise<void> {
 async function handleProbe(): Promise<NextResponse> {
   const checks: HealthCheck[] = [];
 
-  const schema = await preflightTrackRecordSchema();
-  checks.push({
-    id: "schema",
-    status: schema.ok ? "ok" : "fail",
-    detail: schema.ok
-      ? "Đủ cột cho code hiện tại."
-      : `${schema.action ?? "Thiếu cột."}${
-          schema.missing.length
-            ? ` Thiếu: ${schema.missing.map((m) => `${m.table}.${m.column}`).join(", ")}`
-            : ""
-        }`,
-  });
+  await appendSchemaCheck(checks);
 
   await appendSnapshotChecks(checks);
 

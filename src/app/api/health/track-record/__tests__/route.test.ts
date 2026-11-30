@@ -409,7 +409,6 @@ describe("GET /api/health/track-record — anchor", () => {
     process.env.SNAPSHOT_ANCHOR_FILE = `${os.tmpdir()}/narrative-health-anchor-test.log`;
     const { recordSnapshotAnchorOutcome } = require("@/lib/backtest/snapshot-anchor");
     recordSnapshotAnchorOutcome(
-      { day: "2026-11-23", headHash: "a".repeat(64) },
       { delivered: 0, anchored: false, skipped: null, fileAnchor: "appended" }
     );
 
@@ -438,7 +437,6 @@ describe("GET /api/health/track-record — anchor", () => {
     process.env.ALERT_WEBHOOK_URL = "https://example.com/hook";
     const { recordSnapshotAnchorOutcome } = require("@/lib/backtest/snapshot-anchor");
     recordSnapshotAnchorOutcome(
-      { day: "2026-11-23", headHash: "a".repeat(64) },
       { delivered: 1, anchored: true, skipped: null, fileAnchor: "not-configured" }
     );
 
@@ -599,7 +597,6 @@ describe("GET /api/health/track-record — anchor outcome", () => {
     process.env.ALERT_WEBHOOK_URL = "https://example.com/hook";
     const { recordSnapshotAnchorOutcome } = require("@/lib/backtest/snapshot-anchor");
     recordSnapshotAnchorOutcome(
-      { day: "2026-11-23", headHash: "a".repeat(64) },
       { delivered: 0, anchored: false, skipped: "error", fileAnchor: "not-configured" }
     );
 
@@ -629,7 +626,6 @@ describe("GET /api/health/track-record — anchor outcome", () => {
     process.env.SNAPSHOT_ANCHOR_FILE = `${os.tmpdir()}/narrative-health-anchor-test.log`;
     const { recordSnapshotAnchorOutcome } = require("@/lib/backtest/snapshot-anchor");
     recordSnapshotAnchorOutcome(
-      { day: "2026-11-23", headHash: "a".repeat(64) },
       { delivered: 0, anchored: false, skipped: null, fileAnchor: "error" }
     );
 

@@ -223,14 +223,6 @@ export interface SnapshotFreshness {
 export const SNAPSHOT_MAX_AGE_DAYS = 1;
 
 /**
- * Độ trễ (ngày) mà health coi là `fail` (503) thay vì `warn`.
- *
- * `SNAPSHOT_MAX_AGE_DAYS` chỉ nói "đã trễ": một lượt refresh trượt là chuyện
- * thường, chưa đáng gọi người. Nhưng uptime monitor thường chỉ nhìn status code,
- * nên nếu trễ mãi vẫn 200 thì job chốt chết sẽ không bao giờ được báo. Từ ngưỡng
- * này trở đi, "refresh/chốt đã ngừng chạy" là sự cố thật và phải trả 503.
- */
-/**
  * Ngưỡng (ngày) mà watchdog `snapshot-freshness` chuyển từ `warn` sang `fail`.
  *
  * Mặc định 3 ngày. Có thể nâng qua env `SNAPSHOT_STALE_FAIL_DAYS` khi vận hành
@@ -246,12 +238,6 @@ export function snapshotStaleFailDays(): number {
   return Math.floor(parsed);
 }
 
-// Giữ hằng số cho caller cũ / test đọc mặc định; route dùng hàm ở trên để đọc
-// env tại thời điểm gọi (test đặt env sau khi import vẫn có hiệu lực).
-export const SNAPSHOT_STALE_FAIL_DAYS = snapshotStaleFailDays();
-
-export const getSnapshotStaleFailDays = snapshotStaleFailDays;
-export const readSnapshotStaleFailDays = snapshotStaleFailDays;
 
 export function evaluateSnapshotFreshness(input: {
   tipDay: string | null;
