@@ -3882,7 +3882,11 @@ Postgres) nên các query `radar_bias_log`/`bias_outcome` vẫn cần chạy tr�
   qua việc chốt, không bỏ qua việc nói ra ngày thiếu.
   `/api/health/track-record` trả `warn` (không phải `fail`) khi có ngày thiếu,
   nêu số ngày + tối đa 10 ngày gần nhất; thiếu bản chụp hôm qua cũng `warn`,
-  còn lệch `payload_hash`/`head_hash` mới là `fail` (503).
+  còn lệch `payload_hash`/`head_hash` mới là `fail` (503). Điều này áp dụng cho
+  **cả lỗ giữa chuỗi** (ngày thiếu < `tip`): vì không chốt bù được nên lỗ không
+  bao giờ tự hết, để `fail` sẽ thành 503 vĩnh viễn và làm mute monitor; phát
+  hiện sửa/xoá dữ liệu dựa vào `head` đã neo ngoài (đối chiếu bằng
+  `verify-snapshot.mjs --anchor-file`), không dựa vào status code.
   **Đặt token ở đâu:** một giá trị bí mật, **cùng một giá trị** ở hai nơi —
   (1) `.env` của Next.js: `SCHEDULER_CATALYST_TOKEN=<token>` (Production cũng
   phải có, vì Next fail-closed 503 khi thiếu), và (2) `.env` mà FastAPI đọc:

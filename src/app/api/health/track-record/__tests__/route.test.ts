@@ -107,9 +107,11 @@ describe("GET /api/health/track-record — snapshot", () => {
     expect(snapshot?.detail).toContain("Chưa có bản chụp");
   });
 
-  it("lỗ giữa chuỗi (ngày thiếu < tip) → fail, health trả 503", async () => {
-    // Đã có bản chụp mới hơn (tip 2026-11-23) mà vẫn thiếu ngày cũ hơn →
-    // không phải job chưa chạy hôm nay, mà là lịch sử bị khoét lỗ (sửa/xoá DB).
+  it("lỗ giữa chuỗi (ngày thiếu < tip) → warn, health vẫn 200, nêu cách đối chiếu neo", async () => {
+    // Đã có bản chụp mới hơn (tip 2026-11-23) mà vẫn thiếu ngày cũ hơn → lịch
+    // sửa bị khoét lỗ. Không chốt bù được nên lỗ này vĩnh viễn: để `fail` sẽ
+    // thành 503 mãi và làm mute monitor, nên đây là `warn` + chỉ cách đối chiếu
+    // với head đã neo ngoài (bộ phát hiện sửa/xoá dữ liệu thật).
     listSnapshotGaps.mockResolvedValue({
       missing: ["2026-11-19", "2026-11-20"],
       windowDays: 31,
@@ -120,12 +122,15 @@ describe("GET /api/health/track-record — snapshot", () => {
     const body = (await response.json()) as Body;
     const snapshot = body.checks.find((check) => check.id === "snapshot");
 
-    expect(response.status).toBe(503);
-    expect(snapshot?.status).toBe("fail");
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(snapshot?.status).toBe("warn");
     expect(snapshot?.detail).toContain("Lỗ giữa chuỗi");
+    expect(snapshot?.detail).toContain("vĩnh viễn");
     expect(snapshot?.detail).toContain("KHÔNG có bản chụp");
     expect(snapshot?.detail).toContain("2026-11-19");
     expect(snapshot?.detail).toContain("2026-11-20");
+    expect(snapshot?.detail).toContain("--anchor-file");
   });
 
   it("trễ ở đuôi (ngày thiếu sau tip) → warn, health vẫn 200", async () => {

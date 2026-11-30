@@ -334,7 +334,7 @@ curl -sS https://<domain>/api/health/track-record \
 | --- | --- | --- |
 | `ok` | "Bản chụp <hôm qua>: payload khớp hash, head nối đúng (…)" | Đúng như mong đợi — lượt chốt đầu đã xong |
 | `warn` | "Chưa có bản chụp cho <hôm qua>" | Chưa chốt ngày vừa đóng: job chưa chạy hoặc lỗi. Chạy lại bước 3. Không có chốt bù — ngày đã lỡ là lỡ |
-| `warn` | "… N ngày đã đóng … KHÔNG có bản chụp …" | Có ngày đã đóng không có bản chụp trong 31 ngày gần nhất. Không chốt bù được (số hiện tại không phải số của ngày đó); chỉ còn cách giữ refresh chạy đúng ngày |
+| `warn` | "… N ngày đã đóng … KHÔNG có bản chụp …" | Có ngày đã đóng không có bản chụp trong 31 ngày gần nhất — đuôi (job chưa chạy tới) hoặc lỗ giữa chuỗi (ngày thiếu < `tip`). Không chốt bù được nên lỗ là **vĩnh viễn**; vì vậy đây là `warn`, không phải `fail` — xem "Chính sách lỗ giữa chuỗi" bên dưới |
 | `fail` | "KHÔNG khớp payload_hash" | Payload trong DB bị sửa sau khi công bố — đối chiếu với `head` đã lưu, không tự sửa DB |
 | `fail` | "head_hash không nối đúng neo" | `head_hash` trong DB bị sửa — so với bản đã neo ngoài |
 | `fail` | "Không đọc được bản chụp (đã chạy migration…)" | Migration chưa xong — quay lại bước 1 |
@@ -348,6 +348,38 @@ hôm qua **ok** nhưng còn ngày thiếu trong 31 ngày vẫn là `warn` (detai
 ngày) — checklist bước 8 chỉ đạt `ok` khi không còn gap nào; (2) nếu check `read`
 fail, route trả sớm `503` với `{ok:false, checks}` **không có** field `status`,
 nên `jq '{status...}'` in `status: null` — đọc `checks` thay vì kết luận.
+
+### Chính sách lỗ giữa chuỗi: `warn`, không `fail`
+
+Một ngày đã đóng mà không có bản chụp thì **không bao giờ** được chốt bù: số
+hiện tại không phải số của ngày đó. Nghĩa là điều kiện "có lỗ giữa chuỗi"
+không tự hết, kể cả khi job chốt đã chạy lại bình thường.
+
+Vì vậy health để nó là `warn` (200), không phải `fail` (503):
+
+- **`fail` sẽ là 503 vĩnh viễn.** Monitor chỉ nhìn status code; vài ngày sau
+  một outage, monitor sẽ bị mute hoặc bị bỏ qua — và mọi `fail` thật sau đó
+  (payload bị sửa, head không nối, job chết) mất tiếng chuông.
+- **Phát hiện sửa/xoá dữ liệu là việc của neo, không phải của check này.** Mỗi
+  ngày chốt đã in `head` ra ngoài (kênh alert / `SNAPSHOT_ANCHOR_FILE` / log).
+  Xoá một dòng giữa chuỗi không làm head của các dòng sau lệch neo, nhưng ngày
+  đó biến mất khỏi danh sách bản chụp — đối chiếu file/tin nhắn neo là thấy.
+- `fail` (503) vẫn dành cho thứ đang hỏng **và sửa được**: thiếu
+  bảng/migration, payload không khớp `payload_hash`, `head_hash` không nối bản
+  trước, hoặc `snapshot-freshness` đã vượt ngưỡng (job chốt chết).
+
+Khi thấy `warn` có "Lỗ giữa chuỗi":
+
+1. `node scripts/verify-snapshot.mjs --base-url https://<domain> --anchor-file <file> --require-anchor --days 25`
+   — hoặc đối chiếu tay các dòng `[SNAPSHOT-ANCHOR] day=… head=…` của đúng
+   những ngày được liệt kê.
+2. Có bản neo cho ngày đó → dữ liệu từng tồn tại và đã bị xoá: ghi nhận sự cố,
+   **không** sửa DB, **không** chốt bù.
+3. Không có bản neo cho ngày đó (log neo cũng thiếu) → nhiều khả năng job chốt
+   đã chết đúng những ngày ấy; xác nhận bằng log refresh/scheduler rồi ghi nhận.
+4. Lỗ chỉ còn được nêu trong cửa sổ gap 31 ngày; ra khỏi cửa sổ thì check thôi
+   nhắc. Đó là lý do §5a vẫn phải giữ một lịch kiểm thưa cho bản đầy đủ và lưu
+   `head` đã neo — health không phải cuốn sổ của lịch sử.
 
 Kiểm phụ (tuỳ chọn):
 
@@ -392,8 +424,10 @@ curl -sS -o /dev/null -w '%{http_code}\n' \
 - `200` = không check nào `fail`; vẫn có thể có `warn` (chưa cấu hình neo, bản
   chụp trễ một ngày, …).
 - `503` = có `fail`: schema thiếu cột/migration chưa chạy, payload bị sửa, head
-  không nối, lỗ giữa chuỗi, hoặc `snapshot-freshness` đã vượt
-  `SNAPSHOT_STALE_FAIL_DAYS`.
+  không nối, hoặc `snapshot-freshness` đã vượt `SNAPSHOT_STALE_FAIL_DAYS`. Lỗ
+  giữa chuỗi **chỉ là `warn`**, nên monitor sẽ không page vì nó (xem
+  "Chính sách lỗ giữa chuỗi" ở §5) — đó là lý do vẫn cần một lịch kiểm thưa
+  cho bản đầy đủ.
 - Bản đầy đủ (`/api/health/track-record`) giữ nhịp thưa hơn: checklist bước 8,
   kiểm tay, hoặc một monitor nhịp giờ. Check `anchor` **chỉ có** ở bản đầy đủ,
   nên đừng bỏ hẳn nó khỏi lịch.

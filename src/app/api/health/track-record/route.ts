@@ -178,10 +178,15 @@ async function appendSnapshotChecks(checks: HealthCheck[]): Promise<void> {
         detail: `Bản chụp ${snapshotDay}: head_hash không nối đúng neo của bản trước (${status.previousDay ?? "genesis"}) — head trong DB đã bị sửa.`,
       });
     } else if (middleMissing.length > 0) {
+      // Lỗ giữa chuỗi KHÔNG phải `fail`: không có chốt bù nên nó không bao giờ
+      // tự hết, và một outage nhiều ngày sẽ biến health thành 503 vĩnh viễn —
+      // uptime monitor sẽ bị mute và bỏ lỡ `fail` thật sau đó. Phát hiện
+      // sửa/xoá dữ liệu thuộc về neo đã gửi ra ngoài: head của từng ngày đã
+      // nằm trong log/tin nhắn neo, đối chiếu là thấy ngày nào biến mất.
       checks.push({
         id: "snapshot",
-        status: "fail",
-        detail: `Bản chụp ${snapshotDay}: payload khớp hash, head nối đúng (${status.entry.headHash.slice(0, 12)}…). Lỗ giữa chuỗi: ${missingDetail.trim()} (chỉ xảy ra khi ai đó sửa/xoá DB)`,
+        status: "warn",
+        detail: `Bản chụp ${snapshotDay}: payload khớp hash, head nối đúng (${status.entry.headHash.slice(0, 12)}…). Lỗ giữa chuỗi (không chốt bù được nên lỗ này vĩnh viễn):${missingDetail} Đối chiếu head của các ngày đó với bản đã neo ngoài (log/tin nhắn neo, verify-snapshot.mjs --anchor-file); không có bản neo cho ngày đó = coi như mất dữ liệu, ghi nhận sự cố.`,
       });
     } else if (missing.length > 0) {
       checks.push({
