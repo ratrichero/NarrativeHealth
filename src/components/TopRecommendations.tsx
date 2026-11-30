@@ -307,6 +307,17 @@ export function TopRecommendations() {
   const longPicks = data.recommendations.filter((r) => r.direction === "BULLISH");
   const shortPicks = data.recommendations.filter((r) => r.direction === "BEARISH");
 
+  // TOP-REC-CONCENTRATION: nhiều pick cùng một narrative không phải nhiều cơ
+  // hội độc lập — cảnh báo để người đọc không dồn rủi ro nhầm.
+  const narrativeCounts = new Map<string, number>();
+  for (const rec of data.recommendations) {
+    if (!rec.narrativeName) continue;
+    narrativeCounts.set(rec.narrativeName, (narrativeCounts.get(rec.narrativeName) ?? 0) + 1);
+  }
+  const crowded = [...narrativeCounts.entries()]
+    .filter(([, count]) => count >= 2)
+    .sort((a, b) => b[1] - a[1])[0];
+
   return (
     <section>
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-4 mb-4">
@@ -315,6 +326,13 @@ export function TopRecommendations() {
           {longPicks.length} LONG · {shortPicks.length} SHORT · dữ liệu ngày {data.date}
         </span>
       </div>
+
+      {crowded && (
+        <div className="mb-4 rounded-lg border border-amber-800/50 bg-amber-950/30 px-3 py-2 text-xs text-amber-300">
+          {crowded[1]}/{data.recommendations.length} pick cùng narrative {crowded[0]} — tương quan
+          cao, không phải {crowded[1]} cơ hội độc lập. Cân nhắc giảm quy mô mỗi lệnh.
+        </div>
+      )}
 
       {longPicks.length > 0 && (
         <div className={shortPicks.length > 0 ? "mb-6" : undefined}>

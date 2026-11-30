@@ -17,7 +17,34 @@ export interface DashboardData {
   topMovers: CoinMover[];
   weakestCoins: CoinMover[];
   alertCount: number;
+  /** 3–5 thay đổi đáng chú ý (narrative, cụm radar, catalyst) cho khối digest. */
+  digest?: DashboardDigestItem[];
+  /** Pick còn PENDING trong 14 ngày gần nhất kèm diễn biến giá. */
+  openPicks?: OpenPick[];
+  /** Số pick bị ẩn vì giá lệch bất thường so với entry (nghi đổi đơn vị giá). */
+  openPicksAnomalies?: number;
   lastUpdate: string;
+}
+
+export interface DashboardDigestItem {
+  kind: "narrative" | "cluster" | "catalyst";
+  text: string;
+  href: string;
+}
+
+export interface OpenPick {
+  dataDate: string;
+  symbol: string;
+  direction: string;
+  entryMid: number | null;
+  currentPrice: number | null;
+  /** % giá hiện tại so với entry (âm = đang dưới entry). */
+  pctFromEntry: number | null;
+  /** % còn lại tới TP1 (theo giá hiện tại). */
+  tp1Pct: number | null;
+  /** % tới stop-loss (theo giá hiện tại). */
+  slPct: number | null;
+  daysOpen: number;
 }
 
 export interface NarrativeSummary {
