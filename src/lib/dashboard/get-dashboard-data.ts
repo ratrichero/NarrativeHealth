@@ -394,7 +394,7 @@ export function resolveDashboardDates(input: {
 }
 
 /** 3–5 thay đổi đáng chú ý của ngày: narrative, cụm radar, catalyst. */
-async function buildDigest(
+export async function buildDigest(
   narrativeSummaries: NarrativeSummary[],
   dataDate: string
 ): Promise<DashboardDigestItem[]> {
@@ -470,7 +470,7 @@ async function buildDigest(
 }
 
 /** Pick còn PENDING trong 14 ngày gần nhất + diễn biến giá tới ngày dữ liệu. */
-async function loadOpenPicks(
+export async function loadOpenPicks(
   dataDate: string,
   today: string
 ): Promise<{ picks: OpenPick[]; anomalies: number }> {
