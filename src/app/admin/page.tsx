@@ -3489,6 +3489,20 @@ export default function AdminPage() {
                 <table className="w-full min-w-[640px]">
                   <thead>
                     <tr className="border-b border-slate-800">
+                      <th className="text-center text-xs font-medium text-slate-500 uppercase py-3 px-4 w-10">
+                        <input
+                          type="checkbox"
+                          aria-label="Chọn tất cả narratives"
+                          checked={Array.isArray(narratives) && narratives.length > 0 && selectedNarrativeIds.length === narratives.length}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedNarrativeIds((narratives || []).map((n) => n.id));
+                            } else {
+                              setSelectedNarrativeIds([]);
+                            }
+                          }}
+                        />
+                      </th>
                       <th className="text-left text-xs font-medium text-slate-500 uppercase py-3 px-6 whitespace-nowrap">
                         Name
                       </th>
@@ -3509,6 +3523,20 @@ export default function AdminPage() {
                   <tbody>
                     {narratives.map((n) => (
                       <tr key={n.id} className="border-b border-slate-800/50">
+                        <td className="py-3 px-4 text-center">
+                          <input
+                            type="checkbox"
+                            aria-label={`Chọn narrative ${n.name}`}
+                            checked={selectedNarrativeIds.includes(n.id)}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedNarrativeIds((prev) => (prev.includes(n.id) ? prev : [...prev, n.id]));
+                              } else {
+                                setSelectedNarrativeIds((prev) => prev.filter((id) => id !== n.id));
+                              }
+                            }}
+                          />
+                        </td>
                         <td className="py-3 px-6 font-medium text-white">{n.name}</td>
                         <td className="py-3 px-4 text-slate-400 text-sm">
                           {n.description || "-"}
@@ -3577,6 +3605,22 @@ export default function AdminPage() {
             </div>
           )}
 
+          {/* Bulk actions for narratives */}
+          {activeTab === "narratives" && (
+            <BulkActionBar
+              selectedCount={selectedNarrativeIds.length}
+              actions={[
+                {
+                  label: "Xóa narratives đã chọn",
+                  variant: "danger",
+                  onClick: () => bulkDeleteNarrativesMutation.mutate(selectedNarrativeIds),
+                  loading: bulkDeleteNarrativesMutation.isPending,
+                },
+              ]}
+              onClear={() => setSelectedNarrativeIds([])}
+            />
+          )}
+
           {/* Coins Tab */}
           {activeTab === "coins" && (
             <div>
@@ -3641,6 +3685,20 @@ export default function AdminPage() {
                   <table className="w-full min-w-[760px]">
                     <thead>
                       <tr className="border-b border-slate-800">
+                        <th className="text-center text-xs font-medium text-slate-500 uppercase py-3 px-4 w-10">
+                          <input
+                            type="checkbox"
+                            aria-label="Chọn tất cả coins"
+                            checked={Array.isArray(filteredCoins) && filteredCoins.length > 0 && selectedCoinIds.length === filteredCoins.length}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedCoinIds((filteredCoins || []).map((c) => c.id));
+                              } else {
+                                setSelectedCoinIds([]);
+                              }
+                            }}
+                          />
+                        </th>
                         <th className="text-left text-xs font-medium text-slate-500 uppercase py-3 px-6">
                           Symbol
                         </th>
@@ -3670,6 +3728,20 @@ export default function AdminPage() {
                     <tbody>
                       {filteredCoins.map((c) => (
                         <tr key={c.id} className="border-b border-slate-800/50">
+                          <td className="py-3 px-4 text-center">
+                            <input
+                              type="checkbox"
+                              aria-label={`Chọn coin ${c.symbol}`}
+                              checked={selectedCoinIds.includes(c.id)}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setSelectedCoinIds((prev) => (prev.includes(c.id) ? prev : [...prev, c.id]));
+                                } else {
+                                  setSelectedCoinIds((prev) => prev.filter((id) => id !== c.id));
+                                }
+                              }}
+                            />
+                          </td>
                           <td className="py-3 px-6 font-medium text-white">{c.symbol}</td>
                           <td className="py-3 px-4 text-slate-400">{c.name}</td>
                           <td className="py-3 px-4 text-sm text-slate-500">
@@ -3738,6 +3810,22 @@ export default function AdminPage() {
                 </div>
               )}
             </div>
+          )}
+
+          {/* Bulk actions for coins */}
+          {activeTab === "coins" && (
+            <BulkActionBar
+              selectedCount={selectedCoinIds.length}
+              actions={[
+                {
+                  label: "Xóa coins đã chọn",
+                  variant: "danger",
+                  onClick: () => bulkDeleteCoinsMutation.mutate(selectedCoinIds),
+                  loading: bulkDeleteCoinsMutation.isPending,
+                },
+              ]}
+              onClear={() => setSelectedCoinIds([])}
+            />
           )}
 
           {/* Config Tab */}
