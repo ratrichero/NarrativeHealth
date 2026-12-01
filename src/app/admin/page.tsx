@@ -8,6 +8,8 @@ import { ChatReportSection } from "@/components/admin/ChatReportSection";
 import { LlmProvidersSection } from "@/components/admin/LlmProvidersSection";
 import { DashboardSummary } from "@/components/admin/DashboardSummary";
 import { AdminLoading, AdminError } from "@/components/admin/AdminState";
+import { AdminTable } from "@/components/admin/AdminTable";
+import { BulkActionBar } from "@/components/admin/BulkActionBar";
 import { Card, CardHeader, CardContent, CardTitle } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
@@ -197,6 +199,28 @@ async function updateCoin(id: number, data: {
 
 async function deleteCoin(id: number) {
   const response = await fetch(`/api/coins/${id}`, { method: "DELETE" });
+  const result = await response.json();
+  if (!result.success) throw new Error(result.error);
+  return result.data;
+}
+
+async function bulkDeleteCoins(ids: number[]) {
+  const response = await fetch("/api/admin/coins/bulk-delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids }),
+  });
+  const result = await response.json();
+  if (!result.success) throw new Error(result.error);
+  return result.data;
+}
+
+async function bulkDeleteNarratives(ids: number[]) {
+  const response = await fetch("/api/admin/narratives/bulk-delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids }),
+  });
   const result = await response.json();
   if (!result.success) throw new Error(result.error);
   return result.data;
@@ -2628,6 +2652,8 @@ export default function AdminPage() {
   const [selectedNarrativeFilter, setSelectedNarrativeFilter] = useState<string>("all");
   const [coinSearchQuery, setCoinSearchQuery] = useState<string>("");
   const [globalSearchQuery, setGlobalSearchQuery] = useState<string>("");
+  const [selectedCoinIds, setSelectedCoinIds] = useState<number[]>([]);
+  const [selectedNarrativeIds, setSelectedNarrativeIds] = useState<number[]>([]);
   const [schedulerEnabled, setSchedulerEnabled] = useState(true);
   const [schedulerMode, setSchedulerMode] = useState("daily");
   const [schedulerHour, setSchedulerHour] = useState(7);
@@ -2951,6 +2977,24 @@ export default function AdminPage() {
     mutationFn: restoreCoin,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "coins"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
+    },
+  });
+
+  const bulkDeleteCoinsMutation = useMutation({
+    mutationFn: bulkDeleteCoins,
+    onSuccess: () => {
+      setSelectedCoinIds([]);
+      queryClient.invalidateQueries({ queryKey: ["admin", "coins"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
+    },
+  });
+
+  const bulkDeleteNarrativesMutation = useMutation({
+    mutationFn: bulkDeleteNarratives,
+    onSuccess: () => {
+      setSelectedNarrativeIds([]);
+      queryClient.invalidateQueries({ queryKey: ["admin", "narratives"] });
       queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
     },
   });
