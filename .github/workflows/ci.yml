@@ -93,7 +93,8 @@ jobs:
         run: |
           npx jest --silent --maxWorkers=2 \
             --testPathIgnorePatterns '/node_modules/' 'operate-02-reliability' \
-            '/src/lib/p3/__tests__/(membership|oi-source-filter|p3-10e-29-remediation|persistence|preparation|rotation)\.test\.ts$'
+            '/src/lib/p3/__tests__/integration' \
+            '/src/lib/p3/__tests__/(canonicalization|config-loading|membership|oi-source-filter|p3-10e-29-remediation|persistence|preparation|rotation)\.test\.ts$'
 
   p3-debt:
     name: Nợ kỹ thuật P3 — 5 suite đỏ + preparation (không chặn CI)

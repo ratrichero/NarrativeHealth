@@ -57,6 +57,13 @@ const ALLOWLIST = {
   RADAR_BASE: "Script scripts/radar-mirror.mjs; xem docs/RADAR-LIVE-MIRROR_RUNBOOK.md.",
   RADAR_MIRROR_MAP: "Script scripts/radar-mirror.mjs; xem docs/RADAR-LIVE-MIRROR_RUNBOOK.md.",
   RADAR_MIRROR_PORT: "Script scripts/radar-mirror.mjs; xem docs/RADAR-LIVE-MIRROR_RUNBOOK.md.",
+  // Nền tảng/CI inject commit SHA (Vercel/git) — không phải cấu hình người vận hành.
+  GIT_COMMIT_SHA: "Platform-injected (git rev-parse); dùng để stamp track-record.",
+  VERCEL_GIT_COMMIT_SHA: "Platform-injected bởi Vercel; fallback cho GIT_COMMIT_SHA.",
+  NEXT_PUBLIC_COMMIT_SHA: "Platform-injected (Next public); fallback cho GIT_COMMIT_SHA.",
+  SOURCE_COMMIT: "Platform-injected bởi pipeline build; fallback cho GIT_COMMIT_SHA.",
+  // Chỉ dùng bởi script verify-snapshot.
+  NARRATIVEHEALTH_BASE_URL: "Script scripts/verify-snapshot.mjs; base URL cho probe.",
 };
 
 /**

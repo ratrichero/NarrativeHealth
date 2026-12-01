@@ -15,6 +15,7 @@ jest.mock("@/lib/square/content-generator", () => ({ generateMoversWithLLM: jest
 jest.mock("@/lib/catalyst/llm-quota", () => ({
   catalystLlmDailyLimit: jest.fn(() => 200),
   consumeCatalystLlmQuota: jest.fn(),
+  recordCatalystLlmTokens: jest.fn(() => Promise.resolve(false)),
   releaseCatalystLlmQuota: jest.fn(() => Promise.resolve(true)),
 }));
 

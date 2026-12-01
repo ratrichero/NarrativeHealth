@@ -14,7 +14,7 @@ import {
   catalystEvents,
   appSettings,
 } from "@/db/schema";
-import { eq, desc, and, gte, inArray, sql } from "drizzle-orm";
+import { eq, desc, asc, and, gte, inArray, sql } from "drizzle-orm";
 import { getHealthStatus, getBusinessDate, getYesterdayBusinessDate } from "@/lib/utils";
 import { detectClusterEvents } from "@/lib/market/cluster-history";
 import type { ClusterEvent, ClusterHistoryEntry } from "@/lib/market/cluster-history";
@@ -481,7 +481,7 @@ export async function buildDigest(
       })
       .from(catalystEvents)
       .where(gte(catalystEvents.publishedAt, since))
-      .orderBy(desc(catalystEvents.publishedAt))
+      .orderBy(desc(catalystEvents.publishedAt), asc(catalystEvents.id))
       .limit(6);
     const seenTitles = new Set<string>();
     for (const event of events) {

@@ -6,7 +6,8 @@ jest.mock("@/db", () => {
   const chain: Record<string, unknown> = {};
   chain.from = () => chain;
   chain.where = () => chain;
-  chain.orderBy = async () => [];
+  chain.orderBy = () => chain;
+  chain.limit = async () => [];
   return { db: { select: () => chain } };
 });
 
