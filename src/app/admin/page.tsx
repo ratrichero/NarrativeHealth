@@ -151,8 +151,14 @@ async function restoreNarrative(id: number) {
   return result.data;
 }
 
-async function fetchAuditLog(): Promise<any[]> {
-  const response = await fetch("/api/admin/audit-log?limit=100");
+async function fetchAuditLog(params?: { entityType?: string; action?: string; q?: string; limit?: number; offset?: number }): Promise<any[]> {
+  const url = new URL("/api/admin/audit-log", window.location.origin);
+  url.searchParams.set("limit", String(params?.limit ?? 100));
+  if (params?.offset) url.searchParams.set("offset", String(params.offset));
+  if (params?.entityType) url.searchParams.set("entityType", params.entityType);
+  if (params?.action) url.searchParams.set("action", params.action);
+  if (params?.q) url.searchParams.set("q", params.q);
+  const response = await fetch(url.toString());
   const result = await response.json();
   if (!result.success) throw new Error(result.error);
   return result.data;
@@ -219,6 +225,39 @@ async function bulkDeleteNarratives(ids: number[]) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ids }),
+  });
+  const result = await response.json();
+  if (!result.success) throw new Error(result.error);
+  return result.data;
+}
+
+async function bulkDeleteEvents(ids: number[]) {
+  const response = await fetch("/api/admin/events/bulk-delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids }),
+  });
+  const result = await response.json();
+  if (!result.success) throw new Error(result.error);
+  return result.data;
+}
+
+async function bulkDeleteAlerts(ids: number[]) {
+  const response = await fetch("/api/admin/alerts/bulk-delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids }),
+  });
+  const result = await response.json();
+  if (!result.success) throw new Error(result.error);
+  return result.data;
+}
+
+async function restoreEvent(id: number) {
+  const response = await fetch(`/api/admin/events/${id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ isActive: true }),
   });
   const result = await response.json();
   if (!result.success) throw new Error(result.error);
@@ -2653,6 +2692,11 @@ export default function AdminPage() {
   const [globalSearchQuery, setGlobalSearchQuery] = useState<string>("");
   const [selectedCoinIds, setSelectedCoinIds] = useState<number[]>([]);
   const [selectedNarrativeIds, setSelectedNarrativeIds] = useState<number[]>([]);
+  const [selectedEventIds, setSelectedEventIds] = useState<number[]>([]);
+  const [selectedAlertRuleIds, setSelectedAlertRuleIds] = useState<number[]>([]);
+  const [auditEntityType, setAuditEntityType] = useState<string>("");
+  const [auditAction, setAuditAction] = useState<string>("");
+  const [auditQuery, setAuditQuery] = useState<string>("");
   const [schedulerEnabled, setSchedulerEnabled] = useState(true);
   const [schedulerMode, setSchedulerMode] = useState("daily");
   const [schedulerHour, setSchedulerHour] = useState(7);
@@ -2998,9 +3042,35 @@ export default function AdminPage() {
     },
   });
 
+  const bulkDeleteEventsMutation = useMutation({
+    mutationFn: bulkDeleteEvents,
+    onSuccess: () => {
+      setSelectedEventIds([]);
+      queryClient.invalidateQueries({ queryKey: ["admin", "events"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
+    },
+  });
+
+  const bulkDeleteAlertsMutation = useMutation({
+    mutationFn: bulkDeleteAlerts,
+    onSuccess: () => {
+      setSelectedAlertRuleIds([]);
+      queryClient.invalidateQueries({ queryKey: ["admin", "alerts"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
+    },
+  });
+
+  const restoreEventMutation = useMutation({
+    mutationFn: restoreEvent,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin", "events"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
+    },
+  });
+
   const { data: auditLogData, isLoading: auditLogLoading } = useQuery({
-    queryKey: ["admin", "audit-log"],
-    queryFn: fetchAuditLog,
+    queryKey: ["admin", "audit-log", auditEntityType, auditAction, auditQuery],
+    queryFn: () => fetchAuditLog({ entityType: auditEntityType || undefined, action: auditAction || undefined, q: auditQuery || undefined }),
     enabled: activeTab === "audit",
   });
 
@@ -3617,6 +3687,7 @@ export default function AdminPage() {
                 },
               ]}
               onClear={() => setSelectedNarrativeIds([])}
+              result={bulkDeleteNarrativesMutation.data}
             />
           )}
 
@@ -3824,6 +3895,7 @@ export default function AdminPage() {
                 },
               ]}
               onClear={() => setSelectedCoinIds([])}
+              result={bulkDeleteCoinsMutation.data}
             />
           )}
 
@@ -4441,6 +4513,21 @@ export default function AdminPage() {
                 <div className="space-y-4">
                   <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                     <h2 className="text-lg font-semibold text-white">Event Risks</h2>
+                    <label className="flex items-center gap-2 text-xs text-slate-400">
+                      <input
+                        type="checkbox"
+                        aria-label="Chọn tất cả events"
+                        checked={Array.isArray(events) && events.length > 0 && selectedEventIds.length === events.length}
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setSelectedEventIds((events || []).map((ev: any) => ev.id));
+                          } else {
+                            setSelectedEventIds([]);
+                          }
+                        }}
+                      />
+                      Chọn tất cả
+                    </label>
                     <div className="flex flex-wrap items-center gap-2">
                       <Button
                         variant="secondary"
@@ -4549,6 +4636,18 @@ export default function AdminPage() {
                               >
                                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                                   <div className="min-w-0 flex flex-wrap items-center gap-2">
+                                    <input
+                                      type="checkbox"
+                                      aria-label={`Chọn event ${event.title}`}
+                                      checked={selectedEventIds.includes(event.id)}
+                                      onChange={(e) => {
+                                        if (e.target.checked) {
+                                          setSelectedEventIds((prev) => (prev.includes(event.id) ? prev : [...prev, event.id]));
+                                        } else {
+                                          setSelectedEventIds((prev) => prev.filter((id) => id !== event.id));
+                                        }
+                                      }}
+                                    />
                                     <span className="text-sm font-medium text-white break-words">{event.title}</span>
                                     <span className={`text-xs px-2 py-0.5 rounded ${
                                       event.riskLevel === 'CRITICAL' ? 'bg-red-900/50 text-red-400' :
@@ -4595,11 +4694,47 @@ export default function AdminPage() {
             </div>
           )}
 
+          {/* Bulk actions for events */}
+          {activeTab === "events" && (
+            <BulkActionBar
+              selectedCount={selectedEventIds.length}
+              actions={[
+                {
+                  label: "Xóa events đã chọn",
+                  variant: "danger",
+                  onClick: () => {
+                    if (window.confirm(`Xóa ${selectedEventIds.length} event đã chọn?`)) {
+                      bulkDeleteEventsMutation.mutate(selectedEventIds);
+                    }
+                  },
+                  loading: bulkDeleteEventsMutation.isPending,
+                },
+              ]}
+              onClear={() => setSelectedEventIds([])}
+              result={bulkDeleteEventsMutation.data}
+            />
+          )}
+
            {activeTab === "alerts" && (
              <div className="space-y-6">
                <div>
                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-4">
                    <h2 className="text-lg font-semibold text-white">Alert Rules</h2>
+                   <label className="flex items-center gap-2 text-xs text-slate-400">
+                     <input
+                       type="checkbox"
+                       aria-label="Chọn tất cả alert rules"
+                       checked={Array.isArray(alertRulesData) && alertRulesData.length > 0 && selectedAlertRuleIds.length === alertRulesData.length}
+                       onChange={(e) => {
+                         if (e.target.checked) {
+                           setSelectedAlertRuleIds((alertRulesData || []).map((r: any) => r.id));
+                         } else {
+                           setSelectedAlertRuleIds([]);
+                         }
+                       }}
+                     />
+                     Chọn tất cả
+                   </label>
                    <div className="flex flex-wrap items-center gap-2">
                      <Button
                        variant="secondary"
@@ -4666,7 +4801,19 @@ export default function AdminPage() {
                      {alertRulesData?.map((rule: any) => (
                        <div key={rule.id} className="bg-slate-800/50 border border-slate-700 rounded p-3">
                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                           <div className="min-w-0">
+                           <div className="min-w-0 flex items-center gap-2">
+                             <input
+                               type="checkbox"
+                               aria-label={`Chọn alert rule ${rule.name}`}
+                               checked={selectedAlertRuleIds.includes(rule.id)}
+                               onChange={(e) => {
+                                 if (e.target.checked) {
+                                   setSelectedAlertRuleIds((prev) => (prev.includes(rule.id) ? prev : [...prev, rule.id]));
+                                 } else {
+                                   setSelectedAlertRuleIds((prev) => prev.filter((id) => id !== rule.id));
+                                 }
+                               }}
+                             />
                              <span className="text-sm font-medium text-white break-words">{rule.name}</span>
                              <span className="ml-2 text-xs text-gray-400">{rule.scope}</span>
                              <span className="ml-2 text-xs text-gray-400">{rule.triggerType} = {rule.triggerValue}</span>
@@ -4746,11 +4893,53 @@ export default function AdminPage() {
             </div>
           )}
 
+          {/* Bulk actions for alerts */}
+          {activeTab === "alerts" && (
+            <BulkActionBar
+              selectedCount={selectedAlertRuleIds.length}
+              actions={[
+                {
+                  label: "Xóa alert rules đã chọn",
+                  variant: "danger",
+                  onClick: () => {
+                    if (window.confirm(`Xóa ${selectedAlertRuleIds.length} alert rule đã chọn?`)) {
+                      bulkDeleteAlertsMutation.mutate(selectedAlertRuleIds);
+                    }
+                  },
+                  loading: bulkDeleteAlertsMutation.isPending,
+                },
+              ]}
+              onClear={() => setSelectedAlertRuleIds([])}
+              result={bulkDeleteAlertsMutation.data}
+            />
+          )}
+
                      {activeTab === "radar-config" && <RadarConfigSection />}
            {activeTab === "audit" && (
              <div>
-               <div className="p-4 border-b border-slate-800">
+               <div className="p-4 border-b border-slate-800 flex flex-wrap items-center gap-3">
                  <h3 className="text-lg font-semibold text-white">Audit Log</h3>
+                 <input
+                   type="text"
+                   placeholder="Tìm action/entity..."
+                   value={auditQuery}
+                   onChange={(e) => setAuditQuery(e.target.value)}
+                   className="px-3 py-1.5 bg-slate-800 border border-slate-700 rounded text-xs text-white focus:outline-none focus:ring-1 focus:ring-cyan-500"
+                 />
+                 <input
+                   type="text"
+                   placeholder="entityType (narrative, coin, event, alert_rule)"
+                   value={auditEntityType}
+                   onChange={(e) => setAuditEntityType(e.target.value)}
+                   className="px-3 py-1.5 bg-slate-800 border border-slate-700 rounded text-xs text-white focus:outline-none focus:ring-1 focus:ring-cyan-500"
+                 />
+                 <input
+                   type="text"
+                   placeholder="action (bulk_soft_delete, ...)"
+                   value={auditAction}
+                   onChange={(e) => setAuditAction(e.target.value)}
+                   className="px-3 py-1.5 bg-slate-800 border border-slate-700 rounded text-xs text-white focus:outline-none focus:ring-1 focus:ring-cyan-500"
+                 />
                </div>
                {auditLogLoading ? (
                  <div className="py-12 text-center">

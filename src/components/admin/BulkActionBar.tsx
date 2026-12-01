@@ -9,14 +9,23 @@ export interface BulkAction {
   loading?: boolean;
 }
 
+export interface BulkResultSummary {
+  processed?: number;
+  succeeded?: number;
+  failed?: number;
+  errors?: { id?: number; message?: string }[];
+}
+
 export function BulkActionBar({
   selectedCount,
   actions,
   onClear,
+  result,
 }: {
   selectedCount: number;
   actions: BulkAction[];
   onClear: () => void;
+  result?: BulkResultSummary | null;
 }) {
   if (selectedCount === 0) return null;
 
@@ -45,6 +54,14 @@ export function BulkActionBar({
           Bỏ chọn
         </Button>
       </div>
+      {result && (
+        <div className="basis-full text-xs text-slate-300">
+          Đã xử lý {result.processed ?? 0}: thành công {result.succeeded ?? 0}, thất bại {result.failed ?? 0}
+          {result.errors && result.errors.length > 0
+            ? ` — ${result.errors.map((e) => `${e.id ?? "?"}: ${e.message ?? "lỗi"}`).join("; ")}`
+            : ""}
+        </div>
+      )}
     </div>
   );
 }
