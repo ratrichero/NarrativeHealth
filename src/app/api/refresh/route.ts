@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidateTag } from "next/cache";
 import { db } from "@/db";
 import {
   coins,
@@ -877,6 +878,9 @@ export async function POST(request: NextRequest) {
     } catch (healthError) {
       console.error("Backtest health check error (non-blocking):", healthError);
     }
+
+    // Dashboard đọc cache 60s; refresh xong phải thấy số mới ngay.
+    revalidateTag("dashboard", "max");
 
     return NextResponse.json({
       success: true,

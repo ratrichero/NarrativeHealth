@@ -18,7 +18,7 @@ jest.mock("@/db", () => ({
   },
 }));
 
-import { buildDigest, loadOpenPicks } from "../get-dashboard-data";
+import { buildDigest, loadOpenPickOutcomes, loadOpenPicks } from "../get-dashboard-data";
 import type { NarrativeSummary } from "@/types";
 
 jest.setTimeout(30_000);
@@ -232,6 +232,23 @@ describe("loadOpenPicks — SQL thật", () => {
     expect(picks[0].pnlPct).toBeNull();
   });
 
+  test("đếm outcome đã chốt trong cùng cửa sổ 14 ngày, bỏ PENDING và pick cũ", async () => {
+    await addPick({ coinId: 1, symbol: "TP1", backtestStatus: "TP1_WIN" });
+    await addPick({ coinId: 2, symbol: "TP2", backtestStatus: "TP2_WIN" });
+    await addPick({ coinId: 3, symbol: "SL", backtestStatus: "SL_LOSS" });
+    await addPick({ coinId: 4, symbol: "EXP", backtestStatus: "EXPIRED" });
+    await addPick({ coinId: 5, symbol: "PENDING", backtestStatus: "PENDING" });
+    await addPick({ coinId: 6, symbol: "OLDWIN", dataDate: "2026-11-05", backtestStatus: "TP1_WIN" });
+
+    await expect(loadOpenPickOutcomes(DATA_DATE)).resolves.toEqual({
+      tp1: 1,
+      tp2: 1,
+      sl: 1,
+      expired: 1,
+      total: 4,
+    });
+  });
+
   test("giới hạn 6 pick, ưu tiên ngày mới rồi slot", async () => {
     for (let slot = 1; slot <= 7; slot += 1) {
       await addPick({ coinId: slot, symbol: `S${slot}`, slot });
@@ -315,6 +332,29 @@ describe("buildDigest — SQL thật", () => {
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ kind: "narrative", href: "/radar" });
     expect(items[0].text).toBe(`Chưa có thay đổi đáng chú ý cho ngày dữ liệu ${DATA_DATE}.`);
+  });
+
+  test("khử catalyst trùng title sau khi lấy 6 tin mới nhất", async () => {
+    for (const [externalId, title] of [
+      ["a1", "Tin A"],
+      ["a2", "Tin A"],
+      ["b1", "Tin B"],
+    ]) {
+      await client.query(
+        `INSERT INTO catalyst_events
+           (type, source, external_id, title, source_url, symbols, published_at, expires_at)
+         VALUES ('news', 'rss', $1, $2, 'https://example.com', '[]'::jsonb, now(), now())`,
+        [externalId, title]
+      );
+    }
+
+    const items = await buildDigest([], DATA_DATE);
+
+    expect(items).toHaveLength(2);
+    expect(items.map((item) => item.text)).toEqual([
+      "news — Tin A",
+      "news — Tin B",
+    ]);
   });
 
   test("tối đa 5 item, ưu tiên narrative rồi cụm trước catalyst", async () => {

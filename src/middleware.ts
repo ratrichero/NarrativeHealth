@@ -135,6 +135,9 @@ export async function middleware(request: NextRequest) {
   // Telegram webhook tự xác thực bằng secret token riêng (RADAR-TG P4), nên
   // không được chặn bởi lớp user-auth toàn cục.
   const isTelegramWebhook = pathname === "/api/telegram/webhook";
+  // Link chia sẻ watchlist tự xác thực bằng token riêng; nếu bắt login toàn
+  // cục thì người nhận link không mở được.
+  const isSharedWatchlist = pathname.startsWith("/watchlist/share/");
   const isStatic =
     pathname.startsWith("/_next") ||
     pathname === "/favicon.ico" ||
@@ -147,6 +150,7 @@ export async function middleware(request: NextRequest) {
     !isAdminLogin &&
     !isAuthApi &&
     !isTelegramWebhook &&
+    !isSharedWatchlist &&
     !isStatic
   ) {
     if (await userAuthEnabled()) {

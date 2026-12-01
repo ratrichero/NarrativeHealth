@@ -23,7 +23,17 @@ export interface DashboardData {
   openPicks?: OpenPick[];
   /** Số pick bị ẩn vì giá lệch bất thường so với entry (nghi đổi đơn vị giá). */
   openPicksAnomalies?: number;
+  /** Kết quả các pick đã chốt trong cùng cửa sổ 14 ngày. */
+  openPickOutcomes?: OpenPickOutcomes;
   lastUpdate: string;
+}
+
+export interface OpenPickOutcomes {
+  tp1: number;
+  tp2: number;
+  sl: number;
+  expired: number;
+  total: number;
 }
 
 export interface DashboardDigestItem {
@@ -33,6 +43,8 @@ export interface DashboardDigestItem {
 }
 
 export interface OpenPick {
+  /** Có khi pick được nạp từ DB; dùng để ghép với watchlist. */
+  coinId?: number;
   dataDate: string;
   symbol: string;
   direction: string;
@@ -47,6 +59,8 @@ export interface OpenPick {
   /** % tới stop-loss (theo giá hiện tại). */
   slPct: number | null;
   daysOpen: number;
+  /** Số ngày còn lại trước khi cửa sổ 14 ngày đóng (0 = hết hạn). */
+  expiresInDays: number;
   /** |% so entry| ≥ 25 trong ≤14 ngày — hiển thị cảnh báo, không tô như lãi thật. */
   largeMove?: boolean;
 }
@@ -263,6 +277,13 @@ export interface WatchlistItem {
   status: HealthStatus | null;
   signal: RecommendationSignal | null;
   confidenceScore: number | null;
+  /** Pick PENDING đang mở cho coin này, nếu có (ghép từ open picks). */
+  pendingPick?: {
+    direction: string;
+    dataDate: string;
+    pnlPct: number | null;
+    daysOpen: number;
+  } | null;
 }
 
 // Admin Types

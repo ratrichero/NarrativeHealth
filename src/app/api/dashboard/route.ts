@@ -1,11 +1,14 @@
 import { NextResponse } from "next/server";
-import { getDashboardData } from "@/lib/dashboard/get-dashboard-data";
+import { getDashboardDataCached } from "@/lib/dashboard/get-dashboard-data";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
-    return NextResponse.json({ success: true, data: await getDashboardData() });
+    return NextResponse.json(
+      { success: true, data: await getDashboardDataCached() },
+      { headers: { "cache-control": "no-store" } }
+    );
   } catch (error) {
     console.error("Dashboard API error:", error);
     return NextResponse.json(

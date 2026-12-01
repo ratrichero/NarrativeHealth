@@ -1,12 +1,15 @@
 import Link from "next/link";
 import { Lock } from "lucide-react";
 import { isAdminRequest } from "@/lib/auth/admin-guard";
+import { recordProductEvent } from "@/lib/events/product-events";
 import { WatchlistClient } from "./watchlist-client";
 
 export const dynamic = "force-dynamic";
 
 export default async function WatchlistPage() {
   if (!(await isAdminRequest())) {
+    // ADR-0001 trigger: nhu cầu thật với watchlist thể hiện ở lượt bị chặn.
+    await recordProductEvent("watchlist_gate_view");
     return (
       <div className="flex flex-col items-center justify-center min-h-[400px] text-center">
         <Lock className="h-12 w-12 text-amber-400 mb-4" />
@@ -25,5 +28,6 @@ export default async function WatchlistPage() {
     );
   }
 
+  await recordProductEvent("watchlist_view");
   return <WatchlistClient />;
 }

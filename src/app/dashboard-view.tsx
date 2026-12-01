@@ -64,9 +64,11 @@ function Digest({ items }: { items: DashboardDigestItem[] }) {
 function OpenPicks({
   picks,
   anomalies,
+  outcomes,
 }: {
   picks: NonNullable<DashboardData["openPicks"]>;
   anomalies: number;
+  outcomes?: DashboardData["openPickOutcomes"];
 }) {
   if (picks.length === 0 && anomalies === 0) return null;
   const fmt = (n: number | null) =>
@@ -81,6 +83,15 @@ function OpenPicks({
           ≥25%: kiểm tra lại dữ liệu giá trước khi tin.
         </p>
       </CardHeader>
+      {outcomes && outcomes.total > 0 && (
+        <div className="mx-4 mb-2 rounded-lg border border-slate-800 bg-slate-900/40 px-3 py-2 text-xs text-slate-400">
+          14 ngày qua đã chốt <strong className="text-slate-200">{outcomes.total}</strong> pick:{" "}
+          <span className="text-green-400">TP1 {outcomes.tp1}</span> ·{" "}
+          <span className="text-green-400">TP2 {outcomes.tp2}</span> ·{" "}
+          <span className="text-red-400">SL {outcomes.sl}</span> ·{" "}
+          <span className="text-slate-400">hết hạn {outcomes.expired}</span>
+        </div>
+      )}
       <CardContent className="p-0">
         {picks.length === 0 ? (
           <p className="px-4 py-3 text-sm text-slate-500">
@@ -96,7 +107,7 @@ function OpenPicks({
                 <th className="text-right font-medium px-4 py-2">Lãi/lỗ so entry</th>
                 <th className="text-right font-medium px-4 py-2">TP1</th>
                 <th className="text-right font-medium px-4 py-2">SL</th>
-                <th className="text-right font-medium px-4 py-2">Ngày</th>
+                <th className="text-right font-medium px-4 py-2">Còn</th>
               </tr>
             </thead>
             <tbody>
@@ -146,7 +157,12 @@ function OpenPicks({
                   <td className="px-4 py-2 text-right font-mono text-red-300">
                     {pick.slPct == null ? "—" : `${pick.slPct > 0 ? "+" : ""}${pick.slPct}%`}
                   </td>
-                  <td className="px-4 py-2 text-right text-slate-500">{pick.daysOpen}</td>
+                  <td
+                    className={`px-4 py-2 text-right ${pick.expiresInDays <= 2 ? "text-amber-400" : "text-slate-500"}`}
+                    title={`Mở ${pick.daysOpen} ngày trước`}
+                  >
+                    {pick.expiresInDays === 0 ? "hết hạn" : `${pick.expiresInDays} ngày`}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -238,7 +254,11 @@ export function DashboardView({ initialDashboard }: { initialDashboard: Dashboar
 
       <TopRecommendations />
 
-      <OpenPicks picks={dashboard.openPicks ?? []} anomalies={dashboard.openPicksAnomalies ?? 0} />
+      <OpenPicks
+        picks={dashboard.openPicks ?? []}
+        anomalies={dashboard.openPicksAnomalies ?? 0}
+        outcomes={dashboard.openPickOutcomes}
+      />
 
       <Link href="/track-record" className="group block">
         <Card hover className="border-cyan-900/50 bg-gradient-to-r from-cyan-950/40 to-slate-900/40">

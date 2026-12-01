@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAdminRequest, unauthorizedResponse } from "@/lib/auth/admin-guard";
 import { db } from "@/db";
-import { watchlists, coins, healthScores, recommendations } from "@/db/schema";
-import { eq, and, desc } from "drizzle-orm";
-import { getHealthStatus, getBusinessDate } from "@/lib/utils";
+import { watchlists, coins } from "@/db/schema";
+import { eq } from "drizzle-orm";
+import { getWatchlistItems } from "@/lib/watchlist/items";
 
 export const dynamic = "force-dynamic";
 
@@ -13,50 +13,7 @@ export async function GET() {
     // WATCHLIST-PRIVATE: bảng watchlists không có userId — chỉ admin được đọc.
     if (!(await isAdminRequest())) return unauthorizedResponse();
 
-    const today = getBusinessDate();
-
-    const watchlistItems = await db
-      .select({
-        id: watchlists.id,
-        coinId: watchlists.coinId,
-        note: watchlists.note,
-        priority: watchlists.priority,
-        symbol: coins.symbol,
-        name: coins.name,
-      })
-      .from(watchlists)
-      .innerJoin(coins, eq(coins.id, watchlists.coinId))
-      .orderBy(desc(watchlists.priority), watchlists.createdAt);
-
-    const enrichedItems = await Promise.all(
-      watchlistItems.map(async (item) => {
-        const [health] = await db
-          .select()
-          .from(healthScores)
-          .where(and(eq(healthScores.coinId, item.coinId), eq(healthScores.date, today)))
-          .limit(1);
-
-        const [rec] = await db
-          .select()
-          .from(recommendations)
-          .where(and(eq(recommendations.coinId, item.coinId), eq(recommendations.date, today)))
-          .limit(1);
-
-        return {
-          id: item.id,
-          coinId: item.coinId,
-          symbol: item.symbol,
-          name: item.name,
-          note: item.note,
-          priority: item.priority,
-          healthScore: health?.healthScore || null,
-          scoreChange: health?.scoreChange || null,
-          status: health ? getHealthStatus(health.healthScore) : null,
-          signal: rec?.signal || null,
-          confidenceScore: health?.confidenceScore || null,
-        };
-      })
-    );
+    const enrichedItems = await getWatchlistItems();
 
     return NextResponse.json(
       { success: true, data: enrichedItems },

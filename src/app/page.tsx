@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { DashboardView } from "./dashboard-view";
-import { getDashboardData } from "@/lib/dashboard/get-dashboard-data";
+import { getDashboardDataCached } from "@/lib/dashboard/get-dashboard-data";
 import { Card, CardContent } from "@/components/ui/Card";
 import Link from "next/link";
 import { AlertCircle } from "lucide-react";
@@ -22,7 +22,7 @@ export const metadata: Metadata = {
 export default async function DashboardPage() {
   let dashboard;
   try {
-    dashboard = await getDashboardData();
+    dashboard = await getDashboardDataCached();
   } catch (error) {
     console.error("Dashboard SSR error:", error);
   }

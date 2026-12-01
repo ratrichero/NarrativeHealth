@@ -6,6 +6,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { verifyUserCredentials, touchUserLastLogin } from "@/lib/auth/store";
+import { isTestAccount, recordProductEvent } from "@/lib/events/product-events";
 import { signSession, SESSION_COOKIE, SESSION_TTL_SECONDS } from "@/lib/auth/session";
 
 export const dynamic = "force-dynamic";
@@ -41,6 +42,11 @@ export async function POST(request: NextRequest) {
       );
     }
     await touchUserLastLogin(user.id);
+    // ADR-0001: chỉ tài khoản thật mới được tính vào trigger per-user.
+    await recordProductEvent("user_login", {
+      isTest: isTestAccount(user.username),
+      username: user.username,
+    });
 
     let token: string;
     try {

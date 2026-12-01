@@ -1,3 +1,4 @@
+import { unstable_cache } from "next/cache";
 import { db } from "@/db";
 import {
   narratives,
@@ -32,6 +33,27 @@ import type {
 export interface DashboardOptions {
   /** Ngày dữ liệu cụ thể (permalink `/report/[date]`); bỏ trống = ngày mới nhất. */
   date?: string;
+}
+
+let cachedLatestDashboard: (() => Promise<DashboardData>) | null = null;
+
+/**
+ * Bản có cache cho dashboard "mới nhất". Permalink theo ngày luôn đọc tươi vì
+ * dữ liệu quá khứ không đổi. Cache 60s + tag để refresh chủ động invalidation.
+ * Baseline đo trên dev DB (30/11/2026): 4.5s lần đầu, 3.2s lần ấm — cache
+ * 60s cắt các lần lặp lại giữa các request SSR/API.
+ */
+export async function getDashboardDataCached(
+  options: DashboardOptions = {}
+): Promise<DashboardData> {
+  if (options.date) return getDashboardData(options);
+  if (!cachedLatestDashboard) {
+    cachedLatestDashboard = unstable_cache(() => getDashboardData(), ["dashboard:latest"], {
+      revalidate: 60,
+      tags: ["dashboard"],
+    });
+  }
+  return cachedLatestDashboard();
 }
 
 export async function getDashboardData(options: DashboardOptions = {}): Promise<DashboardData> {
@@ -319,9 +341,12 @@ export async function getDashboardData(options: DashboardOptions = {}): Promise<
     // Report permalink chỉ cần số liệu của ngày: bỏ digest/open picks để không
     // kéo thêm query và không hiển thị dữ liệu "hiện tại" lẫn vào bản in.
     const digest = requestedDate ? [] : await buildDigest(narrativeSummaries, dataDate);
-    const openPicksResult = requestedDate
-      ? { picks: [], anomalies: 0 }
-      : await loadOpenPicks(dataDate, today);
+    const [openPicksResult, openPickOutcomes] = requestedDate
+      ? [{ picks: [], anomalies: 0 }, emptyOpenPickOutcomes()]
+      : await Promise.all([
+          loadOpenPicks(dataDate, today),
+          loadOpenPickOutcomes(dataDate),
+        ]);
 
     return {
       date: today,
@@ -360,6 +385,7 @@ export async function getDashboardData(options: DashboardOptions = {}): Promise<
       digest,
       openPicks: openPicksResult.picks,
       openPicksAnomalies: openPicksResult.anomalies,
+      openPickOutcomes,
       lastUpdate: new Date().toISOString(),
     } satisfies DashboardData;
   } catch (error) {
@@ -425,7 +451,11 @@ export async function buildDigest(
         )
       );
     }
-    for (const event of clusterEvents.slice(-2)) {
+    // Ưu tiên sự kiện có tác động lớn (cụm mới/size, mức đổi mạnh) thay vì
+    // lấy hai sự kiện cuối theo thứ tự detect.
+    const clusterImpact = (event: ClusterEvent) =>
+      event.type === "new" ? (event.size ?? 0) * 10 : Math.abs(event.deltaPct ?? 0);
+    for (const event of [...clusterEvents].sort((a, b) => clusterImpact(b) - clusterImpact(a)).slice(0, 2)) {
       items.push(describeClusterEvent(event));
     }
   } catch (error) {
@@ -445,8 +475,13 @@ export async function buildDigest(
       .from(catalystEvents)
       .where(gte(catalystEvents.publishedAt, since))
       .orderBy(desc(catalystEvents.publishedAt))
-      .limit(2);
+      .limit(6);
+    const seenTitles = new Set<string>();
     for (const event of events) {
+      const key = event.title.trim().toLowerCase();
+      if (seenTitles.has(key)) continue;
+      seenTitles.add(key);
+      if (seenTitles.size > 2) break;
       const symbols = Array.isArray(event.symbols) ? event.symbols.slice(0, 3).join(", ") : "";
       items.push({
         kind: "catalyst",
@@ -516,13 +551,76 @@ export async function loadOpenPicks(
       : [];
     const closeByCoin = new Map(priceRows.map((row) => [row.coinId, row.close]));
 
-    return toOpenPicks(
+    const result = toOpenPicks(
       rows.map((row) => ({ ...row, currentPrice: closeByCoin.get(row.coinId) ?? null })),
       today
     );
+    // Không chỉ ẩn khỏi UI: log đủ chi tiết để tìm nguyên nhân (thường là sai
+    // đơn vị giá ở nguồn) thay vì để lỗi dữ liệu tiếp diễn âm thầm.
+    if (result.anomalyDetails.length > 0) {
+      console.warn(
+        "dashboard.open-picks.anomaly",
+        JSON.stringify({
+          dataDate,
+          total: rows.length,
+          hidden: result.anomalyDetails.length,
+          details: result.anomalyDetails,
+        })
+      );
+    }
+    return { picks: result.picks, anomalies: result.anomalies };
   } catch (error) {
     console.warn("Open picks lỗi:", error);
     return { picks: [], anomalies: 0 };
+  }
+}
+
+export interface OpenPickOutcomesResult {
+  tp1: number;
+  tp2: number;
+  sl: number;
+  expired: number;
+  total: number;
+}
+
+export function emptyOpenPickOutcomes(): OpenPickOutcomesResult {
+  return { tp1: 0, tp2: 0, sl: 0, expired: 0, total: 0 };
+}
+
+/** Kết quả các pick đã chốt trong cùng cửa sổ 14 ngày với open picks. */
+export async function loadOpenPickOutcomes(
+  dataDate: string
+): Promise<OpenPickOutcomesResult> {
+  const cutoff = new Date(Date.parse(`${dataDate}T00:00:00Z`) - 14 * 86400_000)
+    .toISOString()
+    .slice(0, 10);
+  try {
+    const rows = await db
+      .select({ status: topRecommendationPicks.backtestStatus })
+      .from(topRecommendationPicks)
+      .where(
+        and(
+          gte(topRecommendationPicks.dataDate, cutoff),
+          inArray(topRecommendationPicks.backtestStatus, [
+            "TP1_WIN",
+            "TP2_WIN",
+            "SL_LOSS",
+            "EXPIRED",
+          ])
+        )
+      );
+    const outcomes = emptyOpenPickOutcomes();
+    for (const row of rows) {
+      if (row.status === "TP1_WIN") outcomes.tp1 += 1;
+      else if (row.status === "TP2_WIN") outcomes.tp2 += 1;
+      else if (row.status === "SL_LOSS") outcomes.sl += 1;
+      else if (row.status === "EXPIRED") outcomes.expired += 1;
+    }
+    outcomes.total = outcomes.tp1 + outcomes.tp2 + outcomes.sl + outcomes.expired;
+    return outcomes;
+  } catch (error) {
+    console.warn("Open pick outcomes lỗi:", error);
+    return emptyOpenPickOutcomes();
   }
 }
 
@@ -592,6 +690,7 @@ export function describeClusterEvent(event: ClusterEvent): DashboardDigestItem {
 }
 
 export interface OpenPickRow {
+  coinId?: number;
   dataDate: string;
   symbol: string;
   direction: string;
@@ -640,14 +739,33 @@ function setupContradictsDirection(
   return false;
 }
 
-export function toOpenPicks(
-  rows: OpenPickRow[],
-  today: string
-): { picks: OpenPick[]; anomalies: number } {
+export interface OpenPickAnomalyDetail {
+  coinId: number | null;
+  symbol: string;
+  dataDate: string;
+  reason: "price-scale" | "setup-direction";
+  entry: number | null;
+  price: number | null;
+}
+
+export function toOpenPicks(rows: OpenPickRow[], today: string): {
+  picks: OpenPick[];
+  anomalies: number;
+  anomalyDetails: OpenPickAnomalyDetail[];
+} {
   const picks: OpenPick[] = [];
+  const anomalyDetails: OpenPickAnomalyDetail[] = [];
   let anomalies = 0;
 
   for (const row of rows) {
+    const detail = (reason: OpenPickAnomalyDetail["reason"], entry: number | null, price: number | null) => ({
+      coinId: row.coinId ?? null,
+      symbol: row.symbol,
+      dataDate: row.dataDate,
+      reason,
+      entry,
+      price,
+    });
     const entry = row.entryMid != null ? Number(row.entryMid) : null;
     const price = row.currentPrice != null ? Number(row.currentPrice) : null;
     const tp1 = row.tp1 != null ? Number(row.tp1) : null;
@@ -657,11 +775,13 @@ export function toOpenPicks(
       const ratio = price / entry;
       if (ratio > OPEN_PICK_MAX_PRICE_RATIO || ratio < 1 / OPEN_PICK_MAX_PRICE_RATIO) {
         anomalies += 1;
+        anomalyDetails.push(detail("price-scale", entry, price));
         continue;
       }
     }
     if (setupContradictsDirection(row.direction, entry, tp1, sl)) {
       anomalies += 1;
+      anomalyDetails.push(detail("setup-direction", entry, price));
       continue;
     }
 
@@ -671,6 +791,7 @@ export function toOpenPicks(
         : null;
 
     picks.push({
+      coinId: row.coinId,
       dataDate: row.dataDate,
       symbol: row.symbol,
       direction: row.direction,
@@ -684,6 +805,10 @@ export function toOpenPicks(
       tp1Pct: pct(tp1),
       slPct: pct(sl),
       daysOpen: Math.max(0, Math.round((Date.parse(today) - Date.parse(row.dataDate)) / 86400_000)),
+      expiresInDays: Math.max(
+        0,
+        14 - Math.max(0, Math.round((Date.parse(today) - Date.parse(row.dataDate)) / 86400_000))
+      ),
       largeMove:
         entry != null && entry > 0 && price != null
           ? Math.abs(((price - entry) / entry) * 100) >= OPEN_PICK_LARGE_MOVE_PCT
@@ -691,5 +816,5 @@ export function toOpenPicks(
     });
   }
 
-  return { picks, anomalies };
+  return { picks, anomalies, anomalyDetails };
 }

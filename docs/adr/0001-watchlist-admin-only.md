@@ -58,6 +58,11 @@ Không triển khai phương án nửa vời:
 
 ## Trigger mở lại
 
+Số liệu cho các trigger được ghi tối giản vào `product_events` (login thật/test,
+watchlist bị chặn, watchlist được xem) và đọc qua
+`GET /api/admin/product-events` (30 ngày gần nhất), để quyết định mở lại dựa
+trên dữ liệu thay vì cảm tính.
+
 Mở lại kế hoạch per-user khi đạt **một** trong các điều kiện sau:
 
 1. **Có người dùng thật đầu tiên** (không phải tài khoản test) yêu cầu watchlist riêng
