@@ -7,14 +7,29 @@ export async function GET(request: NextRequest) {
   try {
     const coinId = request.nextUrl.searchParams.get("coinId");
     const narrativeId = request.nextUrl.searchParams.get("narrativeId");
-    const active = request.nextUrl.searchParams.get("active") !== "false";
+    const status = (request.nextUrl.searchParams.get("status") as "all" | "active" | "expired" | null) || "active";
+    const q = request.nextUrl.searchParams.get("q") || undefined;
+    const limitRaw = Number(request.nextUrl.searchParams.get("limit"));
+    const offsetRaw = Number(request.nextUrl.searchParams.get("offset"));
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 500) : 100;
+    const offset = Number.isFinite(offsetRaw) && offsetRaw >= 0 ? Math.floor(offsetRaw) : 0;
 
     const coinIdNum = coinId ? parseInt(coinId) : undefined;
     const narrativeIdNum = narrativeId ? parseInt(narrativeId) : undefined;
 
-    const events = await eventRiskService.getActiveEvents(coinIdNum, narrativeIdNum);
+    const result = await eventRiskService.getEvents({
+      coinId: coinIdNum,
+      narrativeId: narrativeIdNum,
+      status,
+      q,
+      limit,
+      offset,
+    });
 
-    return NextResponse.json({ success: true, data: events });
+    return NextResponse.json(
+      { success: true, data: result.items },
+      { headers: { "X-Total-Count": String(result.total) } }
+    );
   } catch (error) {
     console.error("[GET /api/events]", error);
     return NextResponse.json(

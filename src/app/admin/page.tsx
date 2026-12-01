@@ -379,14 +379,19 @@ async function deactivateRecommendationRule(id: number) {
   return result.data;
 }
 
-async function fetchEvents(coinId?: number, narrativeId?: number): Promise<any[]> {
+async function fetchEvents(params?: { coinId?: number; narrativeId?: number; status?: string; q?: string; limit?: number; offset?: number }): Promise<{ items: any[]; total: number }> {
   const url = new URL("/api/events", window.location.origin);
-  if (coinId) url.searchParams.set("coinId", String(coinId));
-  if (narrativeId) url.searchParams.set("narrativeId", String(narrativeId));
+  if (params?.coinId) url.searchParams.set("coinId", String(params.coinId));
+  if (params?.narrativeId) url.searchParams.set("narrativeId", String(params.narrativeId));
+  if (params?.status) url.searchParams.set("status", params.status);
+  if (params?.q) url.searchParams.set("q", params.q);
+  url.searchParams.set("limit", String(params?.limit ?? 50));
+  url.searchParams.set("offset", String(params?.offset ?? 0));
   const response = await fetch(url.toString());
   const data = await response.json();
   if (!data.success) throw new Error(data.error);
-  return data.data;
+  const total = Number(response.headers.get("X-Total-Count") || "0");
+  return { items: data.data, total };
 }
 
 async function createEvent(data: any) {
@@ -2791,11 +2796,21 @@ export default function AdminPage() {
     },
   });
 
-  const { data: events, isLoading: eventsLoading, refetch: refetchEvents } = useQuery({
-    queryKey: ["admin", "events"],
-    queryFn: () => fetchEvents(),
+  const [eventPage, setEventPage] = useState(0);
+  const eventPageSize = 50;
+  const { data: eventsResult, isLoading: eventsLoading, refetch: refetchEvents } = useQuery({
+    queryKey: ["admin", "events", eventPage, eventStatusFilter, globalSearchQuery],
+    queryFn: () =>
+      fetchEvents({
+        status: eventStatusFilter === "all" ? "all" : eventStatusFilter,
+        q: globalSearchQuery.trim() || undefined,
+        limit: eventPageSize,
+        offset: eventPage * eventPageSize,
+      }),
     enabled: activeTab === "events",
   });
+  const events = eventsResult?.items;
+  const eventsTotal = eventsResult?.total ?? 0;
 
   const { data: alertRulesData, isLoading: alertRulesLoading, refetch: refetchAlertRules } = useQuery({
     queryKey: ["admin", "alert-rules"],
@@ -4707,6 +4722,20 @@ export default function AdminPage() {
           )}
 
           {/* Bulk actions for events */}
+          {activeTab === "events" && (
+            <div className="flex items-center justify-between px-4 py-2 text-xs text-slate-400">
+              <span>Trang {eventPage + 1} · {eventsTotal} events</span>
+              <div className="flex gap-2">
+                <Button size="sm" variant="secondary" disabled={eventPage === 0} onClick={() => setEventPage((p) => Math.max(0, p - 1))}>
+                  Trước
+                </Button>
+                <Button size="sm" variant="secondary" disabled={(eventPage + 1) * eventPageSize >= eventsTotal} onClick={() => setEventPage((p) => p + 1)}>
+                  Sau
+                </Button>
+              </div>
+            </div>
+          )}
+
           {activeTab === "events" && (
             <BulkActionBar
               selectedCount={selectedEventIds.length}

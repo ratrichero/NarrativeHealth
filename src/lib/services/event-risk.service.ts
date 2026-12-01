@@ -1,6 +1,6 @@
 import { db } from "@/db";
 import { eventRisks, coins, narratives } from "@/db/schema";
-import { eq, and, desc, sql, gte, lte } from "drizzle-orm";
+import { eq, and, desc, sql, gte, lte, ilike, or } from "drizzle-orm";
 import type { EventRisk, NewEventRisk, CoinEventRiskScore } from "@/lib/types/event-risk";
 
 export class EventRiskService {
@@ -95,6 +95,54 @@ export class EventRiskService {
       sourceUrl: r.sourceUrl ?? null,
       expiresAt: r.expiresAt ?? null,
     }));
+  }
+
+  async getEvents(options?: {
+    coinId?: number;
+    narrativeId?: number;
+    status?: "all" | "active" | "expired";
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<{ items: EventRisk[]; total: number }> {
+    const today = new Date().toISOString().split('T')[0];
+    const conditions: any[] = [];
+    const status = options?.status ?? "all";
+    if (status === "active") {
+      conditions.push(eq(eventRisks.isActive, true));
+      conditions.push(sql`(${eventRisks.expiresAt} IS NULL OR ${eventRisks.expiresAt} >= ${today})`);
+    } else if (status === "expired") {
+      conditions.push(eq(eventRisks.isActive, true));
+      conditions.push(sql`${eventRisks.expiresAt} IS NOT NULL AND ${eventRisks.expiresAt} < ${today}`);
+    }
+    if (options?.coinId !== undefined) conditions.push(eq(eventRisks.coinId, options.coinId));
+    if (options?.narrativeId !== undefined) conditions.push(eq(eventRisks.narrativeId, options.narrativeId));
+    if (options?.q) {
+      conditions.push(ilike(eventRisks.title, `%${options.q}%`));
+    }
+    const whereClause = conditions.length ? and(...conditions) : undefined;
+    const limit = options?.limit && options.limit > 0 ? Math.min(options.limit, 500) : 100;
+    const offset = options?.offset && options.offset >= 0 ? options.offset : 0;
+
+    const [{ total }] = await db.select({ total: sql<number>`count(*)` }).from(eventRisks).where(whereClause);
+    const result = await db
+      .select()
+      .from(eventRisks)
+      .where(whereClause)
+      .orderBy(desc(eventRisks.eventDate))
+      .limit(limit)
+      .offset(offset);
+
+    const items = result.map((r: any) => ({
+      ...r,
+      riskScore: r.riskScore ? parseFloat(r.riskScore) : null,
+      coinId: r.coinId ?? null,
+      narrativeId: r.narrativeId ?? null,
+      description: r.description ?? null,
+      sourceUrl: r.sourceUrl ?? null,
+      expiresAt: r.expiresAt ?? null,
+    }));
+    return { items, total };
   }
 
   async getCoinEventRiskScore(coinId: number, date: string): Promise<CoinEventRiskScore> {
