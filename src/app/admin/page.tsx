@@ -8,7 +8,6 @@ import { ChatReportSection } from "@/components/admin/ChatReportSection";
 import { LlmProvidersSection } from "@/components/admin/LlmProvidersSection";
 import { DashboardSummary } from "@/components/admin/DashboardSummary";
 import { AdminLoading, AdminError } from "@/components/admin/AdminState";
-import { AdminTable } from "@/components/admin/AdminTable";
 import { BulkActionBar } from "@/components/admin/BulkActionBar";
 import { Card, CardHeader, CardContent, CardTitle } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
