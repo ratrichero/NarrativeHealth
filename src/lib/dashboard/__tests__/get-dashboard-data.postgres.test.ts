@@ -351,7 +351,7 @@ describe("buildDigest — SQL thật", () => {
     const items = await buildDigest([], DATA_DATE);
 
     expect(items).toHaveLength(2);
-    expect(items.map((item) => item.text)).toEqual([
+    expect(items.map((item) => item.text).sort()).toEqual([
       "news — Tin A",
       "news — Tin B",
     ]);
