@@ -101,6 +101,7 @@ def snapshot_anchor_retry_decision(
     return "retry"
 
 
+
 def _as_bool(value, fallback: bool) -> bool:
     if isinstance(value, bool):
         return value
@@ -349,7 +350,6 @@ class DataRefreshScheduler:
                 RADAR_COHORT_JOB_ID,
                 RADAR_BIAS_OUTCOME_JOB_ID,
                 RADAR_OUTBOX_JOB_ID,
-
                 SNAPSHOT_ANCHOR_JOB_ID,
             ):
                 try:

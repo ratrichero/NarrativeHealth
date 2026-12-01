@@ -222,6 +222,23 @@ export interface SnapshotFreshness {
 
 export const SNAPSHOT_MAX_AGE_DAYS = 1;
 
+/**
+ * Ngưỡng (ngày) mà watchdog `snapshot-freshness` chuyển từ `warn` sang `fail`.
+ *
+ * Mặc định 3 ngày. Có thể nâng qua env `SNAPSHOT_STALE_FAIL_DAYS` khi vận hành
+ * qua dịp lễ/cuối tuần dài, để tránh page nhầm khi settlement bị từ chối và
+ * bản chụp chỉ trễ vì ngày lịch chứ không phải vì job chốt đã chết. Giá trị
+ * hỏng hoặc < 1 rơi về mặc định.
+ */
+export function snapshotStaleFailDays(): number {
+  const raw = process.env.SNAPSHOT_STALE_FAIL_DAYS;
+  if (raw == null || raw.trim() === "") return 3;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 1) return 3;
+  return Math.floor(parsed);
+}
+
+
 export function evaluateSnapshotFreshness(input: {
   tipDay: string | null;
   today: string;

@@ -589,7 +589,7 @@ export async function dispatchRadarAlerts(
   if (candidates.length === 0 || inQuietHours()) return 0;
 
   // Digest: gộp nhiều tín hiệu vào một tin để không dội kênh khi thị trường động.
-  if (process.env.RADAR_ALERT_DIGEST === "1" && candidates.length > 1 && url) {
+  if (url && process.env.RADAR_ALERT_DIGEST === "1" && candidates.length > 1) {
     const texts = candidates.map(({ row, facts }) => buildRadarAlertText(row, market, facts));
     try {
       const response = await fetch(url, {

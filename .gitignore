@@ -7,6 +7,9 @@ dist/
 *.manifest
 *.log
 
+# Snapshot anchor durable status (process-local, not committed)
+.snapshot-anchor-status.json
+
 # Environments
 .env
 .env.local

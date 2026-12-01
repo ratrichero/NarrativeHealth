@@ -154,6 +154,49 @@ describe("emitSnapshotAnchor", () => {
     }
   });
 
+describe("persistence across restart", () => {
+  const originalStatusFile = process.env.SNAPSHOT_ANCHOR_STATUS_FILE;
+
+  afterEach(() => {
+    if (originalStatusFile === undefined) delete process.env.SNAPSHOT_ANCHOR_STATUS_FILE;
+    else process.env.SNAPSHOT_ANCHOR_STATUS_FILE = originalStatusFile;
+    jest.resetModules();
+  });
+
+  it("outcome còn sau khi module được nạp lại (giả lập restart)", async () => {
+    const { mkdtemp, rm } = await import("node:fs/promises");
+    const { join } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const dir = await mkdtemp(join(tmpdir(), "snapshot-anchor-restart-"));
+    const file = join(dir, "status.json");
+    process.env.SNAPSHOT_ANCHOR_STATUS_FILE = file;
+
+    try {
+      const first = require("../snapshot-anchor") as typeof import("../snapshot-anchor");
+      first.resetSnapshotAnchorOutcome();
+      first.recordSnapshotAnchorOutcome({
+        delivered: 0,
+        anchored: false,
+        skipped: "error",
+        fileAnchor: "not-configured",
+      });
+
+      // Giả lập process restart: xoá cache module, nạp lại → bộ nhớ trống.
+      jest.resetModules();
+      const second = require("../snapshot-anchor") as typeof import("../snapshot-anchor");
+      const read = second.readLatestSnapshotAnchorOutcome();
+
+      expect(read).not.toBeNull();
+      expect(read?.skipped).toBe("error");
+      expect(read?.delivered).toBe(0);
+    } finally {
+      const cleanup = require("../snapshot-anchor") as typeof import("../snapshot-anchor");
+      cleanup.resetSnapshotAnchorOutcome();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
   test("ghi file lỗi (thư mục không tồn tại) → vẫn chốt, chỉ báo fileAnchor=error", async () => {
     process.env.SNAPSHOT_ANCHOR_FILE = "/nonexistent/dir/anchors.log";
 

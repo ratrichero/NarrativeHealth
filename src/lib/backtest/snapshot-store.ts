@@ -430,3 +430,5 @@ export async function readVerifiedSnapshotChain(
     },
   };
 }
+
+export * from "./snapshot-anchor";

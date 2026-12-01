@@ -16,6 +16,8 @@
 // hơn việc gửi tin.
 
 import { appendFile } from "node:fs/promises";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { dispatchCustomText } from "@/lib/services/alert-delivery.service";
 import type { SnapshotEntry } from "./snapshot";
 
@@ -117,33 +119,98 @@ export async function emitSnapshotAnchor(
   // dụng khi mọi kênh tin nhắn chết.
   const fileAnchor = await appendSnapshotAnchorLine(entry);
 
+  let delivered = 0;
+  let skipped: SnapshotAnchorOutcome["skipped"] = null;
   if (!snapshotAnchorEnabled()) {
     console.warn(
       `${SNAPSHOT_ANCHOR_LOG_PREFIX} SNAPSHOT_ANCHOR_ENABLED=0 — head chỉ còn trong log, không gửi ra kênh nào.`
     );
-    return { delivered: 0, anchored: false, skipped: "disabled", fileAnchor };
+    skipped = "disabled";
+  } else {
+    try {
+      delivered = await dispatch(
+        `${SNAPSHOT_ANCHOR_LABEL} ${entry.day}`,
+        buildSnapshotAnchorText(entry)
+      );
+      if (delivered <= 0) {
+        console.warn(
+          `${SNAPSHOT_ANCHOR_LOG_PREFIX} không kênh nào nhận (Telegram/Webhook/Resend chưa cấu hình?) — head ngày ${entry.day} chỉ còn trong log.`
+        );
+      } else {
+        console.info(
+          `${SNAPSHOT_ANCHOR_LOG_PREFIX} delivered=${delivered} day=${entry.day} head=${entry.headHash}`
+        );
+      }
+    } catch (error) {
+      console.warn(
+        `${SNAPSHOT_ANCHOR_LOG_PREFIX} gửi neo lỗi (head vẫn còn trong log):`,
+        error instanceof Error ? error.message : String(error)
+      );
+      delivered = 0;
+      skipped = "error";
+    }
   }
 
+  const outcome: SnapshotAnchorOutcome = { delivered, anchored: delivered > 0, skipped, fileAnchor };
+  recordSnapshotAnchorOutcome(outcome);
+  return outcome;
+}
+
+// ─── Trạng thái neo gần nhất, bền qua restart ───────────────────────────────
+//
+// Health cần phân biệt "lần neo gần nhất thất bại" với "chưa từng neo" kể cả
+// sau khi process khởi động lại, nên outcome được ghi ra một file nhỏ (mặc định
+// `.snapshot-anchor-status.json` trong cwd). File là nguồn sự thật khi đọc; bộ
+// nhớ chỉ là fallback khi đĩa không ghi được, để trong cùng process health vẫn
+// thấy outcome. Đây là đủ cho deployment một tiến trình Next trên VPS có đĩa
+// bền; chạy nhiều instance thì chỗ đúng là cột trên `track_record_snapshots`.
+
+function snapshotAnchorStatusFile(): string {
+  const raw = process.env.SNAPSHOT_ANCHOR_STATUS_FILE?.trim();
+  return raw || path.join(process.cwd(), ".snapshot-anchor-status.json");
+}
+
+function isSnapshotAnchorOutcome(value: unknown): value is SnapshotAnchorOutcome {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<SnapshotAnchorOutcome>;
+  return typeof candidate.delivered === "number" && typeof candidate.anchored === "boolean";
+}
+
+let latestSnapshotAnchorOutcome: SnapshotAnchorOutcome | null = null;
+
+export function recordSnapshotAnchorOutcome(outcome: SnapshotAnchorOutcome): SnapshotAnchorOutcome {
+  latestSnapshotAnchorOutcome = outcome;
+  const file = snapshotAnchorStatusFile();
   try {
-    const delivered = await dispatch(
-      `${SNAPSHOT_ANCHOR_LABEL} ${entry.day}`,
-      buildSnapshotAnchorText(entry)
-    );
-    if (delivered <= 0) {
-      console.warn(
-        `${SNAPSHOT_ANCHOR_LOG_PREFIX} không kênh nào nhận (Telegram/Webhook/Resend chưa cấu hình?) — head ngày ${entry.day} chỉ còn trong log.`
-      );
-      return { delivered: 0, anchored: false, skipped: null, fileAnchor };
-    }
-    console.info(
-      `${SNAPSHOT_ANCHOR_LOG_PREFIX} delivered=${delivered} day=${entry.day} head=${entry.headHash}`
-    );
-    return { delivered, anchored: true, skipped: null, fileAnchor };
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, `${JSON.stringify(outcome)}\n`, "utf8");
   } catch (error) {
+    // Ghi đĩa lỗi không được làm hỏng việc chốt: trong process này health vẫn
+    // thấy outcome qua bộ nhớ.
     console.warn(
-      `${SNAPSHOT_ANCHOR_LOG_PREFIX} gửi neo lỗi (head vẫn còn trong log):`,
+      `${SNAPSHOT_ANCHOR_LOG_PREFIX} không ghi được file trạng thái neo (${file}):`,
       error instanceof Error ? error.message : String(error)
     );
-    return { delivered: 0, anchored: false, skipped: "error", fileAnchor };
+  }
+  return outcome;
+}
+
+export function readLatestSnapshotAnchorOutcome(): SnapshotAnchorOutcome | null {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(snapshotAnchorStatusFile(), "utf8"));
+    if (isSnapshotAnchorOutcome(parsed)) return parsed;
+  } catch {
+    // Chưa có file hoặc file hỏng: chưa biết gì từ đĩa, đọc bộ nhớ.
+  }
+  return latestSnapshotAnchorOutcome;
+}
+
+/** Reset cho test (xoá cả bộ nhớ lẫn file bền). */
+export function resetSnapshotAnchorOutcome(): void {
+  latestSnapshotAnchorOutcome = null;
+  try {
+    unlinkSync(snapshotAnchorStatusFile());
+  } catch {
+    // File chưa tồn tại.
   }
 }
