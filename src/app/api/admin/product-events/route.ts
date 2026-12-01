@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { isAdminRequest, unauthorizedResponse } from "@/lib/auth/admin-guard";
 import { summarizeProductEvents } from "@/lib/events/product-events";
 
 export const dynamic = "force-dynamic";
@@ -9,6 +10,7 @@ export const dynamic = "force-dynamic";
  */
 export async function GET() {
   try {
+    if (!(await isAdminRequest())) return unauthorizedResponse();
     const summary = await summarizeProductEvents(30);
     return NextResponse.json(
       { success: true, data: summary },

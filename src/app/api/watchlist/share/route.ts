@@ -1,7 +1,5 @@
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
 import { isAdminRequest, unauthorizedResponse } from "@/lib/auth/admin-guard";
-import { verifySession, SESSION_COOKIE } from "@/lib/auth/session";
 import { recordProductEvent } from "@/lib/events/product-events";
 import { createWatchlistShare } from "@/lib/watchlist/share";
 
@@ -12,9 +10,7 @@ export async function POST() {
   try {
     if (!(await isAdminRequest())) return unauthorizedResponse();
 
-    const cookieStore = await cookies();
-    const session = await verifySession(cookieStore.get(SESSION_COOKIE)?.value);
-    const share = await createWatchlistShare(session?.username ?? null);
+    const share = await createWatchlistShare(null);
     await recordProductEvent("watchlist_share_created");
 
     return NextResponse.json(

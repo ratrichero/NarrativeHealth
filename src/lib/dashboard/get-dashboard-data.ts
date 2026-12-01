@@ -789,6 +789,7 @@ export function toOpenPicks(rows: OpenPickRow[], today: string): {
       price != null && price > 0 && target != null
         ? +(((target - price) / price) * 100).toFixed(2)
         : null;
+    const daysOpen = Math.max(0, Math.round((Date.parse(today) - Date.parse(row.dataDate)) / 86400_000));
 
     picks.push({
       coinId: row.coinId,
@@ -804,11 +805,8 @@ export function toOpenPicks(rows: OpenPickRow[], today: string): {
       pnlPct: directionPnlPct(row.direction, entry, price),
       tp1Pct: pct(tp1),
       slPct: pct(sl),
-      daysOpen: Math.max(0, Math.round((Date.parse(today) - Date.parse(row.dataDate)) / 86400_000)),
-      expiresInDays: Math.max(
-        0,
-        14 - Math.max(0, Math.round((Date.parse(today) - Date.parse(row.dataDate)) / 86400_000))
-      ),
+      daysOpen: daysOpen,
+      expiresInDays: Math.max(0, 14 - daysOpen),
       largeMove:
         entry != null && entry > 0 && price != null
           ? Math.abs(((price - entry) / entry) * 100) >= OPEN_PICK_LARGE_MOVE_PCT
