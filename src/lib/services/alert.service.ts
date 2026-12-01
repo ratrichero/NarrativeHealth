@@ -1,6 +1,6 @@
 import { db } from "@/db";
 import { alertRules, alertHistory } from "@/db/schema";
-import { eq, desc, sql } from "drizzle-orm";
+import { eq, desc, sql, inArray, isNull } from "drizzle-orm";
 import type { AlertRule, AlertHistory, AlertFired } from "@/lib/types/alert";
 
 export class AlertService {
@@ -72,6 +72,25 @@ export class AlertService {
         acknowledgedBy,
       } as any)
       .where(eq(alertHistory.id, historyId));
+  }
+
+  async acknowledgeAlerts(historyIds: number[], acknowledgedBy: string): Promise<number> {
+    if (!historyIds.length) return 0;
+    const result = await db
+      .update(alertHistory)
+      .set({ acknowledgedAt: new Date(), acknowledgedBy } as any)
+      .where(inArray(alertHistory.id, historyIds))
+      .returning({ id: alertHistory.id });
+    return result.length;
+  }
+
+  async acknowledgeAllUnacknowledged(acknowledgedBy: string): Promise<number> {
+    const result = await db
+      .update(alertHistory)
+      .set({ acknowledgedAt: new Date(), acknowledgedBy } as any)
+      .where(isNull(alertHistory.acknowledgedAt))
+      .returning({ id: alertHistory.id });
+    return result.length;
   }
 
   async getUnacknowledgedCount(): Promise<number> {

@@ -7,6 +7,7 @@ import { ChatAnalyticsSection } from "@/components/admin/ChatAnalyticsSection";
 import { ChatReportSection } from "@/components/admin/ChatReportSection";
 import { LlmProvidersSection } from "@/components/admin/LlmProvidersSection";
 import { DashboardSummary } from "@/components/admin/DashboardSummary";
+import { AdminLoading, AdminError } from "@/components/admin/AdminState";
 import { Card, CardHeader, CardContent, CardTitle } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
@@ -384,6 +385,17 @@ async function acknowledgeAlert(historyId: number, acknowledgedBy: string) {
   const result = await response.json();
   if (!result.success) throw new Error(result.error);
   return result.data;
+}
+
+async function resetFlaggedAlerts(acknowledgedBy = "admin") {
+  const response = await fetch("/api/admin/alerts/bulk-reset", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ acknowledgedBy }),
+  });
+  const result = await response.json();
+  if (!result.success) throw new Error(result.error);
+  return result.data as { processed: number; acknowledgedBy: string };
 }
 
 async function updateAlertRule(id: number, data: any) {
@@ -2592,6 +2604,7 @@ export default function AdminPage() {
   const [alertRuleModal, setAlertRuleModal] = useState<{ isOpen: boolean; mode: "add" | "edit"; data?: any }>({ isOpen: false, mode: "add" });
   const [selectedNarrativeFilter, setSelectedNarrativeFilter] = useState<string>("all");
   const [coinSearchQuery, setCoinSearchQuery] = useState<string>("");
+  const [globalSearchQuery, setGlobalSearchQuery] = useState<string>("");
   const [schedulerEnabled, setSchedulerEnabled] = useState(true);
   const [schedulerMode, setSchedulerMode] = useState("daily");
   const [schedulerHour, setSchedulerHour] = useState(7);
@@ -2623,9 +2636,10 @@ export default function AdminPage() {
       }
     }
 
-    // Filter by search query
-    if (coinSearchQuery.trim()) {
-      const query = coinSearchQuery.toLowerCase();
+    // Filter by search query (coin-local + global)
+    const activeCoinQuery = (globalSearchQuery || coinSearchQuery).trim();
+    if (activeCoinQuery) {
+      const query = activeCoinQuery.toLowerCase();
       const matchesSymbol = coin.symbol.toLowerCase().includes(query);
       const matchesName = coin.name.toLowerCase().includes(query);
       if (!matchesSymbol && !matchesName) {
@@ -2707,6 +2721,21 @@ export default function AdminPage() {
     enabled: activeTab === "alerts",
   });
 
+  const globalQuery = globalSearchQuery.trim().toLowerCase();
+  const filteredAlertHistory = (alertHistoryData ?? []).filter((alert: any) => {
+    if (!globalQuery) return true;
+    return [
+      alert.ruleName,
+      alert.triggerType,
+      alert.triggerDetail?.coinSymbol,
+      alert.acknowledgedBy,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase()
+      .includes(globalQuery);
+  });
+
   const { data: ruleEffectiveness, isLoading: ruleEffectivenessLoading } = useQuery({
     queryKey: ["admin", "analytics", "rule-effectiveness"],
     queryFn: fetchRuleEffectiveness,
@@ -2770,6 +2799,14 @@ export default function AdminPage() {
       acknowledgeAlert(historyId, acknowledgedBy),
     onSuccess: () => {
       refetchAlertHistory();
+    },
+  });
+
+  const resetFlaggedAlertsMutation = useMutation({
+    mutationFn: () => resetFlaggedAlerts("admin"),
+    onSuccess: () => {
+      refetchAlertHistory();
+      queryClient.invalidateQueries({ queryKey: ["admin", "alerts", "history"] });
     },
   });
 
@@ -2974,7 +3011,17 @@ export default function AdminPage() {
           <Settings className="h-6 w-6 text-slate-400" />
           <h1 className="text-xl font-bold text-white">Admin</h1>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-1 items-center justify-end gap-2">
+          <div className="relative w-full max-w-xs">
+            <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+            <input
+              value={globalSearchQuery}
+              onChange={(e) => setGlobalSearchQuery(e.target.value)}
+              placeholder="Tìm kiếm trong tab hiện tại…"
+              aria-label="Tìm kiếm trong tab hiện tại"
+              className="w-full rounded-md border border-slate-700 bg-slate-900/70 py-1.5 pl-8 pr-2 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-cyan-500"
+            />
+          </div>
           <Button
             variant="secondary"
             onClick={() => logoutMutation.mutate()}
@@ -4257,6 +4304,13 @@ export default function AdminPage() {
                       if (eventStatusFilter === "expired" && !expired) return false;
                       if (eventRiskFilter !== "all" && ev.riskLevel !== eventRiskFilter) return false;
                       if (eventTypeFilter !== "all" && ev.eventType !== eventTypeFilter) return false;
+                      if (globalQuery) {
+                        const haystack = [ev.title, ev.eventType, ev.riskLevel, ev.coinSymbol, ev.narrativeName]
+                          .filter(Boolean)
+                          .join(" ")
+                          .toLowerCase();
+                        if (!haystack.includes(globalQuery)) return false;
+                      }
                       return true;
                     });
                     if (!events || events.length === 0) {
@@ -4341,7 +4395,20 @@ export default function AdminPage() {
                <div>
                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-4">
                    <h2 className="text-lg font-semibold text-white">Alert Rules</h2>
-                   <div className="flex items-center gap-2">
+                   <div className="flex flex-wrap items-center gap-2">
+                     <Button
+                       variant="secondary"
+                       loading={resetFlaggedAlertsMutation.isPending}
+                       onClick={() => {
+                         if (window.confirm("Đánh dấu đã xử lý toàn bộ cảnh báo chưa ack?")) {
+                           resetFlaggedAlertsMutation.mutate();
+                         }
+                       }}
+                       title="Acknowledge toàn bộ alert history chưa được xử lý"
+                     >
+                       <Bell className="h-4 w-4 mr-2" />
+                       Reset flagged alerts
+                     </Button>
                      <Button
                        variant="secondary"
                        loading={evaluateAlertsMutation.isPending}
@@ -4360,6 +4427,20 @@ export default function AdminPage() {
                      </Button>
                    </div>
                  </div>
+                 {resetFlaggedAlertsMutation.isError && (
+                   <AdminError
+                     message={
+                       resetFlaggedAlertsMutation.error instanceof Error
+                         ? resetFlaggedAlertsMutation.error.message
+                         : "Không reset được cảnh báo"
+                     }
+                   />
+                 )}
+                 {resetFlaggedAlertsMutation.isSuccess && (
+                   <p className="text-xs text-green-400">
+                     Đã đánh dấu xử lý {resetFlaggedAlertsMutation.data.processed} cảnh báo.
+                   </p>
+                 )}
                  {evaluateAlertsMutation.data && (
                    <div className="bg-slate-800/50 border border-slate-700 rounded p-3 text-xs text-slate-300 mb-3">
                      Kết quả quét: {evaluateAlertsMutation.data.rulesEvaluated} rules · {evaluateAlertsMutation.data.coinsChecked} coins ·{" "}
@@ -4374,9 +4455,7 @@ export default function AdminPage() {
                    </div>
                  )}
                  {alertRulesLoading ? (
-                   <div className="py-8 text-center">
-                     <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-cyan-500 mx-auto" />
-                   </div>
+                   <AdminLoading label="Đang tải alert rules…" />
                  ) : (
                    <div className="space-y-2">
                      {alertRulesData?.map((rule: any) => (
@@ -4415,12 +4494,14 @@ export default function AdminPage() {
               <div>
                 <h2 className="text-lg font-semibold text-white mb-4">Alert History</h2>
                 {alertHistoryLoading ? (
-                  <div className="py-8 text-center">
-                    <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-cyan-500 mx-auto" />
-                  </div>
+                  <AdminLoading label="Đang tải alert history…" />
+                ) : filteredAlertHistory.length === 0 ? (
+                  <p className="text-sm text-slate-500 py-6 text-center">
+                    {globalQuery ? "Không có cảnh báo nào khớp tìm kiếm." : "Chưa có alert history."}
+                  </p>
                 ) : (
                   <div className="space-y-2">
-                    {alertHistoryData?.map((alert: any) => (
+                    {filteredAlertHistory.map((alert: any) => (
                       <div key={alert.id} className="bg-slate-800/50 border border-slate-700 rounded p-3">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <div className="min-w-0">
