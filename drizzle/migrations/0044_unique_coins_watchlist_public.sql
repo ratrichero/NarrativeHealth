@@ -14,10 +14,21 @@ CREATE UNIQUE INDEX IF NOT EXISTS watchlist_public_coin_unique
   WHERE user_id IS NULL;
 
 -- 2. Unique symbol (không phân biệt hoa/thường).
-DELETE FROM coins a
-USING coins b
-WHERE upper(a.symbol) = upper(b.symbol)
-  AND a.id > b.id;
+-- Các bảng lịch sử (membership) là bất biến, nên không thể gộp/xoá coin đã được
+-- tham chiếu. Đổi tên coin trùng symbol (giữ coin id nhỏ nhất) để thoả unique
+-- index mà không mất dữ liệu lịch sử.
+UPDATE coins
+SET symbol = symbol || '#' || id::text
+WHERE id IN (
+  SELECT c.id
+  FROM coins c
+  WHERE EXISTS (
+    SELECT 1
+    FROM coins k
+    WHERE upper(k.symbol) = upper(c.symbol)
+      AND k.id < c.id
+  )
+);
 
 CREATE UNIQUE INDEX IF NOT EXISTS coins_symbol_unique
   ON coins (upper(symbol));
