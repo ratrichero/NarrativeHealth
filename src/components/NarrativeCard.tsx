@@ -178,22 +178,20 @@ export function NarrativeCard({ narrative }: NarrativeCardProps) {
                   <span className="text-green-500 text-xs">
                     {narrative.topCoin.healthScore.toFixed(0)}
                   </span>
-                  {isAdmin && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setSelectedCoin({ id: narrative.topCoin!.id, symbol: narrative.topCoin!.symbol, name: narrative.topCoin!.name });
-                        setWatchlistDialogOpen(true);
-                      }}
-                      title="Add to watchlist"
-                      className="hover:bg-slate-700 h-6 w-6 p-0"
-                    >
-                      <Star className="h-3 w-3 text-yellow-500" />
-                    </Button>
-                  )}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setSelectedCoin({ id: narrative.topCoin!.id, symbol: narrative.topCoin!.symbol, name: narrative.topCoin!.name });
+                      setWatchlistDialogOpen(true);
+                    }}
+                    title="Add to watchlist"
+                    className="hover:bg-slate-700 h-6 w-6 p-0"
+                  >
+                    <Star className="h-3 w-3 text-yellow-500" />
+                  </Button>
                 </div>
               </div>
               {/* Health Sparkline */}

@@ -346,3 +346,61 @@ describe("chat provider chain", () => {
     delete process.env.LLM_HEDGE_MS;
   });
 });
+
+describe("CHAT-ABORT — caller cancellation", () => {
+  const realFetch = global.fetch;
+  let env: LlmTestEnv;
+
+  beforeEach(() => {
+    _resetGoogleKeyPool();
+    _resetLlmMonitor();
+    env = isolateLlmEnv("abort-test-key-1234");
+    // Second tier, so a failure to honour the signal would show up as a new call.
+    process.env.OPENAI_API_KEY = "abort-test-key-5678";
+    process.env.OPENAI_BASE_URL = "https://api.groq.com/openai/v1";
+    process.env.MODEL_NAME = "abort-test-model";
+  });
+
+  afterEach(() => {
+    global.fetch = realFetch;
+    _resetGoogleKeyPool();
+    env.restore();
+  });
+
+  it("aborts the in-flight provider request and does not start another tier", async () => {
+    const controller = new AbortController();
+    const fetchMock = jest.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () =>
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" }))
+          );
+        })
+    );
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const pending = chatCompletionStream(
+      { messages: MESSAGES, hedgeMs: 0, signal: controller.signal },
+      { onContentDelta: () => undefined, onToolCallDelta: () => undefined }
+    );
+    setTimeout(() => controller.abort(), 5);
+
+    await expect(pending).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not touch any provider when the signal is already aborted", async () => {
+    const fetchMock = jest.fn();
+    global.fetch = fetchMock as unknown as typeof fetch;
+    const controller = new AbortController();
+    controller.abort();
+
+    const result = await chatCompletionStream(
+      { messages: MESSAGES, signal: controller.signal },
+      { onContentDelta: () => undefined, onToolCallDelta: () => undefined }
+    );
+
+    expect(result).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

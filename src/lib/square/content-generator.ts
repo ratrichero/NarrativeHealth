@@ -13,6 +13,7 @@ import { recordLlmTelemetry } from "@/lib/llm/telemetry";
 import { recordTokenUsage } from "@/lib/llm/budget";
 import { noteTierFailure, noteTierSuccess } from "@/lib/llm/breaker";
 import { recordLlmCost } from "@/lib/llm/cost";
+import { safeFetch } from "@/lib/net/safe-fetch";
 import {
   llmMaxHttpAttempts,
   llmRequestTimeoutMs,
@@ -92,7 +93,8 @@ async function callOpenAICompatible(
 
   for (let attempt = 1; attempt <= maxHttpAttempts; attempt++) {
     try {
-      response = await fetch(`${provider.baseUrl}/chat/completions`, {
+      // SSRF-GUARD: baseUrl cấu hình từ Admin/env.
+      response = await safeFetch(`${provider.baseUrl}/chat/completions`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

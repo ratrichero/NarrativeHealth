@@ -15,6 +15,7 @@ import {
   primaryKey,
   index,
   unique,
+  uniqueIndex,
   check,
 } from "drizzle-orm/pg-core";
 import { relations, sql } from "drizzle-orm";
@@ -30,9 +31,11 @@ export const narratives = pgTable("narratives", {
 });
 
 // ==================== COIN ====================
-export const coins = pgTable("coins", {
-  id: serial("id").primaryKey(),
-  symbol: varchar("symbol", { length: 20 }).notNull(),
+export const coins = pgTable(
+  "coins",
+  {
+    id: serial("id").primaryKey(),
+    symbol: varchar("symbol", { length: 20 }).notNull(),
   name: varchar("name", { length: 100 }).notNull(),
   binanceSpotSymbol: varchar("binance_spot_symbol", { length: 30 }),
   binanceFuturesSymbol: varchar("binance_futures_symbol", { length: 30 }),
@@ -41,7 +44,11 @@ export const coins = pgTable("coins", {
   isActive: boolean("is_active").default(true).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+  },
+  (table) => ({
+    symbolUnique: uniqueIndex("coins_symbol_unique").on(sql`upper(${table.symbol})`),
+  })
+);
 
 // ==================== COIN_NARRATIVE (Many-to-Many) ====================
 export const coinNarratives = pgTable(
@@ -127,6 +134,13 @@ export const sourceStatus = pgTable(
   (table) => ({
     sourceIdx: index("source_status_idx").on(table.source, table.coinId),
     uniqueSourceCoin: unique("source_status_unique").on(table.source, table.coinId),
+    // B-8: dòng global (coin_id IS NULL) không được unique (source, coin_id)
+    // bảo vệ vì mỗi NULL là khác nhau. Index phải khai báo ở đây để `db:push`
+    // và migration tạo cùng một schema — thiếu nó thì upsert ON CONFLICT
+    // (source) WHERE coin_id IS NULL lỗi 42P10 và refresh chết.
+    globalSourceUnique: uniqueIndex("source_status_global_unique")
+      .on(table.source)
+      .where(sql`${table.coinId} IS NULL`),
   })
 );
 
@@ -421,58 +435,45 @@ export const watchlists = pgTable(
     coinId: integer("coin_id")
       .notNull()
       .references(() => coins.id, { onDelete: "cascade" }),
+    // ACC-MGMT: watchlist thuộc về một end-user (null = watchlist công khai của
+    // chế độ không bật user-auth). Trước đây bảng không có chủ sở hữu nên mọi
+    // người dùng đọc/sửa chung một danh sách.
+    userId: integer("user_id").references(() => users.id, { onDelete: "cascade" }),
     note: text("note"),
     priority: integer("priority").default(0),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => ({
-    uniqueWatchlist: unique("watchlist_unique").on(table.coinId),
+    userCoin: unique("watchlist_user_coin_unique").on(table.userId, table.coinId),
+    userIdx: index("watchlist_user_idx").on(table.userId),
+    publicCoin: uniqueIndex("watchlist_public_coin_unique").on(table.coinId).where(sql`${table.userId} IS NULL`),
   })
 );
 
-// ==================== PRODUCT EVENTS (ADR-0001 triggers) ====================
-// Sự kiện sản phẩm tối giản để đo các trigger của ADR-0001 (số user thật đăng
-// nhập, lượt xem watchlist bị chặn) thay vì quyết định per-user bằng cảm tính.
-// Không phải analytics đầy đủ: chỉ tên sự kiện + metadata nhỏ, ghi fire-and-forget.
-export const productEvents = pgTable(
-  "product_events",
-  {
-    id: bigserial("id", { mode: "number" }).primaryKey(),
-    name: varchar("name", { length: 64 }).notNull(),
-    metadata: jsonb("metadata"),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table) => [index("product_events_name_created_idx").on(table.name, table.createdAt)]
-);
-
-// ==================== WATCHLIST SHARE LINKS ====================
-// Link chia sẻ read-only, có hạn, thay cho per-user watchlist: chỉ lưu hash
-// SHA-256 của token, không lưu token gốc. Thu hồi = set revoked_at.
-export const watchlistShares = pgTable(
-  "watchlist_shares",
+// ==================== SCHEDULER_LOG ====================
+export const schedulerLogs = pgTable(
+  "scheduler_logs",
   {
     id: serial("id").primaryKey(),
-    tokenHash: varchar("token_hash", { length: 64 }).notNull(),
-    createdBy: varchar("created_by", { length: 50 }),
-    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
-    revokedAt: timestamp("revoked_at", { withTimezone: true }),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    jobName: varchar("job_name", { length: 100 }).notNull(),
+    status: varchar("status", { length: 20 }).notNull(), // STARTED, COMPLETED, FAILED
+    startedAt: timestamp("started_at").notNull(),
+    completedAt: timestamp("completed_at"),
+    duration: integer("duration"), // in seconds
+    recordsProcessed: integer("records_processed").default(0),
+    errorMessage: text("error_message"),
+    details: jsonb("details"),
   },
-  (table) => [unique("watchlist_shares_token_hash_unique").on(table.tokenHash)]
+  (table) => ({
+    // REFRESH-LOCK: tối đa một lượt refresh đang chạy. Dùng index DB (atomic
+    // với mọi connection) thay cho advisory lock session-scoped — advisory
+    // lock bị reentrant khi hai request dùng chung một connection trong pool.
+    // Bỏ qua dòng `*_trigger` do wrapper FastAPI tạo (chúng chỉ đánh dấu lượt gọi).
+    singleStarted: uniqueIndex("scheduler_logs_single_started")
+      .on(table.status)
+      .where(sql`${table.status} = 'STARTED' AND ${table.jobName} NOT LIKE '%_trigger'`),
+  })
 );
-
-// ==================== SCHEDULER_LOG ====================
-export const schedulerLogs = pgTable("scheduler_logs", {
-  id: serial("id").primaryKey(),
-  jobName: varchar("job_name", { length: 100 }).notNull(),
-  status: varchar("status", { length: 20 }).notNull(), // STARTED, COMPLETED, FAILED
-  startedAt: timestamp("started_at").notNull(),
-  completedAt: timestamp("completed_at"),
-  duration: integer("duration"), // in seconds
-  recordsProcessed: integer("records_processed").default(0),
-  errorMessage: text("error_message"),
-  details: jsonb("details"),
-});
 
 // ==================== EVENT_RISKS ====================
 export const eventRisks = pgTable("event_risks", {
@@ -1584,6 +1585,9 @@ export const adminUsers = pgTable(
     // ACC-MGMT: "superadmin" (default) manages other admins; "admin" is a
     // regular admin without admin-account management rights.
     role: varchar("role", { length: 20 }).notNull().default("superadmin"),
+    // AUTH-REVOKE: bump khi đổi mật khẩu; JWT mang `ver` phải khớp giá trị này
+    // nên phiên cũ chết ngay thay vì sống đủ 24h.
+    sessionVersion: integer("session_version").notNull().default(0),
     lastLoginAt: timestamp("last_login_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
@@ -1607,6 +1611,8 @@ export const users = pgTable(
     passwordHash: text("password_hash").notNull(),
     displayName: varchar("display_name", { length: 100 }),
     isActive: boolean("is_active").notNull().default(true),
+    // AUTH-REVOKE: xem admin_users.session_version.
+    sessionVersion: integer("session_version").notNull().default(0),
     lastLoginAt: timestamp("last_login_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
@@ -1614,6 +1620,17 @@ export const users = pgTable(
     unique("users_username_unique").on(table.username),
   ]
 );
+
+/**
+ * AUTH-RATE: bộ đếm dùng chung cho login/register (không nằm trong RAM nên
+ * restart hay nhiều instance vẫn giữ nguyên hạn mức). Mỗi `key` là một cửa sổ
+ * cố định: `login:ip:1.2.3.4`, `login:user:alice`, `register:ip:...`.
+ */
+export const rateLimits = pgTable("rate_limits", {
+  key: varchar("key", { length: 200 }).primaryKey(),
+  windowStart: timestamp("window_start").notNull(),
+  count: integer("count").notNull().default(0),
+});
 
 /**
  * Key-value app settings. Used by the AUTH toggle:
@@ -1884,24 +1901,6 @@ export type NewRadarBiasLog = typeof radarBiasLog.$inferInsert;
 export type RadarBiasOutcomeRow = typeof radarBiasOutcome.$inferSelect;
 export type NewRadarBiasOutcome = typeof radarBiasOutcome.$inferInsert;
 
-// ==================== TRACK_RECORD_SNAPSHOTS (SNAPSHOT-02) ====================
-// Bản chụp công khai theo ngày, append-only. Mỗi dòng giữ hash của payload và
-// ``head_hash`` (neo để in ra ngoài). Xem src/lib/backtest/snapshot.ts.
-export const trackRecordSnapshots = pgTable(
-  "track_record_snapshots",
-  {
-    day: date("day").primaryKey(),
-    payloadHash: varchar("payload_hash", { length: 64 }).notNull(),
-    headHash: varchar("head_hash", { length: 64 }).notNull(),
-    metricsVersion: varchar("metrics_version", { length: 40 }).notNull(),
-    payload: jsonb("payload").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => [index("track_record_snapshots_created_idx").on(table.createdAt)]
-);
-
-export type TrackRecordSnapshotRow = typeof trackRecordSnapshots.$inferSelect;
-export type NewTrackRecordSnapshot = typeof trackRecordSnapshots.$inferInsert;
 // ==================== RADAR_ALERT_OUTBOX (RADAR-TG P2) ====================
 // Mỗi (alert, kênh, đích) là một dòng. Ghi PENDING TRƯỚC khi gửi để alert
 // không mất khi Telegram/webhook lỗi tạm thời; job drain thử lại theo backoff
@@ -1968,3 +1967,22 @@ export const radarSubscribers = pgTable(
 
 export type RadarSubscriberRow = typeof radarSubscribers.$inferSelect;
 export type NewRadarSubscriber = typeof radarSubscribers.$inferInsert;
+
+// ==================== TRACK_RECORD_SNAPSHOTS (SNAPSHOT-02) ====================
+// Bản chụp công khai theo ngày, append-only. Mỗi dòng giữ hash của payload và
+// ``head_hash`` (neo để in ra ngoài). Xem src/lib/backtest/snapshot.ts.
+export const trackRecordSnapshots = pgTable(
+  "track_record_snapshots",
+  {
+    day: date("day").primaryKey(),
+    payloadHash: varchar("payload_hash", { length: 64 }).notNull(),
+    headHash: varchar("head_hash", { length: 64 }).notNull(),
+    metricsVersion: varchar("metrics_version", { length: 40 }).notNull(),
+    payload: jsonb("payload").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("track_record_snapshots_created_idx").on(table.createdAt)]
+);
+
+export type TrackRecordSnapshotRow = typeof trackRecordSnapshots.$inferSelect;
+export type NewTrackRecordSnapshot = typeof trackRecordSnapshots.$inferInsert;

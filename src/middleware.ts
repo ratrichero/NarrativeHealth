@@ -41,6 +41,18 @@ const RESERVED = new Set([
   "square-analytics",
 ]);
 
+/**
+ * Node runtime ở sau proxy nội bộ. `PORT` có thể khác 3000 khi pm2 đặt biến
+ * này, nên cho phép override tường minh; nếu probe sai cổng thì lớp user-auth
+ * sẽ fail-open — đó là lý do có `INTERNAL_API_ORIGIN`.
+ */
+const INTERNAL_ORIGIN =
+  process.env.INTERNAL_API_ORIGIN?.replace(/\/+$/, "") ||
+  `http://127.0.0.1:${process.env.PORT ?? 3000}`;
+
+const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const SESSION_CHECK_PATH = "/api/auth/check";
+
 type Resolved = { id: number; slug: string } | null;
 
 async function resolve(
@@ -50,7 +62,7 @@ async function resolve(
   try {
     // Edge runtime không mang driver DB — resolve qua API nội bộ.
     const res = await fetch(
-      `http://127.0.0.1:${process.env.PORT ?? 3000}/api/seo/${kind}/${encodeURIComponent(key)}`,
+      `${INTERNAL_ORIGIN}/api/seo/${kind}/${encodeURIComponent(key)}`,
       { signal: AbortSignal.timeout(1500), cache: "no-store" }
     );
     const body = (await res.json()) as {
@@ -70,15 +82,49 @@ async function resolve(
 /** Probe the user-auth toggle through the Node runtime (no DB in Edge). */
 async function userAuthEnabled(): Promise<boolean> {
   try {
-    const res = await fetch(
-      `http://127.0.0.1:${process.env.PORT ?? 3000}/api/auth/mode`,
-      { signal: AbortSignal.timeout(1500), cache: "no-store" }
-    );
+    const res = await fetch(`${INTERNAL_ORIGIN}/api/auth/mode`, {
+      signal: AbortSignal.timeout(1500),
+      cache: "no-store",
+    });
     const body = (await res.json()) as { success?: boolean; data?: { authEnabled?: boolean } };
     return body?.data?.authEnabled === true;
   } catch {
     // Probe fail → không chặn người dùng (fail-open cho lớp tùy chọn này).
     return false;
+  }
+}
+
+/**
+ * AUTH-REVOKE — hỏi Node runtime xem phiên còn sống không (session_version +
+ * is_active). "unknown" khi transport lỗi để caller tự chọn fail-open/closed.
+ */
+async function sessionState(token: string): Promise<"valid" | "invalid" | "unknown"> {
+  try {
+    const res = await fetch(`${INTERNAL_ORIGIN}${SESSION_CHECK_PATH}`, {
+      headers: { cookie: `${SESSION_COOKIE}=${token}` },
+      signal: AbortSignal.timeout(1500),
+      cache: "no-store",
+    });
+    return res.ok ? "valid" : "invalid";
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * CSRF: request ghi có `Origin` khác host của request là cross-site. Form
+ * cross-site luôn gửi Origin, còn scheduler/curl server-to-server thì không.
+ * SameSite=Lax đã chặn cookie ở POST, nhưng kiểm tra này bắt cả trường hợp
+ * API/web tách subdomain hoặc trình duyệt cũ.
+ */
+function isCrossSiteMutation(request: NextRequest): boolean {
+  if (!MUTATING_METHODS.has(request.method)) return false;
+  const origin = request.headers.get("origin");
+  if (!origin) return false;
+  try {
+    return new URL(origin).host !== request.nextUrl.host;
+  } catch {
+    return true;
   }
 }
 
@@ -97,6 +143,18 @@ function canonicalRedirect(
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
+  // ─── CSRF: chặn mọi request ghi cross-site ───
+  if (isCrossSiteMutation(request)) {
+    console.warn(`[CSRF] blocked cross-site ${request.method} ${pathname}`);
+    if (pathname.startsWith("/api/")) {
+      return NextResponse.json(
+        { success: false, error: "Cross-site request bị từ chối." },
+        { status: 403 }
+      );
+    }
+    return new NextResponse("Cross-site request bị từ chối.", { status: 403 });
+  }
+
   // ─── AUTH-01 · Lớp 1: ADMIN — luôn bật, fail-closed ───
   const isAdminPage = pathname === "/admin" || pathname.startsWith("/admin/");
   const isAdminApi =
@@ -104,20 +162,24 @@ export async function middleware(request: NextRequest) {
   const isAdminLogin = pathname === "/admin/login";
 
   if (isAdminPage || isAdminApi) {
+    if (isAdminLogin) return NextResponse.next(); // trang đăng nhập
+    if (pathname === "/api/auth/admin/login") return NextResponse.next();
+
     const token = request.cookies.get(SESSION_COOKIE)?.value;
     const session = await verifySession(token).catch(() => null);
+    // AUTH-REVOKE: JWT hợp lệ chưa đủ — phải khớp DB. Admin layer fail-closed:
+    // mọi lỗi/không xác định đều coi như không có phiên.
+    const adminOk =
+      session?.sub === "admin" && token ? (await sessionState(token)) === "valid" : false;
 
     if (isAdminPage) {
-      if (isAdminLogin) return NextResponse.next(); // trang đăng nhập
-      if (session?.sub === "admin") return NextResponse.next();
+      if (adminOk) return NextResponse.next();
       const login = new URL("/admin/login", request.url);
       login.searchParams.set("returnTo", pathname + (request.nextUrl.search || ""));
       return NextResponse.redirect(login);
     }
 
-    // /api/admin/* — chỉ endpoint đăng nhập bootstrap là public
-    if (pathname === "/api/auth/admin/login") return NextResponse.next();
-    if (session?.sub === "admin") return NextResponse.next();
+    if (adminOk) return NextResponse.next();
     return NextResponse.json(
       { success: false, error: "Unauthorized — admin session required." },
       { status: 401 }
@@ -126,7 +188,14 @@ export async function middleware(request: NextRequest) {
 
   // ─── AUTH-01 · Lớp 2: USER — toggle toàn cục (mặc định TẮT) ───
   const token = request.cookies.get(SESSION_COOKIE)?.value;
-  const session = await verifySession(token).catch(() => null);
+  let session = await verifySession(token).catch(() => null);
+
+  // AUTH-REVOKE: tài khoản bị tắt / đổi mật khẩu thì phiên cũ mất hiệu lực
+  // ngay. Transport lỗi ("unknown") giữ nguyên JWT để không brick site.
+  if (session && token && pathname !== SESSION_CHECK_PATH) {
+    const state = await sessionState(token);
+    if (state === "invalid") session = null;
+  }
   const isAuthApi = pathname.startsWith("/api/auth/");
   // Trang auth công khai: đăng nhập + đăng ký (đăng ký không cần xác thực —
   // ACC-MGMT: register xong là dùng được ngay, không qua email verification).
@@ -135,9 +204,6 @@ export async function middleware(request: NextRequest) {
   // Telegram webhook tự xác thực bằng secret token riêng (RADAR-TG P4), nên
   // không được chặn bởi lớp user-auth toàn cục.
   const isTelegramWebhook = pathname === "/api/telegram/webhook";
-  // Link chia sẻ watchlist tự xác thực bằng token riêng; nếu bắt login toàn
-  // cục thì người nhận link không mở được.
-  const isSharedWatchlist = pathname.startsWith("/watchlist/share/");
   const isStatic =
     pathname.startsWith("/_next") ||
     pathname === "/favicon.ico" ||
@@ -150,7 +216,6 @@ export async function middleware(request: NextRequest) {
     !isAdminLogin &&
     !isAuthApi &&
     !isTelegramWebhook &&
-    !isSharedWatchlist &&
     !isStatic
   ) {
     if (await userAuthEnabled()) {

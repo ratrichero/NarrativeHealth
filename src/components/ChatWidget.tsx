@@ -91,7 +91,9 @@ export function ChatWidget() {
     historyLoadedRef.current = true;
     (async () => {
       try {
-        const res = await fetch(`/api/chat?sessionId=${sessionRef.current}`);
+        const res = await fetch(
+          `/api/chat?sessionId=${encodeURIComponent(sessionRef.current)}&fp=${encodeURIComponent(fingerprint())}`
+        );
         const json = await res.json();
         if (json.success && Array.isArray(json.data.messages) && json.data.messages.length > 0) {
           setTurns(json.data.messages);

@@ -37,6 +37,10 @@ export interface SessionPayload {
   sub: "admin" | "user";
   username?: string;
   displayName?: string;
+  /** AUTH-REVOKE: id hàng users/admin_users — dùng cho dữ liệu per-user. */
+  uid?: number;
+  /** AUTH-REVOKE: phải khớp `session_version` trong DB, nếu không phiên chết. */
+  ver?: number;
 }
 
 /** Issue a signed session JWT. Throws when AUTH_SECRET is misconfigured. */
@@ -66,6 +70,8 @@ export async function verifySession(
       sub: payload.sub as SessionPayload["sub"],
       username: typeof payload.username === "string" ? payload.username : undefined,
       displayName: typeof payload.displayName === "string" ? payload.displayName : undefined,
+      uid: typeof payload.uid === "number" ? payload.uid : undefined,
+      ver: typeof payload.ver === "number" ? payload.ver : undefined,
     };
   } catch {
     return null;

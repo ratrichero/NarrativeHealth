@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { safeFetch, UnsafeUrlError } from "@/lib/net/safe-fetch";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +35,9 @@ export async function POST(request: NextRequest) {
   };
 
   try {
-    const response = await fetch(url, {
+    // SSRF-GUARD: URL do admin nhập nhưng server fetch — chặn đích nội bộ
+    // (metadata cloud, loopback, mạng riêng) và kiểm tra lại từng redirect.
+    const response = await safeFetch(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(payload),
@@ -54,6 +57,12 @@ export async function POST(request: NextRequest) {
       data: { status: response.status, testedUrl: url, at },
     });
   } catch (error) {
+    if (error instanceof UnsafeUrlError) {
+      return NextResponse.json(
+        { success: false, error: `URL không được phép: ${error.message}` },
+        { status: 400 }
+      );
+    }
     const reason =
       error instanceof Error
         ? error.name === "TimeoutError" || error.name === "AbortError"

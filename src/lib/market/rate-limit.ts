@@ -73,6 +73,17 @@ export function trackRecordLimitPerMinute(): number {
   return envInt("RADAR_TRACK_RECORD_PER_IP_PER_MIN", 15);
 }
 
+// RATE-LIMIT-CONFIG: không có IP tin cậy thì mọi rate limit bảo mật (login,
+// chat) hoặc bị bypass (khoá do client tự chọn) hoặc dùng chung bucket
+// "unknown" (một client khoá cả site). Cảnh báo to, một lần, khi chạy production.
+if (process.env.NODE_ENV === "production" && process.env.TRUST_PROXY !== "1") {
+  console.warn(
+    "[RATE-LIMIT] TRUST_PROXY chưa bật: không xác định được IP client. " +
+      "Rate limit theo IP sẽ bị bỏ qua (login/register) hoặc dùng bucket chung (các route market). " +
+      "Nếu chạy sau reverse proxy/Cloudflare, đặt TRUST_PROXY=1 và để proxy ghi đè x-real-ip/cf-connecting-ip."
+  );
+}
+
 /** Payload một ngày là full JSON của track record — trần riêng, chặt hơn list. */
 export function snapshotPayloadLimitPerMinute(): number {
   return envInt("RADAR_SNAPSHOT_PAYLOAD_PER_IP_PER_MIN", 30);
@@ -84,12 +95,28 @@ export function snapshotPayloadLimitPerMinute(): number {
  * `RADAR_TRUST_XFF=1` mới đọc XFF, và lấy hop phải nhất (sát proxy nhất)
  * thay vì phần tử đầu do client có thể chèn.
  */
-export function clientIpFromHeaders(headers: Headers): string {
-  const cf = headers.get("cf-connecting-ip")?.trim();
-  if (cf) return cf.slice(0, 64);
+/**
+ * IP chỉ khi có nguồn đáng tin (proxy đã bật TRUST_PROXY/RADAR_TRUST_XFF).
+ * Trả `null` khi không xác định được — nơi gọi phải quyết định: KHÔNG dùng
+ * bucket chung "unknown" cho giới hạn bảo mật, vì một client xấu sẽ khoá
+ * toàn bộ người dùng khác (self-DoS).
+ */
+export function trustedClientIp(headers: Headers): string | null {
+  const ip = clientIpFromHeaders(headers);
+  return ip === "unknown" ? null : ip;
+}
 
-  const real = headers.get("x-real-ip")?.trim();
-  if (real) return real.slice(0, 64);
+export function clientIpFromHeaders(headers: Headers): string {
+  // Chỉ tin IP do proxy ghi khi đã bật trust proxy rõ ràng. Mặc định (không có
+  // TRUST_PROXY=1) coi mọi header IP là client tự gửi được — tránh bypass rate
+  // limit bằng cách đổi `x-real-ip`/`cf-connecting-ip`.
+  if (process.env.TRUST_PROXY === "1") {
+    const cf = headers.get("cf-connecting-ip")?.trim();
+    if (cf) return cf.slice(0, 64);
+
+    const real = headers.get("x-real-ip")?.trim();
+    if (real) return real.slice(0, 64);
+  }
 
   if (process.env.RADAR_TRUST_XFF === "1") {
     const parts = (headers.get("x-forwarded-for") ?? "")
@@ -101,6 +128,19 @@ export function clientIpFromHeaders(headers: Headers): string {
   }
 
   return "unknown";
+}
+
+/**
+ * RATE-KEY: khi không xác định được IP (thiếu cf-connecting-ip/x-real-ip) thì
+ * KHÔNG dùng chung một bucket "unknown" — một client xấu sẽ đốt hết hạn mức
+ * của cả site. Dùng khoá phụ (vd. symbol) để tách bucket, và coi đây là
+ * phương án giảm thiểu: cấu hình proxy ghi IP mới là bản sửa gốc.
+ */
+export function rateLimitKey(headers: Headers, fallback?: string): string {
+  const ip = clientIpFromHeaders(headers);
+  if (ip !== "unknown") return ip;
+  const extra = (fallback ?? "").trim().toLowerCase().slice(0, 48);
+  return extra ? `anon:${extra}` : "unknown";
 }
 
 // Singleton cho từng route — module cache sống theo process.

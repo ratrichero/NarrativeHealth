@@ -81,18 +81,22 @@ export async function getDashboardData(options: DashboardOptions = {}): Promise<
     // refresh and scheduler refresh show up immediately, first visit included.
     let latestDataDate: string | null = null;
     if (!requestedDate) {
-      const [latestHealthRow] = await db
-        .select({ date: narrativeHealth.date })
-        .from(narrativeHealth)
-        .where(
-          sql`${narrativeHealth.narrativeId} IN (${sql.join(
-            activeNarratives.map((n) => sql`${n.id}`),
-            sql`, `
-          )})`
-        )
-        .orderBy(desc(narrativeHealth.date))
-        .limit(1);
-      latestDataDate = latestHealthRow?.date ?? null;
+      if (activeNarratives.length === 0) {
+        latestDataDate = null;
+      } else {
+        const [latestHealthRow] = await db
+          .select({ date: narrativeHealth.date })
+          .from(narrativeHealth)
+          .where(
+            sql`${narrativeHealth.narrativeId} IN (${sql.join(
+              activeNarratives.map((n) => sql`${n.id}`),
+              sql`, `
+            )})`
+          )
+          .orderBy(desc(narrativeHealth.date))
+          .limit(1);
+        latestDataDate = latestHealthRow?.date ?? null;
+      }
     }
 
     // Primary date = requested date, else freshest date with data (falls back
@@ -104,19 +108,22 @@ export async function getDashboardData(options: DashboardOptions = {}): Promise<
       requestedDate,
     });
     // Fetch narrative health data for the resolved data dates
-    const narrativeHealthData = await db
-      .select()
-      .from(narrativeHealth)
-      .where(
-        and(
-          gte(narrativeHealth.date, prevDate),
-          sql`${narrativeHealth.narrativeId} IN (${sql.join(
-            activeNarratives.map((n) => sql`${n.id}`),
-            sql`, `
-          )})`
-        )
-      )
-      .orderBy(desc(narrativeHealth.date));
+    const narrativeHealthData =
+      activeNarratives.length === 0
+        ? []
+        : await db
+            .select()
+            .from(narrativeHealth)
+            .where(
+              and(
+                gte(narrativeHealth.date, prevDate),
+                sql`${narrativeHealth.narrativeId} IN (${sql.join(
+                  activeNarratives.map((n) => sql`${n.id}`),
+                  sql`, `
+                )})`
+              )
+            )
+            .orderBy(desc(narrativeHealth.date));
 
     // Get coin counts per narrative
     const coinCountsResult = await db

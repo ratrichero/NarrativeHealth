@@ -14,6 +14,7 @@ import {
 } from "@/db/schema";
 import { eq, and, desc, gte, or } from "drizzle-orm";
 import { getHealthStatus, getBusinessDate } from "@/lib/utils";
+import { authorizeCatalogWrite } from "@/lib/auth/guard";
 
 export const dynamic = "force-dynamic";
 
@@ -245,6 +246,10 @@ export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  // AUTH-GUARD: sửa catalog chỉ admin.
+  const blocked = await authorizeCatalogWrite(request);
+  if (blocked) return blocked;
+
   try {
     const { id } = await params;
     const coinId = parseInt(id);
@@ -334,6 +339,10 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  // AUTH-GUARD: xoá coin kéo theo toàn bộ lịch sử — chỉ admin.
+  const blocked = await authorizeCatalogWrite(request);
+  if (blocked) return blocked;
+
   try {
     const { id } = await params;
     const coinId = parseInt(id);

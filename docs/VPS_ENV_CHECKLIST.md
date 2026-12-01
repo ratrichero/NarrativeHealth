@@ -249,3 +249,15 @@ curl -s -X POST http://127.0.0.1:3000/api/refresh \
   biến — bỏ trống là fail-closed hoàn toàn).
 - `/api/refresh` 401 dù đã set token: FastAPI chưa restart (chưa đọc
   `scheduler_refresh_token`) hoặc token hai bên khác nhau.
+
+## SECURITY HARDENING (2026-11-30) — bắt buộc sau khi pull bản này
+
+1. **Cổng 8000 phải đóng với Internet.** `run.py` giờ bind `127.0.0.1`; nếu đang
+   dùng systemd/pm2 cũ, sửa lại và kiểm tra `ss -ltnp | grep 8000` chỉ thấy loopback.
+2. **Đặt `ADMIN_BOOTSTRAP_TOKEN`** trước khi tạo admin đầu tiên. Đăng nhập
+   `/admin/login` sẽ hỏi token này. Tạo xong: xoá biến, restart.
+3. **`INTERNAL_API_ORIGIN`** nếu Next không chạy ở cổng 3000 (middleware probe).
+4. **Chạy migrations mới**: `0041_auth_hardening.sql`, `0042_watchlist_per_user.sql`,
+   `0043_source_status_global_unique.sql` (idempotent; chạy như các file trước).
+5. **Radar/brief rate limit** cần proxy ghi `cf-connecting-ip` hoặc `x-real-ip`;
+   thiếu header thì bucket được tách theo symbol thay vì dùng chung một khoá.

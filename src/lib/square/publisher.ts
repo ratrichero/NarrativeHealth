@@ -9,13 +9,13 @@ import {
   squareFingerprints,
 } from "@/db/schema";
 import { eq, and, desc, sql, gte } from "drizzle-orm";
-import { exec } from "child_process";
+import { execFile } from "child_process";
 import { promisify } from "util";
 import { createHash } from "crypto";
 import { resolve } from "path";
 import { evaluatePublishGate } from "@/lib/env/runtime-guard";
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 // ─── Types ─────────────────────────────────────────────
 
@@ -399,8 +399,11 @@ async function postText(
   }
 
   try {
-    const { stdout, stderr } = await execAsync(
-      `node scripts/post-text.mjs ${args.map((a) => `"${a.replace(/"/g, '\\"')}"`).join(" ")}`,
+    // SECURITY: execFile + argv array — không qua shell, nên text/title (nội dung
+    // sinh tự động, có thể chứa `$()`, backtick, `;`) không thể thực thi lệnh.
+    const { stdout, stderr } = await execFileAsync(
+      "node",
+      ["scripts/post-text.mjs", ...args],
       {
         cwd: SQUARE_SKILL_DIR,
         env: { ...process.env, BINANCE_SQUARE_OPENAPI_KEY: apiKey },

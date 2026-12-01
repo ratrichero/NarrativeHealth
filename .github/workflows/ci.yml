@@ -58,6 +58,8 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run lint
+      # ENV-TRACKED: fail nếu có file .env thật lọt vào PR (kể cả git add -f).
+      - run: npm run check:env-tracked
 
   env-drift:
     name: Env drift (.env.example ↔ env reads)

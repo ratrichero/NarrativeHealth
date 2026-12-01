@@ -279,31 +279,8 @@ export async function processSingleCoin(
         console.warn(`[P6-PERF-01] Batch quality evaluation failed for ${coin.symbol}:`, qualityError instanceof Error ? qualityError.message : qualityError);
       }
 
-      for (let i = 0; i < klines.length; i += 1) {
-        const kline = klines[i];
+      for (const kline of klines) {
         const klineDate = getBusinessDate(new Date(kline.openTime));
-        // PRICE-GUARD: biến động >4× trong một nến là dấu hiệu đổi đơn vị giá /
-        // split không được điều chỉnh. Chỉ log (không chặn — pump thật có thể
-        // xảy ra) để cùng một tín hiệu với dashboard.open-picks.anomaly.
-        const previousClose = i > 0 ? Number(klines[i - 1]?.close) : null;
-        const close = Number(kline.close);
-        if (previousClose != null && previousClose > 0 && close > 0) {
-          const ratio = close / previousClose;
-          if (ratio > 4 || ratio < 0.25) {
-            console.warn(
-              "price-guard.scale-jump",
-              JSON.stringify({
-                coinId: coin.id,
-                symbol: coin.symbol,
-                date: klineDate,
-                previousClose,
-                close,
-                ratio: +ratio.toFixed(4),
-                source: priceSource,
-              })
-            );
-          }
-        }
         await db
           .insert(marketPriceDaily)
           .values({

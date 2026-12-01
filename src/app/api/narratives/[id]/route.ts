@@ -9,27 +9,18 @@ import {
   recommendations,
   features,
 } from "@/db/schema";
-import { eq, and, desc, gte, sql } from "drizzle-orm";
-import { getHealthStatus } from "@/lib/utils";
+import { eq, and, desc, gte, sql, inArray } from "drizzle-orm";
+import { getHealthStatus, getBusinessDate } from "@/lib/utils";
 import { getLatestValidP3Intelligence } from "@/lib/services/p3-intelligence.service";
 import { getP3IntelligenceHistory } from "@/lib/services/p3-intelligence-history.service";
 import { getP4DecisionSupport } from "@/lib/p4/service";
-import { P5RuntimeAdapter } from "@/lib/p5/integration";
-import { pgDecisionProducer } from "@/lib/p5/producer/production";
 import { productionActionReadService } from "@/lib/p5/read/production";
 import type { P3IntelligenceViewModel } from "@/lib/types/p3-intelligence";
 import type { P3IntelligenceHistoryViewModel } from "@/lib/types/p3-intelligence-history";
 import type { P4DecisionSupportViewModel } from "@/lib/p4/types";
-import type { P5PipelineResult } from "@/lib/p5/integration";
 import type { P5ActionDecisionReadViewModel } from "@/lib/p5/types";
 
 export const dynamic = "force-dynamic";
-
-// ---------------------------------------------------------------------------
-// P5-11 Runtime Integration — frozen adapter wired to production recorder
-// ---------------------------------------------------------------------------
-
-const p5Adapter = new P5RuntimeAdapter(pgDecisionProducer);
 
 // GET - Get narrative details
 export async function GET(
@@ -61,8 +52,10 @@ export async function GET(
       );
     }
 
-    const today = new Date().toISOString().split("T")[0];
-    const thirtyDaysAgo = new Date(Date.now() - 30 * 86400000).toISOString().split("T")[0];
+    // BUSINESS DATE: phải dùng Asia/Ho_Chi_Minh như mọi route khác. Trước đây
+    // dùng UTC nên từ 00:00–07:00 giờ VN trang narrative đọc dữ liệu hôm qua.
+    const today = getBusinessDate();
+    const thirtyDaysAgo = getBusinessDate(new Date(Date.now() - 30 * 86400000));
 
     // Get narrative health
     const [currentHealth] = await db
@@ -95,26 +88,53 @@ export async function GET(
       .innerJoin(coins, eq(coins.id, coinNarratives.coinId))
       .where(and(eq(coinNarratives.narrativeId, narrativeId), eq(coins.isActive, true)));
 
-    const coinDetails = await Promise.all(
-      coinsInNarrative.map(async (coin) => {
-        const [health] = await db
+    // PERF: trước đây 3 query cho MỖI coin. Nay gom còn 3 query cho cả narrative.
+    let coinDetails: Array<{
+      id: number;
+      symbol: string;
+      name: string;
+      healthScore: number;
+      scoreChange: number | null;
+      status: ReturnType<typeof getHealthStatus>;
+      signal: string;
+      reason: string;
+      confidenceScore: number | null;
+      trendScore: number | null;
+      derivativeScore: number | null;
+      volumeScore: number | null;
+      momentumScore: number | null;
+    }> = [];
+
+    if (coinsInNarrative.length > 0) {
+      const coinIds = coinsInNarrative.map((coin) => coin.coinId);
+
+      const [healthRows, recRows, featureRows] = await Promise.all([
+        db
           .select()
           .from(healthScores)
-          .where(and(eq(healthScores.coinId, coin.coinId), eq(healthScores.date, today)))
-          .limit(1);
-
-        const [rec] = await db
+          .where(and(inArray(healthScores.coinId, coinIds), eq(healthScores.date, today))),
+        db
           .select()
           .from(recommendations)
-          .where(and(eq(recommendations.coinId, coin.coinId), eq(recommendations.date, today)))
-          .limit(1);
-
-        const [feature] = await db
+          .where(and(inArray(recommendations.coinId, coinIds), eq(recommendations.date, today))),
+        db
           .select()
           .from(features)
-          .where(and(eq(features.coinId, coin.coinId), eq(features.date, today)))
-          .orderBy(desc(features.createdAt))
-          .limit(1);
+          .where(and(inArray(features.coinId, coinIds), eq(features.date, today)))
+          .orderBy(desc(features.createdAt)),
+      ]);
+
+      const healthByCoin = new Map(healthRows.map((row) => [row.coinId, row]));
+      const recByCoin = new Map(recRows.map((row) => [row.coinId, row]));
+      const featureByCoin = new Map<number, (typeof featureRows)[number]>();
+      for (const row of featureRows) {
+        if (!featureByCoin.has(row.coinId)) featureByCoin.set(row.coinId, row);
+      }
+
+      coinDetails = coinsInNarrative.map((coin) => {
+        const health = healthByCoin.get(coin.coinId);
+        const rec = recByCoin.get(coin.coinId);
+        const feature = featureByCoin.get(coin.coinId);
 
         return {
           id: coin.coinId,
@@ -131,8 +151,8 @@ export async function GET(
           volumeScore: feature?.volumeScore || null,
           momentumScore: feature?.momentumScore || null,
         };
-      })
-    );
+      });
+    }
 
     // Sort by health score descending
     coinDetails.sort((a, b) => b.healthScore - a.healthScore);
@@ -163,30 +183,6 @@ export async function GET(
       p4DecisionSupport = await getP4DecisionSupport(narrativeId);
     } catch (error) {
       console.error("P4 Decision Support read failed:", error);
-    }
-
-    // -----------------------------------------------------------------------
-    // P5-11: Runtime Decision Pipeline (additive — P5-11 §3)
-    // -----------------------------------------------------------------------
-    // The P5 pipeline is a ONE-WAY add to the existing response.
-    // It NEVER modifies P4 data, never replaces P4 fields, never causes a 500.
-    // Any P5 failure degrades to null — same reliability contract as P3/P4.
-    let p5Decision: P5PipelineResult | null = null;
-    if (p4DecisionSupport) {
-      try {
-        p5Decision = await p5Adapter.evaluate(narrativeId, p4DecisionSupport);
-      } catch (error) {
-        console.error("P5 Decision Pipeline failed:", error);
-        p5Decision = {
-          decision: null,
-          commit: null,
-          error: {
-            stage: "P5_10_BUILD",
-            message: "P5 pipeline unexpected failure",
-            cause: error instanceof Error ? error : new Error(String(error)),
-          },
-        };
-      }
     }
 
     // -----------------------------------------------------------------------
@@ -226,9 +222,9 @@ export async function GET(
         p3Intelligence,
         p3IntelligenceHistory,
         p4DecisionSupport,
-        // P5-11: additive field — decision record from the frozen pipeline
-        p5Decision: p5Decision?.decision ?? null,
-        // P5-06: canonical read model — persisted artifact → UI in one response
+        // P5-06: canonical read model — persisted artifact → UI in one response.
+        // GET không được chạy pipeline/persist (trước đây mỗi lượt xem trang là
+        // một lần ghi DB); evaluation chỉ chạy trong refresh/admin.
         p5ActionDecision: p5ActionRead ?? null,
       },
     });
@@ -246,11 +242,50 @@ export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  // AUTH-GUARD: sửa catalog chỉ admin. Import động để GET (được test riêng)
+  // không kéo theo `jose`/session vào module graph.
+  const { authorizeCatalogWrite } = await import("@/lib/auth/guard");
+  const blocked = await authorizeCatalogWrite(request);
+  if (blocked) return blocked;
+
   try {
     const { id } = await params;
     const narrativeId = parseInt(id);
     const body = await request.json();
     const { name, description, isActive } = body;
+
+    if (name !== undefined) {
+      if (typeof name !== "string" || name.trim().length === 0) {
+        return NextResponse.json(
+          { success: false, error: "Name must be a non-empty string" },
+          { status: 400 }
+        );
+      }
+      if (name.trim().length > 100) {
+        return NextResponse.json(
+          { success: false, error: "Name must be at most 100 characters" },
+          { status: 400 }
+        );
+      }
+    }
+    if (description !== undefined && description !== null && typeof description !== "string") {
+      return NextResponse.json(
+        { success: false, error: "Description must be a string or null" },
+        { status: 400 }
+      );
+    }
+    if (description !== undefined && typeof description === "string" && description.length > 2000) {
+      return NextResponse.json(
+        { success: false, error: "Description must be at most 2000 characters" },
+        { status: 400 }
+      );
+    }
+    if (isActive !== undefined && typeof isActive !== "boolean") {
+      return NextResponse.json(
+        { success: false, error: "isActive must be a boolean" },
+        { status: 400 }
+      );
+    }
 
     if (isNaN(narrativeId)) {
       return NextResponse.json(
@@ -298,6 +333,11 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  // AUTH-GUARD: xoá catalog chỉ admin (import động — xem PUT).
+  const { authorizeCatalogWrite } = await import("@/lib/auth/guard");
+  const blocked = await authorizeCatalogWrite(request);
+  if (blocked) return blocked;
+
   try {
     const { id } = await params;
     const narrativeId = parseInt(id);

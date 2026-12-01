@@ -5,7 +5,7 @@
 
 import { db } from "@/db";
 import { adminUsers, appSettings, users } from "@/db/schema";
-import { eq, desc } from "drizzle-orm";
+import { eq, desc, sql } from "drizzle-orm";
 import bcrypt from "bcryptjs";
 
 // ─── Admin users ─────────────────────────────────────────
@@ -122,12 +122,15 @@ export async function setUserActive(id: number, isActive: boolean) {
   return row ?? null;
 }
 
-/** Admin-managed password reset (admin supplies the new plaintext). */
+/**
+ * Admin-managed password reset (admin supplies the new plaintext).
+ * AUTH-REVOKE: bump `session_version` để mọi phiên cũ của user chết ngay.
+ */
 export async function setUserPassword(id: number, password: string) {
   const passwordHash = await bcrypt.hash(password, 10);
   const [row] = await db
     .update(users)
-    .set({ passwordHash })
+    .set({ passwordHash, sessionVersion: sql`${users.sessionVersion} + 1` })
     .where(eq(users.id, id))
     .returning({ id: users.id });
   return row ?? null;
@@ -180,7 +183,7 @@ export async function setAdminPassword(id: number, password: string) {
   const passwordHash = await bcrypt.hash(password, 10);
   const [row] = await db
     .update(adminUsers)
-    .set({ passwordHash })
+    .set({ passwordHash, sessionVersion: sql`${adminUsers.sessionVersion} + 1` })
     .where(eq(adminUsers.id, id))
     .returning({ id: adminUsers.id });
   return row ?? null;

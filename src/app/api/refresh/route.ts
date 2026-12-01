@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { revalidateTag } from "next/cache";
 import { db } from "@/db";
 import {
   coins,
@@ -51,6 +50,7 @@ import { runSnapshotGeneration, type NarrativeMembershipData } from "@/lib/p6/sn
 import { SNAPSHOT_V1_VERSION } from "@/lib/p6/snapshot/types";
 import type { CoinSnapshotInput } from "@/lib/p6/snapshot/types";
 import { runtimeGuardResponse } from "@/lib/env/route-guard";
+import { evaluateRequestGuard } from "@/lib/env/runtime-guard";
 import { authorizeSchedulerRequest, schedulerUnauthorized } from "@/lib/env/scheduler-token";
 import {
   buildDerivativeDegradedMessage,
@@ -63,55 +63,80 @@ import {
 const BUSINESS_TIMEZONE = "Asia/Ho_Chi_Minh";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+// Pipeline chạy 6–17 phút. `maxDuration` chỉ có hiệu lực trên serverless; đặt
+// cao để Vercel/Netlify không kill giữa lượt (self-hosted bỏ qua giá trị này).
+export const maxDuration = 300;
 
-// Refresh lock configuration
-const REFRESH_LOCK_TIMEOUT = 15 * 60 * 1000; // 15 minutes in milliseconds
+// REFRESH-LOCK: một lock DUY NHẤT cho mọi nguồn kích hoạt. Trước đây lock tra
+// theo `jobName`, nên cron (`daily_refresh`) và nút Admin (`manual_refresh`)
+// chạy song song được — mỗi lượt lại gọi Square pipeline nên có thể đăng trùng
+// bài. Stale 15' cũng ngắn hơn pipeline 6–17', khiến lượt sau chen vào giữa.
+const REFRESH_LOCK_TIMEOUT = 30 * 60 * 1000; // 30 minutes
 
-// Check if a refresh is already running
-async function checkRefreshLock(jobName: string): Promise<{ isLocked: boolean; lockInfo?: any }> {
-  const now = new Date();
-  const staleTime = new Date(now.getTime() - REFRESH_LOCK_TIMEOUT);
+/**
+ * REFRESH-LOCK-ATOMIC: chiếm lượt refresh bằng MỘT câu lệnh nguyên tử.
+ *
+ * Advisory lock (`pg_try_advisory_lock`) không dùng được ở đây: lock gắn theo
+ * session, còn `db` là pool — hai request đồng thời có thể rơi vào cùng một
+ * connection và cả hai đều “acquire” thành công (lock reentrant theo session).
+ * Đã tái hiện: 2 POST song song → 2 dòng STARTED, cả hai pipeline cùng chạy.
+ *
+ * Cách mới dựa vào partial unique index `scheduler_logs_single_started`
+ * (status = 'STARTED', bỏ qua job_name `*_trigger` của wrapper FastAPI):
+ *   1. dòng STARTED quá 30 phút bị đánh FAILED (tự hồi sau crash),
+ *   2. INSERT dòng STARTED mới; nếu đã có lượt đang chạy, ON CONFLICT DO NOTHING
+ *      không trả về dòng nào → request này nhận 409.
+ * Một statement duy nhất nên atomic với mọi connection và mọi instance.
+ */
+async function claimRefreshSlot(
+  jobName: string
+): Promise<{ id: number } | null> {
+  try {
+    const result = await db.execute(sql`
+      WITH reclaimed AS (
+        UPDATE scheduler_logs
+           SET status = 'FAILED',
+               completed_at = now(),
+               error_message = 'Stale lock — refresh đã bị treo quá thời gian cho phép.'
+         WHERE status = 'STARTED'
+           AND started_at < now() - (${REFRESH_LOCK_TIMEOUT}::int * interval '1 millisecond')
+      )
+      INSERT INTO scheduler_logs (job_name, status, started_at)
+      VALUES (${jobName}, 'STARTED', now())
+      ON CONFLICT DO NOTHING
+      RETURNING id
+    `);
 
+    const rows = (result as unknown as { rows?: Array<{ id?: number }> }).rows ?? [];
+    const id = rows[0]?.id;
+    return typeof id === "number" ? { id } : null;
+  } catch (error) {
+    console.warn("[REFRESH-LOCK] claim failed:", error instanceof Error ? error.message : error);
+    return null;
+  }
+}
+
+// Thông tin lượt đang chạy, để 409 trả về lý do rõ ràng.
+async function describeActiveRefresh(): Promise<any> {
   const [activeJob] = await db
     .select()
     .from(schedulerLogs)
     .where(and(
-      eq(schedulerLogs.jobName, jobName),
-      eq(schedulerLogs.status, "STARTED")
+      eq(schedulerLogs.status, "STARTED"),
+      sql`${schedulerLogs.jobName} NOT LIKE '%\\_trigger'`
     ))
     .orderBy(desc(schedulerLogs.startedAt))
     .limit(1);
 
-  if (!activeJob) {
-    return { isLocked: false };
-  }
-
-  // Check if the job is stale
-  if (activeJob.startedAt < staleTime) {
-    // Mark stale job as FAILED
-    await db
-      .update(schedulerLogs)
-      .set({
-        status: "FAILED",
-        completedAt: new Date(),
-        duration: Math.round((now.getTime() - activeJob.startedAt.getTime()) / 1000),
-        errorMessage: "Job timeout - marked as stale",
-      })
-      .where(eq(schedulerLogs.id, activeJob.id));
-
-    return { isLocked: false };
-  }
-
-  return {
-    isLocked: true,
-    lockInfo: {
-      jobName: activeJob.jobName,
-      startedAt: activeJob.startedAt.toISOString(),
-      jobId: activeJob.id,
-    },
-  };
+  return activeJob
+    ? {
+        jobName: activeJob.jobName,
+        startedAt: activeJob.startedAt.toISOString(),
+        jobId: activeJob.id,
+      }
+    : undefined;
 }
+
 
 // POST - Trigger data refresh
 export async function POST(request: NextRequest) {
@@ -139,29 +164,20 @@ export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => ({}));
   const jobName = body.jobName || "manual_refresh";
   
-  // Check for refresh lock
-  const lockCheck = await checkRefreshLock(jobName);
-  
-  if (lockCheck.isLocked) {
+  // REFRESH-LOCK-ATOMIC: claim lượt chạy + tạo dòng scheduler_logs trong một
+  // statement. Không còn bước check-then-insert và không còn advisory lock.
+  const claim = await claimRefreshSlot(jobName);
+  if (!claim) {
     return NextResponse.json(
       {
         success: false,
         error: "Refresh already in progress",
-        details: lockCheck.lockInfo,
+        details: await describeActiveRefresh(),
       },
       { status: 409 }
     );
   }
-
-  // Create scheduler log entry
-  const [logEntry] = await db
-    .insert(schedulerLogs)
-    .values({
-      jobName,
-      status: "STARTED",
-      startedAt: new Date(),
-    })
-    .returning();
+  const logEntry = { id: claim.id };
 
   try {
     // Get active rule version (P0B) - must be available before processing
@@ -174,6 +190,20 @@ export async function POST(request: NextRequest) {
       .where(eq(coins.isActive, true));
 
     if (activeCoins.length === 0) {
+      // REFRESH-LOCK: phải đóng dòng STARTED trước khi trả về. Bỏ qua bước này
+      // khiến 30 phút tiếp theo mọi lượt refresh (kể cả cron) đều 409 dù không
+      // có pipeline nào đang chạy.
+      await db
+        .update(schedulerLogs)
+        .set({
+          status: "COMPLETED",
+          completedAt: new Date(),
+          duration: Math.round((Date.now() - startTime) / 1000),
+          recordsProcessed: 0,
+          details: { reason: "no_active_coins" },
+        })
+        .where(eq(schedulerLogs.id, logEntry.id));
+
       return NextResponse.json({
         success: true,
         data: {
@@ -536,17 +566,29 @@ export async function POST(request: NextRequest) {
     const globalBinanceSpotOk = activeCoins.some(c => c.binanceSpotSymbol);
     const globalCoingeckoOk = activeCoins.some(c => c.coingeckoId);
 
-    await db.delete(sourceStatus).where(
-      and(eq(sourceStatus.source, "binance_spot"), sql`${sourceStatus.coinId} IS NULL`)
-    );
-    await db.insert(sourceStatus).values({
-      source: "binance_spot",
-      coinId: null,
-      status: globalBinanceSpotOk ? "OK" : "FAILED",
-      lastAttempt: new Date(),
-      lastSuccess: globalBinanceSpotOk ? new Date() : null,
-      recordsCollected: coinsProcessed,
-    });
+    // UPSERT theo partial unique index (source WHERE coin_id IS NULL) — thay
+    // cho delete-then-insert vốn tạo dòng trùng khi hai lượt chạy song song.
+    await db
+      .insert(sourceStatus)
+      .values({
+        source: "binance_spot",
+        coinId: null,
+        status: globalBinanceSpotOk ? "OK" : "FAILED",
+        lastAttempt: new Date(),
+        lastSuccess: globalBinanceSpotOk ? new Date() : null,
+        recordsCollected: coinsProcessed,
+      })
+      .onConflictDoUpdate({
+        target: [sourceStatus.source],
+        targetWhere: sql`${sourceStatus.coinId} IS NULL`,
+        set: {
+          status: globalBinanceSpotOk ? "OK" : "FAILED",
+          lastAttempt: new Date(),
+          lastSuccess: globalBinanceSpotOk ? new Date() : null,
+          recordsCollected: coinsProcessed,
+          errorMessage: null,
+        },
+      });
 
     // Nguồn futures: trước đây status chỉ dựa việc coin *có cấu hình* symbol
     // → luôn OK dù không lấy được OI/funding nào. Nay dùng coverage thật.
@@ -556,32 +598,54 @@ export async function POST(request: NextRequest) {
         ? "PARTIAL"
         : "OK";
 
-    await db.delete(sourceStatus).where(
-      and(eq(sourceStatus.source, "binance_futures"), sql`${sourceStatus.coinId} IS NULL`)
-    );
-    await db.insert(sourceStatus).values({
-      source: "binance_futures",
-      coinId: null,
-      status: futuresStatus,
-      lastAttempt: new Date(),
-      lastSuccess: futuresStatus === "OK" ? new Date() : null,
-      recordsCollected: derivativeCoverage.ok,
-      errorMessage: derivativeCoverage.degraded
-        ? buildDerivativeDegradedMessage(derivativeCoverage)
-        : null,
-    });
+    const futuresErrorMessage = derivativeCoverage.degraded
+      ? buildDerivativeDegradedMessage(derivativeCoverage)
+      : null;
 
-    await db.delete(sourceStatus).where(
-      and(eq(sourceStatus.source, "coingecko"), sql`${sourceStatus.coinId} IS NULL`)
-    );
-    await db.insert(sourceStatus).values({
-      source: "coingecko",
-      coinId: null,
-      status: globalCoingeckoOk ? "OK" : "FAILED",
-      lastAttempt: new Date(),
-      lastSuccess: globalCoingeckoOk ? new Date() : null,
-      recordsCollected: coinsProcessed,
-    });
+    await db
+      .insert(sourceStatus)
+      .values({
+        source: "binance_futures",
+        coinId: null,
+        status: futuresStatus,
+        lastAttempt: new Date(),
+        lastSuccess: futuresStatus === "OK" ? new Date() : null,
+        recordsCollected: derivativeCoverage.ok,
+        errorMessage: futuresErrorMessage,
+      })
+      .onConflictDoUpdate({
+        target: [sourceStatus.source],
+        targetWhere: sql`${sourceStatus.coinId} IS NULL`,
+        set: {
+          status: futuresStatus,
+          lastAttempt: new Date(),
+          lastSuccess: futuresStatus === "OK" ? new Date() : null,
+          recordsCollected: derivativeCoverage.ok,
+          errorMessage: futuresErrorMessage,
+        },
+      });
+
+    await db
+      .insert(sourceStatus)
+      .values({
+        source: "coingecko",
+        coinId: null,
+        status: globalCoingeckoOk ? "OK" : "FAILED",
+        lastAttempt: new Date(),
+        lastSuccess: globalCoingeckoOk ? new Date() : null,
+        recordsCollected: coinsProcessed,
+      })
+      .onConflictDoUpdate({
+        target: [sourceStatus.source],
+        targetWhere: sql`${sourceStatus.coinId} IS NULL`,
+        set: {
+          status: globalCoingeckoOk ? "OK" : "FAILED",
+          lastAttempt: new Date(),
+          lastSuccess: globalCoingeckoOk ? new Date() : null,
+          recordsCollected: coinsProcessed,
+          errorMessage: null,
+        },
+      });
 
     // Update scheduler log — include INDICATOR diagnostic summary for production visibility
     await db
@@ -771,9 +835,19 @@ export async function POST(request: NextRequest) {
     // Fires after refresh completes; failures do NOT affect refresh status.
     // DATA-QUALITY GATE: nguồn derivative chết hoàn toàn (0/N coin có OI) thì
     // mọi health score đều đang dựa trên fallback 50 — bỏ lượt đăng này.
+    // ENV-GUARD-01 (publish): refresh ở dev (APP_ENV=development, DB loopback)
+    // được phép ghi DB nhưng KHÔNG được đăng bài thật. Chỉ production thật
+    // (host allowlist) mới đi tiếp — trước đây thiếu lớp này nên dev refresh
+    // với key Square trong .env vẫn đăng công khai.
+    const publishGuard = evaluateRequestGuard(request, "publish");
+
     if (shouldSkipPublishing(derivativeCoverage)) {
       console.warn(
         `[DATA-QUALITY] Bỏ qua Square pipeline cho ${today}: ${buildDerivativeDegradedMessage(derivativeCoverage)}`
+      );
+    } else if (!publishGuard.allowed) {
+      console.warn(
+        `[ENV-GUARD] Bỏ qua Square pipeline (${publishGuard.code ?? "READ_ONLY"}) host=${publishGuard.hostname ?? "-"}`
       );
     } else {
       try {
@@ -878,9 +952,6 @@ export async function POST(request: NextRequest) {
     } catch (healthError) {
       console.error("Backtest health check error (non-blocking):", healthError);
     }
-
-    // Dashboard đọc cache 60s; refresh xong phải thấy số mới ngay.
-    revalidateTag("dashboard", "max");
 
     return NextResponse.json({
       success: true,

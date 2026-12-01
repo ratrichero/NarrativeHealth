@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { BriefQuotaExceededError, BriefUnavailableError, getMoverBrief } from "@/lib/market/brief";
-import { briefIpLimiter, clientIpFromHeaders, rateLimitHeaders } from "@/lib/market/rate-limit";
+import { briefIpLimiter, rateLimitKey, rateLimitHeaders } from "@/lib/market/rate-limit";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -18,7 +18,8 @@ export async function POST(
     );
   }
 
-  const ipRate = briefIpLimiter.check(clientIpFromHeaders(request.headers));
+  const { symbol } = await params;
+  const ipRate = briefIpLimiter.check(rateLimitKey(request.headers, symbol));
   if (!ipRate.allowed) {
     return NextResponse.json(
       { success: false, error: `Bạn đã tạo quá nhiều brief. Thử lại sau ${ipRate.retryAfterSec}s.` },
@@ -26,7 +27,6 @@ export async function POST(
     );
   }
 
-  const { symbol } = await params;
   try {
     const brief = await getMoverBrief(symbol);
     if (!brief) {

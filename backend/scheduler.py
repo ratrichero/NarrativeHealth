@@ -54,6 +54,11 @@ RADAR_FAST_JOB_ID = "radar_fast"
 # cho horizon đã đủ tuổi và chưa có dòng, nên chạy trùng không nhân bản dữ liệu.
 RADAR_BIAS_OUTCOME_JOB_ID = "radar_bias_outcomes"
 
+# RADAR-TG P2: drain outbox alert radar (Telegram/webhook) mỗi phút. Tách khỏi
+# cohort vì retry cần nhịp riêng (backoff 30s → 2m → 10m); endpoint idempotent,
+# chỉ gửi dòng PENDING tới hạn.
+RADAR_OUTBOX_JOB_ID = "radar_alert_outbox"
+
 # SNAPSHOT-02: chốt bản chụp track record của ngày vừa đóng
 # (POST /api/track-record/snapshots) và in `head` ra log để neo. Chạy hằng
 # ngày sau lượt refresh (mặc định 07:10 ICT), là lớp dự phòng cho auto-snapshot
@@ -94,12 +99,6 @@ def snapshot_anchor_retry_decision(
         return "fail"
     # 0 = lỗi kết nối/timeout, 5xx/429 = Next đang restart hoặc quá tải.
     return "retry"
-
-
-# RADAR-TG P2: drain outbox alert radar (Telegram/webhook) mỗi phút. Tách khỏi
-# cohort vì retry cần nhịp riêng (backoff 30s → 2m → 10m); endpoint idempotent,
-# chỉ gửi dòng PENDING tới hạn.
-RADAR_OUTBOX_JOB_ID = "radar_alert_outbox"
 
 
 def _as_bool(value, fallback: bool) -> bool:
@@ -349,8 +348,9 @@ class DataRefreshScheduler:
                 'catalyst_config_watch',
                 RADAR_COHORT_JOB_ID,
                 RADAR_BIAS_OUTCOME_JOB_ID,
-                SNAPSHOT_ANCHOR_JOB_ID,
                 RADAR_OUTBOX_JOB_ID,
+
+                SNAPSHOT_ANCHOR_JOB_ID,
             ):
                 try:
                     self.scheduler.remove_job(job_id)
@@ -595,6 +595,10 @@ class DataRefreshScheduler:
         error_message = None
         completed_at = datetime.now(self.vietnam_tz)
         
+        # Chỉ fallback sang FastAPI khi KHÔNG kết nối được Next. Timeout 30'
+        # thường có nghĩa pipeline vẫn đang chạy — fallback sẽ chạy trùng.
+        primary_connect_failed = False
+
         try:
             # Try Next.js API first (primary)
             try:
@@ -618,6 +622,7 @@ class DataRefreshScheduler:
                         error_message = f"Next.js API returned status {response.status_code}: {response.text}"
                         print(error_message)
             except ConnectError as e:
+                primary_connect_failed = True
                 error_message = f"Next.js API connection failed: {e}"
                 print(error_message)
             except TimeoutException as e:
@@ -627,13 +632,19 @@ class DataRefreshScheduler:
                 error_message = f"Next.js API error: {e}"
                 print(error_message)
             
-            # Fallback to FastAPI endpoint if primary failed
-            if error_message:
+            # Fallback to FastAPI endpoint chỉ khi Next không kết nối được.
+            if primary_connect_failed:
                 print("Falling back to FastAPI refresh (localhost:8000)...")
                 try:
                     async with httpx.AsyncClient() as client:
+                        # SCHEDULER-AUTH: FastAPI giờ yêu cầu cùng token.
                         response = await client.post(
                             "http://localhost:8000/api/refresh",
+                            headers=(
+                                {"X-Scheduler-Token": refresh_token}
+                                if refresh_token
+                                else {}
+                            ),
                             timeout=timeout
                         )
                         if response.status_code == 200:

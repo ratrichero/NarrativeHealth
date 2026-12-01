@@ -18,6 +18,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { keyHint, buildChainFromSettings, resolveProviderChain } from "@/lib/llm/provider-chain";
 import { resetGooglePoolCooldowns } from "@/lib/llm/google-key-pool";
 import { canarySnapshot, runLlmCanary } from "@/lib/llm/canary";
+import { safeFetch } from "@/lib/net/safe-fetch";
 import { resetLlmBreakers } from "@/lib/llm/breaker";
 import { envForTier, mergeTiers, previewChain, type TierInput } from "@/lib/llm/tier-input";
 import { SESSION_COOKIE, verifySession } from "@/lib/auth/session";
@@ -42,6 +43,7 @@ import {
   type StoredLlmSettings,
   type StoredTier,
 } from "@/lib/llm/settings";
+import { logError } from "@/lib/obs/redact";
 
 export const dynamic = "force-dynamic";
 
@@ -176,7 +178,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({ success: true, data });
   } catch (error) {
-    console.error("[GET /api/admin/llm/providers]", error);
+    logError("[GET /api/admin/llm/providers]", error);
     return NextResponse.json(
       { success: false, error: "Failed to read LLM provider config." },
       { status: 500 }
@@ -215,7 +217,7 @@ export async function PUT(request: NextRequest) {
 
     return NextResponse.json({ success: true, data: await buildView() });
   } catch (error) {
-    console.error("[PUT /api/admin/llm/providers]", error);
+    logError("[PUT /api/admin/llm/providers]", error);
     return NextResponse.json(
       { success: false, error: "Failed to save LLM provider config." },
       { status: 500 }
@@ -319,7 +321,8 @@ export async function POST(request: NextRequest) {
       }
       const startedAt = Date.now();
       try {
-        const response = await fetch(`${provider.baseUrl}/chat/completions`, {
+        // SSRF-GUARD: baseUrl do admin cấu hình — không cho trỏ vào mạng nội bộ.
+        const response = await safeFetch(`${provider.baseUrl}/chat/completions`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -361,7 +364,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ success: false, error: "Unknown action." }, { status: 400 });
   } catch (error) {
-    console.error("[POST /api/admin/llm/providers]", error);
+    logError("[POST /api/admin/llm/providers]", error);
     return NextResponse.json(
       { success: false, error: "Failed to run the action." },
       { status: 500 }
@@ -374,7 +377,7 @@ export async function DELETE(request: NextRequest) {
     await clearStoredLlmSettings(await actor(request));
     return NextResponse.json({ success: true, data: await buildView() });
   } catch (error) {
-    console.error("[DELETE /api/admin/llm/providers]", error);
+    logError("[DELETE /api/admin/llm/providers]", error);
     return NextResponse.json(
       { success: false, error: "Failed to clear LLM provider config." },
       { status: 500 }

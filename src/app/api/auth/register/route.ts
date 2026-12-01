@@ -13,6 +13,9 @@ import {
   touchUserLastLogin,
 } from "@/lib/auth/store";
 import { signSession, SESSION_COOKIE, SESSION_TTL_SECONDS } from "@/lib/auth/session";
+import { consumeRateLimit, REGISTER_IP_LIMIT, REGISTER_WINDOW_MS } from "@/lib/auth/rate-limit";
+import { trustedClientIp } from "@/lib/market/rate-limit";
+import { logError } from "@/lib/obs/redact";
 
 export const dynamic = "force-dynamic";
 
@@ -52,6 +55,29 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // AUTH-RATE: chặn tạo tài khoản hàng loạt từ một IP.
+    // Không có IP tin cậy (chưa bật TRUST_PROXY) thì BỎ bucket IP: bucket chung
+    // "unknown" cho phép một client khoá đăng ký của cả site. Bù lại bằng
+    // bucket theo username — vẫn chặn spam lặp lại cùng một tên.
+    const ip = trustedClientIp(request.headers);
+    const [ipLimit, userLimit] = await Promise.all([
+      ip
+        ? consumeRateLimit(`register:ip:${ip}`, REGISTER_IP_LIMIT, REGISTER_WINDOW_MS)
+        : Promise.resolve(null),
+      consumeRateLimit(
+        `register:user:${username.toLowerCase()}`,
+        REGISTER_IP_LIMIT,
+        REGISTER_WINDOW_MS
+      ),
+    ]);
+    if (!userLimit.allowed || (ipLimit && !ipLimit.allowed)) {
+      const retryAfterSec = Math.max(1, userLimit.retryAfterSec, ipLimit?.retryAfterSec ?? 0);
+      return NextResponse.json(
+        { success: false, error: "Quá nhiều lần đăng ký. Vui lòng thử lại sau." },
+        { status: 429, headers: { "retry-after": String(retryAfterSec) } }
+      );
+    }
+
     // Username is shared namespace with admins (one login form for both) —
     // block any collision so a user account can never shadow an admin name.
     const [existingUser, existingAdmin] = await Promise.all([
@@ -69,7 +95,13 @@ export async function POST(request: NextRequest) {
 
     let token: string;
     try {
-      token = await signSession({ sub: "user", username: user.username, displayName: user.displayName ?? undefined });
+      token = await signSession({
+        sub: "user",
+        username: user.username,
+        displayName: user.displayName ?? undefined,
+        uid: user.id,
+        ver: user.sessionVersion,
+      });
     } catch (signError) {
       console.error("[POST /api/auth/register] signSession failed:", signError);
       // Account was created; the user can still log in once AUTH_SECRET is fixed.
@@ -98,7 +130,7 @@ export async function POST(request: NextRequest) {
     });
     return res;
   } catch (error) {
-    console.error("[POST /api/auth/register]", error);
+    logError("[POST /api/auth/register]", error);
     return NextResponse.json(
       { success: false, error: "Không thể tạo tài khoản lúc này." },
       { status: 500 }

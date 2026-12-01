@@ -204,17 +204,6 @@ function setupFor(row: RadarRow): SetupLevels | null {
   return null;
 }
 
-/** Tín hiệu gần nhất của từng symbol+side trong ledger cũ. */
-function latestSignalsByKey(existing: RadarSignalRecord[]): Map<string, RadarSignalRecord> {
-  const map = new Map<string, RadarSignalRecord>();
-  for (const signal of existing) {
-    const key = biasTrackKey(signal.symbol, signal.side);
-    const current = map.get(key);
-    if (!current || Date.parse(signal.at) > Date.parse(current.at)) map.set(key, signal);
-  }
-  return map;
-}
-
 export interface SignalBatchOutcome {
   /** Số tín hiệu bias mới thực sự ghi vào ledger. */
   signals: number;
@@ -267,6 +256,17 @@ export async function recordSignalBatch(params: {
     : dispatch(params.rows, params.market)
   ).catch(() => 0);
   return { signals: fresh.length, rowAlerts };
+}
+
+/** Tín hiệu gần nhất của từng symbol+side trong ledger cũ. */
+function latestSignalsByKey(existing: RadarSignalRecord[]): Map<string, RadarSignalRecord> {
+  const map = new Map<string, RadarSignalRecord>();
+  for (const signal of existing) {
+    const key = biasTrackKey(signal.symbol, signal.side);
+    const current = map.get(key);
+    if (!current || Date.parse(signal.at) > Date.parse(current.at)) map.set(key, signal);
+  }
+  return map;
 }
 
 async function readSignals(): Promise<RadarSignalRecord[]> {
@@ -442,7 +442,6 @@ export async function recordAllRadarCohorts(
     );
   }
 
-  // `readSignals()` không throw: lỗi DB trả [] như trước.
   const prevBiasByKey = lastBiasBySymbolSide(existing);
 
   const candidates = plan.map<RadarSignalRecord>(({ side, row }) => {
@@ -563,6 +562,7 @@ export async function recordAllRadarCohorts(
     at: new Date().toISOString(),
   };
 }
+
 
 async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const results = new Array<R>(items.length);

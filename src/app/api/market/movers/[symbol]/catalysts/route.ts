@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { normalizeSymbol } from "@/lib/market/radar";
-import { getCatalystLimiter, clientIpFromHeaders, rateLimitHeaders } from "@/lib/market/rate-limit";
+import { getCatalystLimiter, rateLimitKey, rateLimitHeaders } from "@/lib/market/rate-limit";
 import { matchCatalystsForSymbol } from "@/lib/catalyst/matching";
 import { readRecentCatalystFacts } from "@/lib/catalyst/store";
 import { buildTemplateSummary, emptyCatalystNote, summarizeCatalysts } from "@/lib/catalyst/summarize";
@@ -22,7 +22,9 @@ export async function GET(
 ) {
   // Nạp config runtime trước để rate limit/LLM dùng giá trị mới nhất (DB > env).
   await readRadarRuntimeConfig();
-  const rate = getCatalystLimiter().check(clientIpFromHeaders(request.headers));
+  const rate = getCatalystLimiter().check(
+    rateLimitKey(request.headers, (await params).symbol)
+  );
   if (!rate.allowed) {
     return NextResponse.json(
       { success: false, error: `Quá nhiều request. Thử lại sau ${rate.retryAfterSec}s.` },
