@@ -450,6 +450,32 @@ export const watchlists = pgTable(
   })
 );
 
+// ==================== PRODUCT EVENTS (ADR-0001 triggers) ====================
+export const productEvents = pgTable(
+  "product_events",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    name: varchar("name", { length: 64 }).notNull(),
+    metadata: jsonb("metadata"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("product_events_name_created_idx").on(table.name, table.createdAt)]
+);
+
+// ==================== WATCHLIST SHARE LINKS ====================
+export const watchlistShares = pgTable(
+  "watchlist_shares",
+  {
+    id: serial("id").primaryKey(),
+    tokenHash: varchar("token_hash", { length: 64 }).notNull(),
+    createdBy: varchar("created_by", { length: 50 }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [unique("watchlist_shares_token_hash_unique").on(table.tokenHash)]
+);
+
 // ==================== SCHEDULER_LOG ====================
 export const schedulerLogs = pgTable(
   "scheduler_logs",

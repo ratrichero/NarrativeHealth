@@ -17,7 +17,45 @@ export interface DashboardData {
   topMovers: CoinMover[];
   weakestCoins: CoinMover[];
   alertCount: number;
+  /** 3–5 thay đổi đáng chú ý (narrative, cụm radar, catalyst) cho khối digest. */
+  digest?: DashboardDigestItem[];
+  /** Pick còn PENDING trong 14 ngày gần nhất kèm diễn biến giá. */
+  openPicks?: OpenPick[];
+  /** Số pick bị ẩn vì giá lệch bất thường so với entry (nghi đổi đơn vị giá). */
+  openPicksAnomalies?: number;
+  /** Kết quả các pick đã chốt trong cùng cửa sổ 14 ngày. */
+  openPickOutcomes?: OpenPickOutcomes;
   lastUpdate: string;
+}
+
+export interface OpenPickOutcomes {
+  tp1: number;
+  tp2: number;
+  sl: number;
+  expired: number;
+  total: number;
+}
+
+export interface OpenPick {
+  coinId?: number;
+  dataDate: string;
+  symbol: string;
+  direction: string;
+  entryMid: number | null;
+  currentPrice: number | null;
+  pctFromEntry: number | null;
+  pnlPct: number | null;
+  tp1Pct: number | null;
+  slPct: number | null;
+  daysOpen: number;
+  expiresInDays: number;
+  largeMove?: boolean;
+}
+
+export interface DashboardDigestItem {
+  kind: "narrative" | "cluster" | "catalyst";
+  text: string;
+  href: string;
 }
 
 export interface NarrativeSummary {
@@ -232,6 +270,13 @@ export interface WatchlistItem {
   status: HealthStatus | null;
   signal: RecommendationSignal | null;
   confidenceScore: number | null;
+  /** Pick PENDING đang mở cho coin này, nếu có (ghép từ open picks). */
+  pendingPick?: {
+    direction: string;
+    dataDate: string;
+    pnlPct: number | null;
+    daysOpen: number;
+  } | null;
 }
 
 // Admin Types
