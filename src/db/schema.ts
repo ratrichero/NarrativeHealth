@@ -2017,3 +2017,17 @@ export const trackRecordSnapshots = pgTable(
 
 export type TrackRecordSnapshotRow = typeof trackRecordSnapshots.$inferSelect;
 export type NewTrackRecordSnapshot = typeof trackRecordSnapshots.$inferInsert;
+
+// ==================== ADMIN AUDIT LOG ====================
+export const adminAuditLog = pgTable("admin_audit_log", {
+  id: serial("id").primaryKey(),
+  action: varchar("action", { length: 50 }).notNull(),
+  entityType: varchar("entity_type", { length: 50 }).notNull(),
+  entityId: integer("entity_id"),
+  actor: varchar("actor", { length: 100 }).default("admin").notNull(),
+  detail: jsonb("detail"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export type AdminAuditLogRow = typeof adminAuditLog.$inferSelect;
+export type NewAdminAuditLog = typeof adminAuditLog.$inferInsert;

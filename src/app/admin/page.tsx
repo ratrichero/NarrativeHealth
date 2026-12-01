@@ -143,6 +143,20 @@ async function deleteNarrative(id: number) {
   return result.data;
 }
 
+async function restoreNarrative(id: number) {
+  const response = await fetch(`/api/narratives/${id}/restore`, { method: "POST" });
+  const result = await response.json();
+  if (!result.success) throw new Error(result.error);
+  return result.data;
+}
+
+async function fetchAuditLog(): Promise<any[]> {
+  const response = await fetch("/api/admin/audit-log?limit=100");
+  const result = await response.json();
+  if (!result.success) throw new Error(result.error);
+  return result.data;
+}
+
 // Coin CRUD functions
 async function createCoin(data: {
   symbol: string;
@@ -183,6 +197,13 @@ async function updateCoin(id: number, data: {
 
 async function deleteCoin(id: number) {
   const response = await fetch(`/api/coins/${id}`, { method: "DELETE" });
+  const result = await response.json();
+  if (!result.success) throw new Error(result.error);
+  return result.data;
+}
+
+async function restoreCoin(id: number) {
+  const response = await fetch(`/api/coins/${id}/restore`, { method: "POST" });
   const result = await response.json();
   if (!result.success) throw new Error(result.error);
   return result.data;
@@ -446,7 +467,8 @@ type TabType =
   | "auth"
   | "accounts"
   | "llm"
-  | "backtest";
+  | "backtest"
+  | "audit";
 
 /**
  * AUTH-01 + Panel re-org — tabs grouped into modules rendered as icon cards
@@ -507,6 +529,7 @@ const ADMIN_MODULES: {
       { id: "backtest", label: "Backtest" },
       { id: "analytics", label: "Analytics" },
       { id: "chat-report", label: "Chat Report" },
+      { id: "audit", label: "Audit Log" },
     ],
   },
 ];
@@ -2887,6 +2910,15 @@ export default function AdminPage() {
     mutationFn: deleteNarrative,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "narratives"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
+    },
+  });
+
+  const restoreNarrativeMutation = useMutation({
+    mutationFn: restoreNarrative,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin", "narratives"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
     },
   });
 
@@ -2911,7 +2943,22 @@ export default function AdminPage() {
     mutationFn: deleteCoin,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "coins"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
     },
+  });
+
+  const restoreCoinMutation = useMutation({
+    mutationFn: restoreCoin,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin", "coins"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
+    },
+  });
+
+  const { data: auditLogData, isLoading: auditLogLoading } = useQuery({
+    queryKey: ["admin", "audit-log"],
+    queryFn: fetchAuditLog,
+    enabled: activeTab === "audit",
   });
 
   const autoFetchMutation = useMutation({
@@ -2998,6 +3045,7 @@ export default function AdminPage() {
     { id: "backtest", label: "Backtest", icon: BarChart3 },
     { id: "analytics", label: "Analytics", icon: BarChart3 },
     { id: "chat-report", label: "Chat Report", icon: MessageSquare },
+    { id: "audit", label: "Audit Log", icon: ScrollText },
   ];
 
   const activeModule = ADMIN_MODULES.find((mod) =>
@@ -3449,18 +3497,31 @@ export default function AdminPage() {
                             >
                               <RefreshCw className="h-4 w-4 text-cyan-400" />
                             </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => {
-                                if (confirm(`Are you sure you want to delete "${n.name}"?`)) {
-                                  deleteNarrativeMutation.mutate(n.id);
-                                }
-                              }}
-                              loading={deleteNarrativeMutation.isPending}
-                            >
-                              <Trash2 className="h-4 w-4 text-red-400" />
-                            </Button>
+                            {n.isActive ? (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => {
+                                  if (confirm(`Deactivate narrative "${n.name}"?`)) {
+                                    deleteNarrativeMutation.mutate(n.id);
+                                  }
+                                }}
+                                loading={deleteNarrativeMutation.isPending}
+                                title="Soft-delete (deactivate)"
+                              >
+                                <Trash2 className="h-4 w-4 text-red-400" />
+                              </Button>
+                            ) : (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => restoreNarrativeMutation.mutate(n.id)}
+                                loading={restoreNarrativeMutation.isPending}
+                                title="Restore narrative"
+                              >
+                                <RefreshCw className="h-4 w-4 text-green-400" />
+                              </Button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -3599,18 +3660,31 @@ export default function AdminPage() {
                               >
                                 <Edit2 className="h-4 w-4" />
                               </Button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => {
-                                  if (confirm(`Are you sure you want to delete "${c.symbol}"?`)) {
-                                    deleteCoinMutation.mutate(c.id);
-                                  }
-                                }}
-                                loading={deleteCoinMutation.isPending}
-                              >
-                                <Trash2 className="h-4 w-4 text-red-400" />
-                              </Button>
+                              {c.isActive ? (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => {
+                                    if (confirm(`Deactivate coin "${c.symbol}"?`)) {
+                                      deleteCoinMutation.mutate(c.id);
+                                    }
+                                  }}
+                                  loading={deleteCoinMutation.isPending}
+                                  title="Soft-delete (deactivate)"
+                                >
+                                  <Trash2 className="h-4 w-4 text-red-400" />
+                                </Button>
+                              ) : (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => restoreCoinMutation.mutate(c.id)}
+                                  loading={restoreCoinMutation.isPending}
+                                  title="Restore coin"
+                                >
+                                  <RefreshCw className="h-4 w-4 text-green-400" />
+                                </Button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -4541,9 +4615,45 @@ export default function AdminPage() {
             </div>
           )}
 
-          {activeTab === "radar-config" && <RadarConfigSection />}
-
-          {activeTab === "analytics" && (
+                     {activeTab === "radar-config" && <RadarConfigSection />}
+           {activeTab === "audit" && (
+             <div>
+               <div className="p-4 border-b border-slate-800">
+                 <h3 className="text-lg font-semibold text-white">Audit Log</h3>
+               </div>
+               {auditLogLoading ? (
+                 <div className="py-12 text-center">
+                   <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-cyan-500 mx-auto" />
+                 </div>
+               ) : !auditLogData || auditLogData.length === 0 ? (
+                 <div className="py-12 text-center text-slate-500">No audit events yet.</div>
+               ) : (
+                 <div className="overflow-x-auto">
+                   <table className="w-full min-w-[760px]">
+                     <thead>
+                       <tr className="border-b border-slate-800">
+                         <th className="text-left text-xs font-medium text-slate-500 uppercase py-3 px-6">Time</th>
+                         <th className="text-left text-xs font-medium text-slate-500 uppercase py-3 px-4">Action</th>
+                         <th className="text-left text-xs font-medium text-slate-500 uppercase py-3 px-4">Entity</th>
+                         <th className="text-left text-xs font-medium text-slate-500 uppercase py-3 px-4">Detail</th>
+                       </tr>
+                     </thead>
+                     <tbody>
+                       {auditLogData.map((row: any) => (
+                         <tr key={row.id} className="border-b border-slate-800/50">
+                           <td className="py-3 px-6 text-slate-400 text-sm">{new Date(row.createdAt).toLocaleString()}</td>
+                           <td className="py-3 px-4 text-white">{row.action}</td>
+                           <td className="py-3 px-4 text-slate-400">{row.entityType} #{row.entityId}</td>
+                           <td className="py-3 px-4 text-slate-400 text-sm">{JSON.stringify(row.detail || {})}</td>
+                         </tr>
+                       ))}
+                     </tbody>
+                   </table>
+                 </div>
+               )}
+             </div>
+           )}
+           {activeTab === "analytics" && (
             <div className="space-y-6">
               <MoversPipelineSection />
               <CatalystSyncSection />

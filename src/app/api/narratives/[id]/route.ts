@@ -1,13 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import {
-  narratives,
+import { narratives,
   narrativeHealth,
   coinNarratives,
   coins,
   healthScores,
   recommendations,
   features,
+  adminAuditLog,
 } from "@/db/schema";
 import { eq, and, desc, gte, sql, inArray } from "drizzle-orm";
 import { getHealthStatus, getBusinessDate } from "@/lib/utils";
@@ -349,19 +349,28 @@ export async function DELETE(
       );
     }
 
-    const [deleted] = await db
-      .delete(narratives)
+    const [updated] = await db
+      .update(narratives)
+      .set({ isActive: false, updatedAt: new Date() })
       .where(eq(narratives.id, narrativeId))
       .returning();
 
-    if (!deleted) {
+    if (!updated) {
       return NextResponse.json(
         { success: false, error: "Narrative not found" },
         { status: 404 }
       );
     }
 
-    return NextResponse.json({ success: true, data: { deleted: true } });
+    await db.insert(adminAuditLog).values({
+      action: "soft_delete",
+      entityType: "narrative",
+      entityId: narrativeId,
+      actor: "admin",
+      detail: { name: updated.name },
+    });
+
+    return NextResponse.json({ success: true, data: { deleted: true, soft: true } });
   } catch (error) {
     console.error("Error deleting narrative:", error);
     return NextResponse.json(

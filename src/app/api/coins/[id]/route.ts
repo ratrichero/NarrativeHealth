@@ -11,6 +11,7 @@ import {
   coinMetrics,
   sourceStatus,
   narrativeHealth,
+  adminAuditLog,
 } from "@/db/schema";
 import { eq, and, desc, gte, or } from "drizzle-orm";
 import { getHealthStatus, getBusinessDate } from "@/lib/utils";
@@ -368,71 +369,29 @@ export async function DELETE(
       );
     }
 
-    // Delete dependent data first (foreign key constraints)
-    // Delete coin narratives associations
-    await db
-      .delete(coinNarratives)
-      .where(eq(coinNarratives.coinId, coinId));
-
-    // Delete narrative health (top_coin_id and weakest_coin_id reference coins)
-    await db
-      .delete(narrativeHealth)
-      .where(
-        or(
-          eq(narrativeHealth.topCoinId, coinId),
-          eq(narrativeHealth.weakestCoinId, coinId)
-        )
-      );
-
-    // Delete coin metrics
-    await db
-      .delete(coinMetrics)
-      .where(eq(coinMetrics.coinId, coinId));
-
-    // Delete coin metrics
-    await db
-      .delete(coinMetrics)
-      .where(eq(coinMetrics.coinId, coinId));
-
-    // Delete health scores
-    await db
-      .delete(healthScores)
-      .where(eq(healthScores.coinId, coinId));
-
-    // Delete recommendations
-    await db
-      .delete(recommendations)
-      .where(eq(recommendations.coinId, coinId));
-
-    // Delete features
-    await db
-      .delete(features)
-      .where(eq(features.coinId, coinId));
-
-    // Delete market price daily
-    await db
-      .delete(marketPriceDaily)
-      .where(eq(marketPriceDaily.coinId, coinId));
-
-    // Delete source status
-    await db
-      .delete(sourceStatus)
-      .where(eq(sourceStatus.coinId, coinId));
-
-    // Delete coin
-    const [deleted] = await db
-      .delete(coins)
+    // Soft-delete: keep the coin row and all history for restore/audit.
+    const [updated] = await db
+      .update(coins)
+      .set({ isActive: false, updatedAt: new Date() })
       .where(eq(coins.id, coinId))
       .returning();
 
-    if (!deleted) {
+    if (!updated) {
       return NextResponse.json(
         { success: false, error: "Coin not found" },
         { status: 404 }
       );
     }
 
-    return NextResponse.json({ success: true, data: { deleted: true } });
+    await db.insert(adminAuditLog).values({
+      action: "soft_delete",
+      entityType: "coin",
+      entityId: coinId,
+      actor: "admin",
+      detail: { symbol: updated.symbol, name: updated.name },
+    });
+
+    return NextResponse.json({ success: true, data: { deleted: true, soft: true } });
   } catch (error) {
     console.error("Error deleting coin:", error);
     return NextResponse.json(
