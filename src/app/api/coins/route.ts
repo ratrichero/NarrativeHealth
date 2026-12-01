@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { coins, coinNarratives, narratives } from "@/db/schema";
-import { eq, sql, inArray } from "drizzle-orm";
+import { eq, sql, inArray, and, or, ilike } from "drizzle-orm";
 import { authorizeCatalogWrite } from "@/lib/auth/guard";
 import { isUniqueViolation } from "@/lib/db/errors";
 
@@ -15,6 +15,37 @@ export async function GET(request: NextRequest) {
     const offsetRaw = Number(searchParams.get("offset"));
     const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 500) : 200;
     const offset = Number.isFinite(offsetRaw) && offsetRaw >= 0 ? Math.floor(offsetRaw) : 0;
+    const q = searchParams.get("q")?.trim();
+    const narrative = searchParams.get("narrative")?.trim();
+
+    const conditions = [];
+    if (q) {
+      conditions.push(
+        or(ilike(coins.symbol, `%${q}%`), ilike(coins.name, `%${q}%`))
+      );
+    }
+    if (narrative && narrative !== "all") {
+      const narrativeCoinIds = await db
+        .select({ coinId: coinNarratives.coinId })
+        .from(coinNarratives)
+        .innerJoin(narratives, eq(narratives.id, coinNarratives.narrativeId))
+        .where(eq(narratives.name, narrative));
+      const ids = narrativeCoinIds.map((r) => r.coinId);
+      if (ids.length === 0) {
+        return NextResponse.json(
+          { success: true, data: [] },
+          { headers: { "X-Total-Count": "0" } }
+        );
+      }
+      conditions.push(inArray(coins.id, ids));
+    }
+
+    const whereClause = conditions.length ? and(...conditions) : undefined;
+
+    const [{ total }] = await db
+      .select({ total: sql<number>`count(*)` })
+      .from(coins)
+      .where(whereClause);
 
     const allCoins = await db
       .select({
@@ -29,6 +60,7 @@ export async function GET(request: NextRequest) {
         createdAt: coins.createdAt,
       })
       .from(coins)
+      .where(whereClause)
       .orderBy(coins.symbol)
       .limit(limit)
       .offset(offset);
@@ -56,7 +88,10 @@ export async function GET(request: NextRequest) {
       createdAt: c.createdAt.toISOString(),
     }));
 
-    return NextResponse.json({ success: true, data: result });
+    return NextResponse.json(
+      { success: true, data: result },
+      { headers: { "X-Total-Count": String(total ?? 0) } }
+    );
   } catch (error) {
     console.error("Error fetching coins:", error);
     return NextResponse.json(

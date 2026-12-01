@@ -57,11 +57,17 @@ async function fetchNarratives(): Promise<AdminNarrative[]> {
   return data.data;
 }
 
-async function fetchCoins(): Promise<AdminCoin[]> {
-  const response = await fetch("/api/coins?limit=1000");
+async function fetchCoins(params?: { limit?: number; offset?: number; q?: string; narrative?: string }): Promise<{ items: AdminCoin[]; total: number }> {
+  const url = new URL("/api/coins", window.location.origin);
+  url.searchParams.set("limit", String(params?.limit ?? 50));
+  url.searchParams.set("offset", String(params?.offset ?? 0));
+  if (params?.q) url.searchParams.set("q", params.q);
+  if (params?.narrative && params.narrative !== "all") url.searchParams.set("narrative", params.narrative);
+  const response = await fetch(url.toString());
   const data = await response.json();
   if (!data.success) throw new Error(data.error);
-  return data.data;
+  const total = Number(response.headers.get("X-Total-Count") || "0");
+  return { items: data.data, total };
 }
 
 async function fetchConfigs(): Promise<ConfigItem[]> {
@@ -2713,34 +2719,24 @@ export default function AdminPage() {
     enabled: activeTab === "narratives" || activeTab === "coins",
   });
 
-  const { data: coins, isLoading: coinsLoading } = useQuery({
-    queryKey: ["admin", "coins"],
-    queryFn: fetchCoins,
+  const [coinPage, setCoinPage] = useState(0);
+  const coinPageSize = 50;
+  const { data: coinsResult, isLoading: coinsLoading } = useQuery({
+    queryKey: ["admin", "coins", coinPage, selectedNarrativeFilter, globalSearchQuery, coinSearchQuery],
+    queryFn: () =>
+      fetchCoins({
+        limit: coinPageSize,
+        offset: coinPage * coinPageSize,
+        q: (globalSearchQuery || coinSearchQuery).trim() || undefined,
+        narrative: selectedNarrativeFilter,
+      }),
     enabled: activeTab === "coins",
   });
+  const coins = coinsResult?.items;
+  const coinsTotal = coinsResult?.total ?? 0;
 
-  // Filter coins based on narrative and search query
-  const filteredCoins = coins?.filter((coin) => {
-    // Filter by narrative
-    if (selectedNarrativeFilter !== "all") {
-      if (!coin.narratives.includes(selectedNarrativeFilter)) {
-        return false;
-      }
-    }
-
-    // Filter by search query (coin-local + global)
-    const activeCoinQuery = (globalSearchQuery || coinSearchQuery).trim();
-    if (activeCoinQuery) {
-      const query = activeCoinQuery.toLowerCase();
-      const matchesSymbol = coin.symbol.toLowerCase().includes(query);
-      const matchesName = coin.name.toLowerCase().includes(query);
-      if (!matchesSymbol && !matchesName) {
-        return false;
-      }
-    }
-
-    return true;
-  }) || [];
+  // Server-side filtering/pagination is used; keep filteredCoins alias for UI.
+  const filteredCoins = coins || [];
 
   const { data: configs, isLoading: configsLoading } = useQuery({
     queryKey: ["admin", "configs"],
@@ -3879,6 +3875,22 @@ export default function AdminPage() {
                   </table>
                 </div>
               )}
+            </div>
+          )}
+
+          {activeTab === "coins" && (
+            <div className="flex items-center justify-between px-4 py-2 text-xs text-slate-400">
+              <span>
+                Trang {coinPage + 1} · {coinsTotal} coins
+              </span>
+              <div className="flex gap-2">
+                <Button size="sm" variant="secondary" disabled={coinPage === 0} onClick={() => setCoinPage((p) => Math.max(0, p - 1))}>
+                  Trước
+                </Button>
+                <Button size="sm" variant="secondary" disabled={(coinPage + 1) * coinPageSize >= coinsTotal} onClick={() => setCoinPage((p) => p + 1)}>
+                  Sau
+                </Button>
+              </div>
             </div>
           )}
 
