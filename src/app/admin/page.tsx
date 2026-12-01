@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { ChatAnalyticsSection } from "@/components/admin/ChatAnalyticsSection";
 import { ChatReportSection } from "@/components/admin/ChatReportSection";
 import { LlmProvidersSection } from "@/components/admin/LlmProvidersSection";
+import { DashboardSummary } from "@/components/admin/DashboardSummary";
 import { Card, CardHeader, CardContent, CardTitle } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
@@ -433,7 +434,6 @@ type TabType =
   | "auth"
   | "accounts"
   | "llm"
-  | "llm-config"
   | "backtest";
 
 /**
@@ -491,8 +491,7 @@ const ADMIN_MODULES: {
       { id: "config", label: "Config" },
       { id: "radar-config", label: "Radar & Catalyst" },
       { id: "logs", label: "Logs" },
-      { id: "llm", label: "LLM Monitor" },
-      { id: "llm-config", label: "LLM Providers" },
+      { id: "llm", label: "LLM Health" },
       { id: "backtest", label: "Backtest" },
       { id: "analytics", label: "Analytics" },
       { id: "chat-report", label: "Chat Report" },
@@ -2958,8 +2957,7 @@ export default function AdminPage() {
     { id: "config", label: "Config", icon: Settings },
     { id: "radar-config", label: "Radar & Catalyst", icon: SlidersHorizontal },
     { id: "logs", label: "Logs", icon: ScrollText },
-    { id: "llm", label: "LLM Monitor", icon: Activity },
-    { id: "llm-config", label: "LLM Providers", icon: Zap },
+    { id: "llm", label: "LLM Health", icon: Activity },
     { id: "backtest", label: "Backtest", icon: BarChart3 },
     { id: "analytics", label: "Analytics", icon: BarChart3 },
     { id: "chat-report", label: "Chat Report", icon: MessageSquare },
@@ -3261,6 +3259,9 @@ export default function AdminPage() {
           </div>
         </div>
       )}
+
+      {/* Dashboard summary — tổng quan hệ thống */}
+      <DashboardSummary />
 
       {/* Module cards — chọn module trước, tab bar dưới chỉ hiện tab của module đó */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 md:gap-3">
@@ -4527,8 +4528,12 @@ export default function AdminPage() {
           )}
 
           {/* AUTH-01: Access module — user-auth toggle + admin login entry */}
-          {activeTab === "llm" && <LlmMonitorSection />}
-          {activeTab === "llm-config" && <LlmProvidersSection />}
+          {activeTab === "llm" && (
+            <div className="space-y-6">
+              <LlmMonitorSection />
+              <LlmProvidersSection />
+            </div>
+          )}
           {activeTab === "backtest" && <BacktestSection />}
           {activeTab === "auth" && <AuthSettingsSection />}
 
