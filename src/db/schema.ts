@@ -1901,24 +1901,6 @@ export type NewRadarBiasLog = typeof radarBiasLog.$inferInsert;
 export type RadarBiasOutcomeRow = typeof radarBiasOutcome.$inferSelect;
 export type NewRadarBiasOutcome = typeof radarBiasOutcome.$inferInsert;
 
-// ==================== TRACK_RECORD_SNAPSHOTS (SNAPSHOT-02) ====================
-// Bản chụp công khai theo ngày, append-only. Mỗi dòng giữ hash của payload và
-// ``head_hash`` (neo để in ra ngoài). Xem src/lib/backtest/snapshot.ts.
-export const trackRecordSnapshots = pgTable(
-  "track_record_snapshots",
-  {
-    day: date("day").primaryKey(),
-    payloadHash: varchar("payload_hash", { length: 64 }).notNull(),
-    headHash: varchar("head_hash", { length: 64 }).notNull(),
-    metricsVersion: varchar("metrics_version", { length: 40 }).notNull(),
-    payload: jsonb("payload").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => [index("track_record_snapshots_created_idx").on(table.createdAt)]
-);
-
-export type TrackRecordSnapshotRow = typeof trackRecordSnapshots.$inferSelect;
-export type NewTrackRecordSnapshot = typeof trackRecordSnapshots.$inferInsert;
 // ==================== RADAR_ALERT_OUTBOX (RADAR-TG P2) ====================
 // Mỗi (alert, kênh, đích) là một dòng. Ghi PENDING TRƯỚC khi gửi để alert
 // không mất khi Telegram/webhook lỗi tạm thời; job drain thử lại theo backoff
@@ -1986,3 +1968,21 @@ export const radarSubscribers = pgTable(
 export type RadarSubscriberRow = typeof radarSubscribers.$inferSelect;
 export type NewRadarSubscriber = typeof radarSubscribers.$inferInsert;
 
+// ==================== TRACK_RECORD_SNAPSHOTS (SNAPSHOT-02) ====================
+// Bản chụp công khai theo ngày, append-only. Mỗi dòng giữ hash của payload và
+// ``head_hash`` (neo để in ra ngoài). Xem src/lib/backtest/snapshot.ts.
+export const trackRecordSnapshots = pgTable(
+  "track_record_snapshots",
+  {
+    day: date("day").primaryKey(),
+    payloadHash: varchar("payload_hash", { length: 64 }).notNull(),
+    headHash: varchar("head_hash", { length: 64 }).notNull(),
+    metricsVersion: varchar("metrics_version", { length: 40 }).notNull(),
+    payload: jsonb("payload").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("track_record_snapshots_created_idx").on(table.createdAt)]
+);
+
+export type TrackRecordSnapshotRow = typeof trackRecordSnapshots.$inferSelect;
+export type NewTrackRecordSnapshot = typeof trackRecordSnapshots.$inferInsert;

@@ -282,9 +282,6 @@ Ba nơi ghi nhận, **làm ít nhất hai** (DB không tính — đó chính là
    chốt. Dòng `[SNAPSHOT-ANCHOR] delivered=1 …` chỉ có `head`, và dòng
    `[SNAPSHOT-02] head=…` của scheduler cũng thiếu `payloadHash` — cả hai **không**
    dùng được cho `--anchor-file` (script cần đủ `day` + `payloadHash` + `head`).
-   Tin nhắn neo ở mục 1 thì dùng được thẳng: dán nguyên tin nhắn vào một file
-   (giữ đủ ba dòng `day:`, `payloadHash:`, `head:`) rồi truyền file đó cho
-   `--anchor-file` — không cần thêm prefix `[SNAPSHOT-ANCHOR]`.
 3. **Một bản ghi bất biến bên ngoài**: commit rỗng vào repo, ticket, hoặc gist —
    miễn là có timestamp và không sửa lại được:
 
@@ -312,15 +309,7 @@ Cờ của script (đọc từ `scripts/verify-snapshot.mjs`):
 - `--base-url` — mặc định `http://localhost:3000` (hoặc env
   `NARRATIVEHEALTH_BASE_URL`).
 - `--head <hash>` — so với head của **bản mới nhất trong lượt kiểm**.
-- `--anchor-file <file neo>` — đối chiếu nhiều neo một lượt. Nhận cả hai định
-  dạng: dòng log `[SNAPSHOT-ANCHOR] day=… payloadHash=… head=…` và tin nhắn neo
-  dán từ Telegram (khối `day: …` / `payloadHash: …` / `head: …`, không prefix).
-  Khối tin nhắn được chốt khi gặp dòng `head:`; thiếu một trong ba field thì bỏ
-  khối đó và script cảnh báo "không có neo nào đọc được".
-  Ngày có trong file neo mà **không còn** trong danh sách bản chụp là dòng đã bị xoá
-  khỏi DB → script **fail** (trừ ngày cũ hơn cửa sổ `--days`, chỉ ghi chú). Đây là
-  chỗ duy nhất bắt được một dòng GIỮA chuỗi bị xoá: health chỉ báo `warn` cho lỗ
-  giữa chuỗi vì không chốt bù được.
+- `--anchor-file <file log>` — đối chiếu nhiều dòng `[SNAPSHOT-ANCHOR]` một lượt.
 
 **Rate limit:** mỗi ngày là một request vào `/api/track-record/snapshots/<ngày>`,
 trần `RADAR_SNAPSHOT_PAYLOAD_PER_IP_PER_MIN` (mặc định **30/phút/IP**). `--days 90`
@@ -328,9 +317,7 @@ từ một IP sẽ ăn `429` giữa chừng và script exit `1` với các ngày
 payload`. Chạy theo lô **≤ 25 ngày** (hoặc `--day` từng ngày), hoặc tạm nâng env
 này trên VPS rồi restart — đừng kết luận dữ liệu sai vì 429.
 
-Kỳ vọng: `OK <ngày> …` cho từng ngày và `TẤT CẢ KHỚP`, exit code `0`. Có
-`THẤT BẠI` thì đọc từng dòng `✗`: `payloadHash lệch`/`headHash lệch` = dữ liệu bị
-sửa, `THIẾU trong danh sách bản chụp` = một ngày đã neo bị xoá khỏi DB.
+Kỳ vọng: `OK <ngày> …` cho từng ngày và `TẤT CẢ KHỚP`, exit code `0`.
 
 ---
 
@@ -347,54 +334,19 @@ curl -sS https://<domain>/api/health/track-record \
 | --- | --- | --- |
 | `ok` | "Bản chụp <hôm qua>: payload khớp hash, head nối đúng (…)" | Đúng như mong đợi — lượt chốt đầu đã xong |
 | `warn` | "Chưa có bản chụp cho <hôm qua>" | Chưa chốt ngày vừa đóng: job chưa chạy hoặc lỗi. Chạy lại bước 3. Không có chốt bù — ngày đã lỡ là lỡ |
-| `warn` | "… N ngày đã đóng … KHÔNG có bản chụp …" | Có ngày đã đóng không có bản chụp trong 31 ngày gần nhất — đuôi (job chưa chạy tới) hoặc lỗ giữa chuỗi (ngày thiếu < `tip`). Không chốt bù được nên lỗ là **vĩnh viễn**; vì vậy đây là `warn`, không phải `fail` — xem "Chính sách lỗ giữa chuỗi" bên dưới |
+| `warn` | "… N ngày đã đóng … KHÔNG có bản chụp …" | Có ngày đã đóng không có bản chụp trong 31 ngày gần nhất. Không chốt bù được (số hiện tại không phải số của ngày đó); chỉ còn cách giữ refresh chạy đúng ngày |
 | `fail` | "KHÔNG khớp payload_hash" | Payload trong DB bị sửa sau khi công bố — đối chiếu với `head` đã lưu, không tự sửa DB |
 | `fail` | "head_hash không nối đúng neo" | `head_hash` trong DB bị sửa — so với bản đã neo ngoài |
 | `fail` | "Không đọc được bản chụp (đã chạy migration…)" | Migration chưa xong — quay lại bước 1 |
-| `warn` | `snapshot-freshness`: "Bản chụp mới nhất là … trong khi ngày đã đóng gần nhất là …" | **Watchdog nghi refresh chết**: bản chụp mới nhất đã trễ > 1 ngày nhưng chưa tới 3 ngày — một lượt refresh trượt là chuyện thường, health vẫn 200. Check này chỉ đọc một dòng nên còn nói được khi cả `/api/refresh` (nơi duy nhất tính gap) đã ngừng chạy — xem log refresh + job FastAPI |
-| `fail` | `snapshot-freshness`: "… (N ngày, ngưỡng 1, fail từ K ngày) — refresh/chốt đã ngừng chạy" | **Job chốt đã chết hẳn**: trễ ≥ `SNAPSHOT_STALE_FAIL_DAYS` ngày (mặc định 3, có thể nâng qua env `SNAPSHOT_STALE_FAIL_DAYS` khi đi qua dịp lễ/cuối tuần dài để tránh page nhầm). Health trả **503** để uptime monitor chỉ nhìn status code vẫn page được — đây là lý do phải là `fail`, `warn` luôn 200 nên monitor không bao giờ báo |
+| `warn` | `snapshot-freshness`: "Bản chụp mới nhất là … trong khi ngày đã đóng gần nhất là …" | **Watchdog refresh chết**: bản chụp mới nhất đã trễ > 1 ngày. Check này chỉ đọc một dòng nên còn nói được khi cả `/api/refresh` (nơi duy nhất tính gap) đã ngừng chạy — xem log refresh + job FastAPI |
 | `ok` | `snapshot-freshness`: "Chưa có bản chụp nào (deployment mới)" | Chưa chốt lần nào — không phải tụt lại; bước 3 sẽ tạo bản đầu tiên |
 
 Endpoint health trả **503** khi có bất kỳ check `fail`; `warn` vẫn `200` để
 monitor phân biệt "hỏng" với "cần xem". Lưu ý hai điều dễ đọc sai: (1) bản chụp
 hôm qua **ok** nhưng còn ngày thiếu trong 31 ngày vẫn là `warn` (detail nêu số
 ngày) — checklist bước 8 chỉ đạt `ok` khi không còn gap nào; (2) nếu check `read`
-fail, route trả sớm `503` với `{ok:false, status:"unhealthy", checks}` — thiếu
-`metricsVersion` (payload không dựng được nên không có), nhưng `status` luôn có,
-nên `jq '{status...}'` không in `status: null`. Đọc check `read` trong `checks` để
-biết lỗi đọc DB.
-
-### Chính sách lỗ giữa chuỗi: `warn`, không `fail`
-
-Một ngày đã đóng mà không có bản chụp thì **không bao giờ** được chốt bù: số
-hiện tại không phải số của ngày đó. Nghĩa là điều kiện "có lỗ giữa chuỗi"
-không tự hết, kể cả khi job chốt đã chạy lại bình thường.
-
-Vì vậy health để nó là `warn` (200), không phải `fail` (503):
-
-- **`fail` sẽ là 503 vĩnh viễn.** Monitor chỉ nhìn status code; vài ngày sau
-  một outage, monitor sẽ bị mute hoặc bị bỏ qua — và mọi `fail` thật sau đó
-  (payload bị sửa, head không nối, job chết) mất tiếng chuông.
-- **Phát hiện sửa/xoá dữ liệu là việc của neo, không phải của check này.** Mỗi
-  ngày chốt đã in `head` ra ngoài (kênh alert / `SNAPSHOT_ANCHOR_FILE` / log).
-  Xoá một dòng giữa chuỗi không làm head của các dòng sau lệch neo, nhưng ngày
-  đó biến mất khỏi danh sách bản chụp — đối chiếu file/tin nhắn neo là thấy.
-- `fail` (503) vẫn dành cho thứ đang hỏng **và sửa được**: thiếu
-  bảng/migration, payload không khớp `payload_hash`, `head_hash` không nối bản
-  trước, hoặc `snapshot-freshness` đã vượt ngưỡng (job chốt chết).
-
-Khi thấy `warn` có "Lỗ giữa chuỗi":
-
-1. `node scripts/verify-snapshot.mjs --base-url https://<domain> --anchor-file <file> --require-anchor --days 25`
-   — hoặc đối chiếu tay các dòng `[SNAPSHOT-ANCHOR] day=… head=…` của đúng
-   những ngày được liệt kê.
-2. Có bản neo cho ngày đó → dữ liệu từng tồn tại và đã bị xoá: ghi nhận sự cố,
-   **không** sửa DB, **không** chốt bù.
-3. Không có bản neo cho ngày đó (log neo cũng thiếu) → nhiều khả năng job chốt
-   đã chết đúng những ngày ấy; xác nhận bằng log refresh/scheduler rồi ghi nhận.
-4. Lỗ chỉ còn được nêu trong cửa sổ gap 31 ngày; ra khỏi cửa sổ thì check thôi
-   nhắc. Đó là lý do §5a vẫn phải giữ một lịch kiểm thưa cho bản đầy đủ và lưu
-   `head` đã neo — health không phải cuốn sổ của lịch sử.
+fail, route trả sớm `503` với `{ok:false, checks}` **không có** field `status`,
+nên `jq '{status...}'` in `status: null` — đọc `checks` thay vì kết luận.
 
 Kiểm phụ (tuỳ chọn):
 
@@ -414,38 +366,6 @@ ETAG=$(curl -sS -D - -o /dev/null https://<domain>/api/track-record/snapshots/20
 curl -sS -o /dev/null -w '%{http_code}\n' \
   -H "If-None-Match: $ETAG" https://<domain>/api/track-record/snapshots/2026-11-23
 ```
-
-### 5a. Uptime monitor: gọi chế độ rẻ `?probe=1`
-
-Monitor **không** nên gọi bản đầy đủ mỗi phút: bản đầy đủ dựng lại toàn bộ
-track record (đắt) và có thể `503` vì lý do dữ liệu chứ không phải vì hạ tầng
-chết. Chế độ probe chỉ chạy ba check rẻ — `schema`, `snapshot`,
-`snapshot-freshness` — không dựng payload và không có
-`read`/`freshness`/`live-since`/`origin`/`settlement`/`window`/`anchor`:
-
-```
-GET https://<domain>/api/health/track-record?probe=1
-```
-
-(`?mode=probe`, `?probe` và `?probe=true` cũng bật chế độ này.)
-
-```bash
-curl -sS -o /dev/null -w '%{http_code}\n' \
-  'https://<domain>/api/health/track-record?probe=1'   # 200 = ok, 503 = có check fail
-```
-
-- Đặt monitor **1–2 phút/lần** vào đúng URL trên; đây là endpoint duy nhất nên
-  gọi dày.
-- `200` = không check nào `fail`; vẫn có thể có `warn` (chưa cấu hình neo, bản
-  chụp trễ một ngày, …).
-- `503` = có `fail`: schema thiếu cột/migration chưa chạy, payload bị sửa, head
-  không nối, hoặc `snapshot-freshness` đã vượt `SNAPSHOT_STALE_FAIL_DAYS`. Lỗ
-  giữa chuỗi **chỉ là `warn`**, nên monitor sẽ không page vì nó (xem
-  "Chính sách lỗ giữa chuỗi" ở §5) — đó là lý do vẫn cần một lịch kiểm thưa
-  cho bản đầy đủ.
-- Bản đầy đủ (`/api/health/track-record`) giữ nhịp thưa hơn: checklist bước 8,
-  kiểm tay, hoặc một monitor nhịp giờ. Check `anchor` **chỉ có** ở bản đầy đủ,
-  nên đừng bỏ hẳn nó khỏi lịch.
 
 ### 5b. Kiểm NGOÀI VPS (bắt buộc có neo ngoài)
 
@@ -487,7 +407,6 @@ GET list luôn băm lại payload của từng dòng — không có chế độ 
 [ ] 7. node scripts/verify-snapshot.mjs --base-url https://<domain> --head <head> --days 25
        → TẤT CẢ KHỚP (chia lô ≤ 25 ngày để không ăn 429)
 [ ] 8. /api/health/track-record                  → snapshot: ok (không phải warn/fail)
-[ ] 8b. monitor trỏ GET /api/health/track-record?probe=1 → 200 (§5a)
 [ ] 9. KHÔNG rollback code sau bước 1 (0041 đã drop cột cũ) — xem §1b
 ```
 

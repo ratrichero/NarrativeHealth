@@ -2,100 +2,6 @@
 
 ## Ngày cập nhật: 2026-11-26
 
-
----
-
-## SNAPSHOT-02 tiếp — phân biệt dòng cũ với payload bị sửa, watchdog, neo thứ hai (2026-11-26)
-
-Đợt này xử lý các điểm còn hở sau khi chốt SNAPSHOT-02 (`2860e71`). Không đổi API
-công khai theo hướng phá vỡ: mọi field mới là cộng thêm.
-
-- **Dòng chốt trước v2 không còn bị báo nhầm là bị sửa.** Bản trước băm MỌI payload
-  bằng tiền tố `v2|`, nên một dòng chốt theo luật v1 (payload trần, không có
-  `snapshot.capturedAt`) luôn "lệch hash" — health và `verify-snapshot` sẽ báo
-  `fail` đúng vào lúc cần phân biệt dòng cũ với dòng bị sửa tay. Thêm
-  `payloadSchemaVersion(payload)` (v1/v2 đọc từ chính payload) và
-  `snapshotPayloadHashAtVersion`; `snapshotPayloadMatches` băm theo phiên bản của
-  dòng. Sửa payload vẫn lệch (hash đã lưu sinh từ nội dung gốc), kể cả khi kẻ sửa
-  xoá luôn dấu chụp để "hạ" payload về v1.
-- **`schemaVersion` theo từng dòng.** `SnapshotEntry` mang `schemaVersion`; GET list
-  trả kèm, GET `/snapshots/<ngày>` trả `data.schemaVersion` (luật băm của chính
-  dòng). `scripts/verify-snapshot.mjs` dùng số này thay cho `hashRules.schemaVersion`
-  (luật của bản chốt mới) nên kiểm được cả hai thế hệ trong cùng một lượt.
-- **WATCHDOG-SNAPSHOT.** Check `snapshot-freshness` trong `/api/health/track-record`
-  chỉ đọc MỘT dòng mới nhất và đo `ngày đã đóng gần nhất − ngày bản chụp mới nhất`,
-  ngưỡng 1 ngày. Vì sao cần riêng: gap chỉ được tính trong lượt `/api/refresh`, nên
-  khi refresh chết thì không lượt nào chạy gap và mọi thứ vẫn im lặng cho tới khi có
-  người mở web. Hàm thuần `evaluateSnapshotFreshness` + `readSnapshotFreshness`.
-  Trễ 1–2 ngày chỉ `warn` (200); tới `SNAPSHOT_STALE_FAIL_DAYS` ngày (mặc định 3,
-  có thể nâng qua env cùng tên khi đi qua dịp lễ/cuối tuần dài) thì check chuyển
-  `fail` (503) — uptime monitor thường chỉ nhìn status code, để `warn` mãi thì job
-  chốt chết không bao giờ được báo.
-- **Neo thứ hai (file append-only).** `SNAPSHOT_ANCHOR_FILE` (tuỳ chọn): mỗi lượt
-  chốt ghi thêm một dòng `[SNAPSHOT-ANCHOR] day=… payloadHash=… head=…` vào file
-  ngoài DB. Cùng định dạng với log/tin nhắn nên `verify-snapshot.mjs --anchor-file`
-  đọc thẳng; lỗi ghi file không chặn việc chốt (`fileAnchor: "error"` trong outcome).
-  `--anchor-file` nhận **cả hai** định dạng neo: dòng log `[SNAPSHOT-ANCHOR] day=…
-  payloadHash=… head=…` và tin nhắn neo dán từ Telegram (khối `day:` /
-  `payloadHash:` / `head:`, không có prefix) — tin nhắn đã lưu dùng làm neo được
-  ngay, không phải chép lại thành dòng log.
-- **Verify ngoài VPS.** `--require-anchor` biến "không có head neo ngoài" từ cảnh
-  báo thành lỗi (exit 1): lượt kiểm chạy ngoài máy chủ mà không đối chiếu được với
-  bản đã in ra ngoài thì không chứng minh thêm gì.
-- **Test:** `snapshot.test.ts` (v1/v2 + freshness), `snapshot-postgres.test.ts`
-  (dòng v1 chèn thẳng vào PGlite vẫn `payloadMatches: true`), `snapshot-anchor.test.ts`
-  (file neo, lỗi ghi file), `verify-snapshot.test.ts` (chuỗi v1, `--require-anchor`),
-  `health/track-record/__tests__/route.test.ts` (watchdog + gap).
-- **Chưa làm được trong đợt này (cần môi trường thật):** chạy migration 0040/0041 và
-  lượt chốt đầu trên production, đặt `SCHEDULER_CATALYST_TOKEN`/`SNAPSHOT_ANCHOR_FILE`
-  trên VPS, xác nhận bảng chụp rỗng trước khi migrate, và các phép đo preset/fill-aware
-  cần dữ liệu `top_recommendation_picks`. Runbook: `docs/SNAPSHOT-02_FIRST_SEAL_RUNBOOK.md`.
-
----
-
-## TRACK-01 FORWARD-01 — tách bằng chứng forward khỏi lịch sử backfill (2026-11-22)
-
-Track record công khai trước đây trộn lẫn pick do hệ thống tạo đúng ngày với pick cũ
-được nạp lại (backfill) sau khi giá đã chạy — một lần backfill quá khứ có thể làm đẹp
-win rate mà người đọc không biết. `track-record-v7` tách hai phần bằng `picked_at`:
-
-- **Phân loại thuần** (`src/lib/backtest/track-record.ts`): một quy tắc duy nhất
-  `pickProvenance`, được `readTrackRecord` gọi một lần và gắn nhãn lên từng pick
-  (trang và file export dùng chung nhãn đó). Pick phải được ghi **từ mốc live trở đi** — mốc lấy từ env
-  `LIVE_SINCE` (`YYYY-MM-DD`, parse bằng `parseLiveSince`; sai định dạng thì bỏ qua,
-  không đoán), thiếu env thì suy từ `data_date` sớm nhất của pick forward. Mốc so trên
-  `picked_at` nên pick seed trước ngày live bị loại dù lag bằng 0. Thêm điều kiện lag:
-  `picked_at` lệch `data_date` ≤ `FORWARD_PICK_LAG_DAYS` (1 ngày, đủ cho job chạy sát
-  nửa đêm UTC) → `forward`; lệch nhiều hơn → `backfill` (kể cả backfill chạy sau mốc
-  live); thiếu `picked_at` → `unknown` (không chứng minh được là live nên không vào forward).
-- **API** (`/api/track-record`, export): thêm `data.split = { liveSince, liveSinceSource,
-  forwardPicks, backfilledPicks, unknownPicks, lagGraceDays, summary, benchmark, btc }`;
-  `liveSinceSource` = `env` (LIVE_SINCE cấu hình), `invalid-env` (env có nhưng sai định dạng,
-  đã bị bỏ qua) hoặc `derived` (suy từ picked_at). `summary`
-  hiện tại giữ nguyên nghĩa = **toàn bộ lịch sử** (gồm backfill); `split.summary` chỉ
-  tính pick forward, và `split.benchmark`/`split.btc` đo trên đúng cửa sổ các lệnh
-  forward (không dùng cửa sổ lịch sử), nên alpha forward là so sánh cùng kỳ thật.
-- **UI** `/track-record`: khối “Forward record — kể từ mốc live” đứng trên cùng, nêu mốc
-  live kèm nguồn (`LIVE_SINCE` cấu hình hay suy từ `picked_at`), số pick forward/backfill
-  bị loại, và hiện riêng **số lệnh / win rate (Wilson CI) / net R** kể từ live, cộng
-  drawdown và alpha kèm CI; dưới ngưỡng 30 lệnh / 5 episode thì ghi rõ *“Đang tích lũy,
-  chưa đủ mẫu”*. Các KPI cũ nằm dưới tiêu đề “Toàn bộ lịch sử (gồm pick backfill)”.
-  Phần Phương pháp giải thích quy tắc phân loại.
-- **ORIGIN-01 — nguồn gốc ghi lúc insert (`track-record-v8`)**: heuristic
-  `picked_at − data_date ≤ 1 ngày` không phân biệt được pick live thật với lượt chạy bù cho
-  ngày hôm trước (cả hai đều được ghi sáng hôm sau). `top_recommendation_picks` có thêm cột
-  `picked_origin` (`live` / `backfill`, migration `0039`) do `persistTopPicks` ghi **bắt buộc**;
-  route dashboard đánh dấu `live` chỉ khi `data_date` đúng ngày chạy, còn lại `backfill`.
-  Quy tắc: `backfill` **hạ** nhãn ngay (kể cả lag 0, kể cả thiếu `picked_at`); `live` vẫn phải
-  qua `LIVE_SINCE` + quy tắc lag — origin không bao giờ nâng một pick lên forward. CSV thêm
-  cột `picked_origin`, JSON có `pickedOrigin` từng trade.
-- **Triển khai**: chạy `drizzle/migrations/0039_pick_origin.sql` **trước** khi deploy code mới —
-  insert pick sẽ lỗi nếu cột chưa tồn tại. Migration idempotent (`ADD COLUMN IF NOT EXISTS`),
-  không DEFAULT nên không rewrite bảng.
-- **Không đổi lịch sử**: `picked_at` đã có từ 0031; hàng cũ `picked_origin = NULL` giữ nguyên
-  heuristic cũ nên không bị đổi nhãn hồi tố, và hàng cũ được migration gán
-  `picked_at = now()` vẫn tự nhiên rơi vào backfill.
-
 ## ENV-AUDIT — 4 field cấu hình chết trong backend (2026-11-26)
 
 Rà 32 field của `backend/config.py` và 70 key của `.env.example` để tìm biến được khai báo nhưng
@@ -630,7 +536,6 @@ restart, 3 lệnh kiểm tra an toàn và rollback). Test: `src/lib/env/__tests_
 
 ## Ngày cập nhật: 2026-11-22
 
-
 ---
 
 ## SNAPSHOT-02 tiếp — phân biệt dòng cũ với payload bị sửa, watchdog, neo thứ hai (2026-11-26)
@@ -715,7 +620,6 @@ win rate mà người đọc không biết. `track-record-v7` tách hai phần b
 - **Không đổi lịch sử**: `picked_at` đã có từ 0031; hàng cũ `picked_origin = NULL` giữ nguyên
   heuristic cũ nên không bị đổi nhãn hồi tố, và hàng cũ được migration gán
   `picked_at = now()` vẫn tự nhiên rơi vào backfill.
-
 
 ## Sửa trộn mốc cluster base của radar (W7 follow-up, 2026-11-22)
 
@@ -4535,11 +4439,7 @@ Postgres) nên các query `radar_bias_log`/`bias_outcome` vẫn cần chạy tr�
   qua việc chốt, không bỏ qua việc nói ra ngày thiếu.
   `/api/health/track-record` trả `warn` (không phải `fail`) khi có ngày thiếu,
   nêu số ngày + tối đa 10 ngày gần nhất; thiếu bản chụp hôm qua cũng `warn`,
-  còn lệch `payload_hash`/`head_hash` mới là `fail` (503). Điều này áp dụng cho
-  **cả lỗ giữa chuỗi** (ngày thiếu < `tip`): vì không chốt bù được nên lỗ không
-  bao giờ tự hết, để `fail` sẽ thành 503 vĩnh viễn và làm mute monitor; phát
-  hiện sửa/xoá dữ liệu dựa vào `head` đã neo ngoài (đối chiếu bằng
-  `verify-snapshot.mjs --anchor-file`), không dựa vào status code.
+  còn lệch `payload_hash`/`head_hash` mới là `fail` (503).
   **Đặt token ở đâu:** một giá trị bí mật, **cùng một giá trị** ở hai nơi —
   (1) `.env` của Next.js: `SCHEDULER_CATALYST_TOKEN=<token>` (Production cũng
   phải có, vì Next fail-closed 503 khi thiếu), và (2) `.env` mà FastAPI đọc:

@@ -14,36 +14,6 @@
 
 import { safeFetch } from "@/lib/net/safe-fetch";
 
-/**
- * Kênh nào đã cấu hình đủ tham số — nguồn sự thật duy nhất cho "kênh nào đang
- * bật". Dispatcher dùng nó để bỏ qua kênh thiếu env; health dùng nó để báo
- * trạng thái neo. Thêm kênh mới chỉ sửa ở đây, không phải ở nơi gọi.
- */
-export interface AlertChannels {
-  telegram: boolean;
-  webhook: boolean;
-  email: boolean;
-  /** Có tham số nhưng chưa đủ (vd token mà thiếu chat id) — kênh luôn bị bỏ qua. */
-  partial: boolean;
-  /** Tên các kênh đã cấu hình đầy đủ, theo thứ tự gửi. */
-  names: string[];
-}
-
-export function describeAlertChannels(env: NodeJS.ProcessEnv = process.env): AlertChannels {
-  const has = (name: string) => !!env[name];
-  const telegram = has("TELEGRAM_BOT_TOKEN") && has("TELEGRAM_CHAT_ID");
-  const webhook = has("ALERT_WEBHOOK_URL");
-  const email = has("RESEND_API_KEY") && has("ALERT_EMAIL_FROM") && has("ALERT_EMAIL_TO");
-  const partial =
-    ((has("TELEGRAM_BOT_TOKEN") || has("TELEGRAM_CHAT_ID")) && !telegram) ||
-    ((has("RESEND_API_KEY") || has("ALERT_EMAIL_FROM") || has("ALERT_EMAIL_TO")) && !email);
-  const names: string[] = [];
-  if (telegram) names.push("Telegram");
-  if (webhook) names.push("Webhook");
-  if (email) names.push("Email");
-  return { telegram, webhook, email, partial, names };
-}
-
 export interface AlertDeliveryRule {
   id: number;
   name: string;

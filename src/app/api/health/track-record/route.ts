@@ -6,8 +6,6 @@ import {
   readSnapshotDayStatus,
   readSnapshotFreshness,
 } from "@/lib/backtest/snapshot-store";
-import { snapshotStaleFailDays } from "@/lib/backtest/snapshot";
-import { checkSnapshotAnchor } from "@/lib/backtest/snapshot-anchor-health";
 import { getBusinessDate, getYesterdayBusinessDate } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
@@ -20,14 +18,33 @@ interface HealthCheck {
   detail: string;
 }
 
-export async function GET(request?: Request) {
-  if (isProbeRequest(request)) {
-    return handleProbe();
-  }
-
+/**
+ * HEALTH-TRACK-01 — healthcheck cho track record, đọc bằng máy.
+ *
+ * Trang công khai đã có banner cho người đọc; uptime monitor cần một chỗ trả
+ * lời được "track record này còn sống không" mà không phải parse HTML. Các
+ * trạng thái dưới đây đều là thứ đã từng âm thầm sai: schema thiếu cột sau
+ * deploy sai thứ tự, LIVE_SINCE sai định dạng, origin không bao giờ live, pick
+ * chờ chốt quá hạn, hoặc cửa sổ đọc bị cắt.
+ *
+ * 503 chỉ khi có `fail` (schema thiếu cột) — cảnh báo vẫn trả 200 để monitor
+ * phân biệt "hỏng" với "cần xem".
+ */
+export async function GET() {
   const checks: HealthCheck[] = [];
 
-  await appendSchemaCheck(checks);
+  const schema = await preflightTrackRecordSchema();
+  checks.push({
+    id: "schema",
+    status: schema.ok ? "ok" : "fail",
+    detail: schema.ok
+      ? "Đủ cột cho code hiện tại."
+      : `${schema.action ?? "Thiếu cột."}${
+          schema.missing.length
+            ? ` Thiếu: ${schema.missing.map((m) => `${m.table}.${m.column}`).join(", ")}`
+            : ""
+        }`,
+  });
 
   let payload: Awaited<ReturnType<typeof readTrackRecord>>["payload"] | null = null;
   let readError: string | null = null;
@@ -43,12 +60,8 @@ export async function GET(request?: Request) {
       status: "fail",
       detail: `Không dựng được payload: ${readError ?? "unknown"}`,
     });
-    // Cùng `status` cố định như nhánh đầy đủ: thiếu nó thì `jq '{status}'` in
-    // `null` và người đọc tưởng route không trả trạng thái, trong khi đây lại
-    // đúng là lúc cần biết nhất (không đọc được payload). `metricsVersion`
-    // không có vì payload không dựng được.
     return NextResponse.json(
-      { ok: false, status: "unhealthy", checks, generatedAt: new Date().toISOString() },
+      { ok: false, checks, generatedAt: new Date().toISOString() },
       { status: 503 }
     );
   }
@@ -115,59 +128,27 @@ export async function GET(request?: Request) {
       : `Đọc đủ ${payload.meta.window.rowsRead} dòng.`,
   });
 
-  await appendSnapshotChecks(checks);
-
-  // SNAPSHOT-02-ANCHOR
-  checks.push({ id: "anchor", ...(await checkSnapshotAnchor()) });
-
-  const ok = checks.every((check) => check.status !== "fail");
-  return NextResponse.json(
-    {
-      ok,
-      status: ok ? "healthy" : "unhealthy",
-      checks,
-      metricsVersion: payload.meta.metricsVersion,
-      generatedAt: new Date().toISOString(),
-    },
-    { status: ok ? 200 : 503 }
-  );
-}
-
-async function appendSchemaCheck(checks: HealthCheck[]): Promise<void> {
-  const schema = await preflightTrackRecordSchema();
-  checks.push({
-    id: "schema",
-    status: schema.ok ? "ok" : "fail",
-    detail: schema.ok
-      ? "Đủ cột cho code hiện tại."
-      : `${schema.action ?? "Thiếu cột."}${
-          schema.missing.length
-            ? ` Thiếu: ${schema.missing.map((m) => `${m.table}.${m.column}`).join(", ")}`
-            : ""
-        }`,
-  });
-}
-
-async function appendSnapshotChecks(checks: HealthCheck[]): Promise<void> {
-  const today = getBusinessDate();
+  // SNAPSHOT-02: bản chụp phải được job trong /api/refresh chốt mỗi ngày. Kiểm
+  // cả ba thứ: có bản chụp của ngày vừa đóng không, payload còn khớp
+  // `payload_hash` không, và `head_hash` có nối đúng bản trước không (bắt được
+  // sửa head mà băm payload không thấy). Thiếu bản chụp là `warn` — có thể job
+  // chưa chạy hôm nay; lệch hash là `fail` vì dữ liệu đã công bố bị sửa.
   const snapshotDay = getYesterdayBusinessDate();
-
   try {
     const status = await readSnapshotDayStatus(snapshotDay);
-    const gaps = await listSnapshotGaps({ today });
+    // Ngày đã đóng mà không có bản chụp: không còn chốt bù nên chúng thiếu vĩnh
+    // viễn. Phải hiện ra ở đây, nếu không chúng mất âm thầm.
+    const gaps = await listSnapshotGaps({ today: getBusinessDate() });
     const missing = gaps.missing;
-    const tip = gaps.tip;
-    const middleMissing = tip ? missing.filter((day) => day < tip) : [];
     const missingDetail =
       missing.length > 0
         ? ` ${missing.length} ngày đã đóng trong ${gaps.windowDays} ngày gần nhất KHÔNG có bản chụp (không chốt bù — số hiện tại không phải số của ngày đó): ${missing.slice(0, 10).join(", ")}${missing.length > 10 ? " (chỉ liệt kê 10 ngày gần nhất)" : ""}.`
         : "";
-
     if (!status.entry) {
       checks.push({
         id: "snapshot",
         status: "warn",
-        detail: `Chưa có bản chụp cho ${snapshotDay} — job chốt trong /api/refresh có thể chưa chạy hoặc đang lỗi.${missingDetail}`,
+        detail: `Chưa có bản chụp cho ${snapshotDay} — job chốt trong /api/refresh có thể chưa chạy hoặc đang lỗi.${missingDetail}`
       });
     } else if (status.payloadMatches === false) {
       checks.push({
@@ -180,17 +161,6 @@ async function appendSnapshotChecks(checks: HealthCheck[]): Promise<void> {
         id: "snapshot",
         status: "fail",
         detail: `Bản chụp ${snapshotDay}: head_hash không nối đúng neo của bản trước (${status.previousDay ?? "genesis"}) — head trong DB đã bị sửa.`,
-      });
-    } else if (middleMissing.length > 0) {
-      // Lỗ giữa chuỗi KHÔNG phải `fail`: không có chốt bù nên nó không bao giờ
-      // tự hết, và một outage nhiều ngày sẽ biến health thành 503 vĩnh viễn —
-      // uptime monitor sẽ bị mute và bỏ lỡ `fail` thật sau đó. Phát hiện
-      // sửa/xoá dữ liệu thuộc về neo đã gửi ra ngoài: head của từng ngày đã
-      // nằm trong log/tin nhắn neo, đối chiếu là thấy ngày nào biến mất.
-      checks.push({
-        id: "snapshot",
-        status: "warn",
-        detail: `Bản chụp ${snapshotDay}: payload khớp hash, head nối đúng (${status.entry.headHash.slice(0, 12)}…). Lỗ giữa chuỗi (không chốt bù được nên lỗ này vĩnh viễn):${missingDetail} Đối chiếu head của các ngày đó với bản đã neo ngoài (log/tin nhắn neo, verify-snapshot.mjs --anchor-file); không có bản neo cho ngày đó = coi như mất dữ liệu, ghi nhận sự cố.`,
       });
     } else if (missing.length > 0) {
       checks.push({
@@ -213,15 +183,17 @@ async function appendSnapshotChecks(checks: HealthCheck[]): Promise<void> {
     });
   }
 
+  // WATCHDOG-SNAPSHOT: bản chụp mới nhất đã trễ bao nhiêu ngày. Check `snapshot`
+  // ở trên chỉ nói về hôm qua và gap chỉ chạy trong lượt refresh — nếu cả
+  // refresh chết thì không lượt nào tính gap. Phép đo này chỉ đọc một dòng nên
+  // uptime monitor gọi được liên tục, và nó phải nói ra trước khi có người mở web.
   try {
     const latest = await readSnapshotFreshness({ today });
     if (latest.stale) {
-      const failDays = snapshotStaleFailDays();
-      const dead = (latest.ageDays ?? 0) >= failDays;
       checks.push({
         id: "snapshot-freshness",
-        status: dead ? "fail" : "warn",
-        detail: `Bản chụp mới nhất là ${latest.tipDay}, trong khi ngày đã đóng gần nhất là ${latest.expectedDay} (${latest.ageDays} ngày, ngưỡng ${latest.maxAgeDays}${dead ? `, fail từ ${failDays} ngày` : ""}) — refresh/chốt ${dead ? "đã ngừng chạy" : "có thể đã ngừng chạy"}.`,
+        status: "warn",
+        detail: `Bản chụp mới nhất là ${latest.tipDay}, trong khi ngày đã đóng gần nhất là ${latest.expectedDay} (${latest.ageDays} ngày, ngưỡng ${latest.maxAgeDays}) — refresh/chốt có thể đã ngừng chạy.`,
       });
     } else if (latest.tipDay === null) {
       checks.push({
@@ -243,14 +215,6 @@ async function appendSnapshotChecks(checks: HealthCheck[]): Promise<void> {
       detail: `Không đo được độ trễ bản chụp: ${error instanceof Error ? error.message : String(error)}`,
     });
   }
-}
-
-async function handleProbe(): Promise<NextResponse> {
-  const checks: HealthCheck[] = [];
-
-  await appendSchemaCheck(checks);
-
-  await appendSnapshotChecks(checks);
 
   const ok = checks.every((check) => check.status !== "fail");
   return NextResponse.json(
@@ -258,27 +222,9 @@ async function handleProbe(): Promise<NextResponse> {
       ok,
       status: ok ? "healthy" : "unhealthy",
       checks,
+      metricsVersion: payload.meta.metricsVersion,
       generatedAt: new Date().toISOString(),
     },
     { status: ok ? 200 : 503 }
   );
-}
-
-function isProbeRequest(request?: Request): boolean {
-  if (!request) return false;
-  try {
-    const params =
-      (request as { nextUrl?: { searchParams?: URLSearchParams } }).nextUrl?.searchParams ??
-      new URL(request.url).searchParams;
-    if (params.has("probe")) {
-      const value = params.get("probe");
-      if (value === null || value === "" || value === "1" || value.toLowerCase() === "true") {
-        return true;
-      }
-    }
-    if (params.get("mode") === "probe") return true;
-  } catch {
-    // ignore
-  }
-  return false;
 }
