@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { alertRules, adminAuditLog } from "@/db/schema";
 import { inArray } from "drizzle-orm";
-import { authorizeCatalogWrite } from "@/lib/auth/guard";
+import { authorizeCatalogWrite, actorFromRequest } from "@/lib/auth/guard";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +34,7 @@ export async function POST(request: NextRequest) {
       action: "bulk_soft_delete",
       entityType: "alert_rule",
       entityId: null,
-      actor: "admin",
+      actor: await actorFromRequest(request),
       detail: { ids: uniqueIds, succeeded, failed },
     });
 

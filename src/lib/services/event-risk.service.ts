@@ -101,6 +101,8 @@ export class EventRiskService {
     coinId?: number;
     narrativeId?: number;
     status?: "all" | "active" | "expired";
+    riskLevel?: string;
+    eventType?: string;
     q?: string;
     limit?: number;
     offset?: number;
@@ -117,6 +119,14 @@ export class EventRiskService {
     }
     if (options?.coinId !== undefined) conditions.push(eq(eventRisks.coinId, options.coinId));
     if (options?.narrativeId !== undefined) conditions.push(eq(eventRisks.narrativeId, options.narrativeId));
+    // Lọc risk/type phải chạy ở server: lọc client chỉ thấy trang hiện tại nên
+    // bỏ sót event CRITICAL ở trang sau và làm sai tổng số.
+    if (options?.riskLevel && options.riskLevel !== "all") {
+      conditions.push(eq(eventRisks.riskLevel, options.riskLevel));
+    }
+    if (options?.eventType && options.eventType !== "all") {
+      conditions.push(eq(eventRisks.eventType, options.eventType));
+    }
     if (options?.q) {
       conditions.push(ilike(eventRisks.title, `%${options.q}%`));
     }

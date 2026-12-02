@@ -4,10 +4,11 @@ import { NextRequest, NextResponse } from "next/server";
 jest.mock("@/db", () => ({ db: { update: jest.fn(), insert: jest.fn() } }));
 jest.mock("@/lib/auth/guard", () => ({
   authorizeCatalogWrite: jest.fn(),
+  actorFromRequest: jest.fn(),
 }));
 
 import { db } from "@/db";
-import { authorizeCatalogWrite } from "@/lib/auth/guard";
+import { authorizeCatalogWrite, actorFromRequest } from "@/lib/auth/guard";
 import { adminAuditLog } from "@/db/schema";
 import { POST as narrativesPOST } from "../narratives/bulk-delete/route";
 import { POST as coinsPOST } from "../coins/bulk-delete/route";
@@ -17,6 +18,7 @@ import { POST as alertsPOST } from "../alerts/bulk-delete/route";
 const dbm = db as unknown as { update: jest.Mock; insert: jest.Mock };
 
 const guardMock = authorizeCatalogWrite as jest.MockedFunction<typeof authorizeCatalogWrite>;
+const actorMock = actorFromRequest as jest.MockedFunction<typeof actorFromRequest>;
 
 type RouteInfo = {
   name: string;
@@ -44,6 +46,8 @@ function makeRequest(body: unknown) {
 beforeEach(() => {
   guardMock.mockReset();
   guardMock.mockResolvedValue(null);
+  actorMock.mockReset();
+  actorMock.mockResolvedValue("ops@example.com");
   dbm.update.mockReset();
   dbm.insert.mockReset();
 });
@@ -108,6 +112,8 @@ describe.each(ROUTES)("$name bulk-delete", (route) => {
       expect.objectContaining({
         action: "bulk_soft_delete",
         entityType: route.entityType,
+        // actor phải lấy từ session, không phải hằng số "admin"
+        actor: "ops@example.com",
         detail: expect.objectContaining({ succeeded: 2, failed: 1 }),
       })
     );

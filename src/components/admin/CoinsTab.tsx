@@ -14,15 +14,16 @@ import {
   Search,
 } from "lucide-react";
 import * as coinsApi from "@/lib/admin/coins-api";
+import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
 
 export function CoinsTab() {
   const queryClient = useQueryClient();
   const [selectedNarrativeFilter, setSelectedNarrativeFilter] = useState<string>("all");
   const [coinSearchQuery, setCoinSearchQuery] = useState<string>("");
-  const [globalSearchQuery, setGlobalSearchQuery] = useState<string>("");
   const [selectedCoinIds, setSelectedCoinIds] = useState<number[]>([]);
   const [coinPage, setCoinPage] = useState(0);
   const coinPageSize = 50;
+  const debouncedSearch = useDebouncedValue(coinSearchQuery, 300);
   const [coinModal, setCoinModal] = useState<{ isOpen: boolean; mode: "add" | "edit"; data?: any }>({ isOpen: false, mode: "add" });
 
   const { data: narratives } = useQuery({
@@ -36,12 +37,12 @@ export function CoinsTab() {
   });
 
   const { data: coinsResult, isLoading: coinsLoading } = useQuery({
-    queryKey: ["admin", "coins", coinPage, selectedNarrativeFilter, globalSearchQuery, coinSearchQuery],
+    queryKey: ["admin", "coins", coinPage, selectedNarrativeFilter, debouncedSearch],
     queryFn: () =>
       coinsApi.fetchCoins({
         limit: coinPageSize,
         offset: coinPage * coinPageSize,
-        q: (globalSearchQuery || coinSearchQuery).trim() || undefined,
+        q: debouncedSearch.trim() || undefined,
         narrative: selectedNarrativeFilter,
       }),
   });
@@ -278,7 +279,10 @@ export function CoinsTab() {
             <label className="block text-sm font-medium text-slate-400 mb-1">Filter by Narrative</label>
             <select
               value={selectedNarrativeFilter}
-              onChange={(e) => setSelectedNarrativeFilter(e.target.value)}
+              onChange={(e) => {
+                setSelectedNarrativeFilter(e.target.value);
+                setCoinPage(0);
+              }}
               className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-md text-white focus:outline-none focus:ring-2 focus:ring-cyan-500"
             >
               <option value="all">All Narratives</option>
@@ -297,7 +301,10 @@ export function CoinsTab() {
                 type="text"
                 placeholder="Search by name or symbol..."
                 value={coinSearchQuery}
-                onChange={(e) => setCoinSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  setCoinSearchQuery(e.target.value);
+                  setCoinPage(0);
+                }}
                 className="w-full pl-10 pr-3 py-2 bg-slate-800 border border-slate-700 rounded-md text-white focus:outline-none focus:ring-2 focus:ring-cyan-500"
               />
             </div>

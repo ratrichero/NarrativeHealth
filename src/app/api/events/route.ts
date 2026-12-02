@@ -9,6 +9,8 @@ export async function GET(request: NextRequest) {
     const narrativeId = request.nextUrl.searchParams.get("narrativeId");
     const status = (request.nextUrl.searchParams.get("status") as "all" | "active" | "expired" | null) || "active";
     const q = request.nextUrl.searchParams.get("q") || undefined;
+    const riskLevel = request.nextUrl.searchParams.get("riskLevel") || undefined;
+    const eventType = request.nextUrl.searchParams.get("eventType") || undefined;
     const limitRaw = Number(request.nextUrl.searchParams.get("limit"));
     const offsetRaw = Number(request.nextUrl.searchParams.get("offset"));
     const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 500) : 100;
@@ -21,6 +23,8 @@ export async function GET(request: NextRequest) {
       coinId: coinIdNum,
       narrativeId: narrativeIdNum,
       status,
+      riskLevel,
+      eventType,
       q,
       limit,
       offset,

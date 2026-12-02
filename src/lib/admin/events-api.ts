@@ -2,6 +2,8 @@ export async function fetchEvents(params?: {
   coinId?: number;
   narrativeId?: number;
   status?: string;
+  riskLevel?: string;
+  eventType?: string;
   q?: string;
   limit?: number;
   offset?: number;
@@ -10,6 +12,8 @@ export async function fetchEvents(params?: {
   if (params?.coinId) url.searchParams.set("coinId", String(params.coinId));
   if (params?.narrativeId) url.searchParams.set("narrativeId", String(params.narrativeId));
   if (params?.status) url.searchParams.set("status", params.status);
+  if (params?.riskLevel && params.riskLevel !== "all") url.searchParams.set("riskLevel", params.riskLevel);
+  if (params?.eventType && params.eventType !== "all") url.searchParams.set("eventType", params.eventType);
   if (params?.q) url.searchParams.set("q", params.q);
   url.searchParams.set("limit", String(params?.limit ?? 50));
   url.searchParams.set("offset", String(params?.offset ?? 0));

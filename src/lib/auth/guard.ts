@@ -62,6 +62,15 @@ export async function strictSessionFromRequest(
 }
 
 /**
+ * Tên người thao tác để ghi vào `admin_audit_log.actor`. Dùng session đã đối
+ * chiếu DB; không có session (test, CLI) mới fallback về "admin".
+ */
+export async function actorFromRequest(request: NextRequest): Promise<string> {
+  const session = await strictSessionFromRequest(request).catch(() => null);
+  return session?.username || session?.displayName || "admin";
+}
+
+/**
  * Guard cho route ghi **catalog** (coin/narrative): ENV-GUARD + admin session.
  * Trả `NextResponse` khi bị chặn, `null` khi được phép.
  */

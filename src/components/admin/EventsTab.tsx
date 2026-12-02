@@ -7,6 +7,7 @@ import { Card, CardHeader, CardContent, CardTitle } from "@/components/ui/Card";
 import { BulkActionBar } from "@/components/admin/BulkActionBar";
 import { Plus, Edit2, Trash2, RefreshCw, X, Search } from "lucide-react";
 import * as eventsApi from "@/lib/admin/events-api";
+import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
 
 export function EventsTab() {
   const queryClient = useQueryClient();
@@ -19,20 +20,22 @@ export function EventsTab() {
   const [eventPage, setEventPage] = useState(0);
   const eventPageSize = 50;
   const [eventModal, setEventModal] = useState<{ isOpen: boolean; mode: "add" | "edit"; data?: any }>({ isOpen: false, mode: "add" });
+  const debouncedSearch = useDebouncedValue(searchQuery, 300);
 
   const { data: eventsResult, isLoading: eventsLoading } = useQuery({
-    queryKey: ["admin", "events", eventPage, eventStatusFilter, searchQuery],
+    queryKey: ["admin", "events", eventPage, eventStatusFilter, eventRiskFilter, eventTypeFilter, debouncedSearch],
     queryFn: () =>
       eventsApi.fetchEvents({
         status: eventStatusFilter === "all" ? "all" : eventStatusFilter,
-        q: searchQuery.trim() || undefined,
+        riskLevel: eventRiskFilter,
+        eventType: eventTypeFilter,
+        q: debouncedSearch.trim() || undefined,
         limit: eventPageSize,
         offset: eventPage * eventPageSize,
       }),
   });
   const events = eventsResult?.items;
   const eventsTotal = eventsResult?.total ?? 0;
-  const globalQuery = searchQuery.trim().toLowerCase();
 
   const createEventMutation = useMutation({
     mutationFn: eventsApi.createEvent,
@@ -85,7 +88,10 @@ export function EventsTab() {
             <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
             <input
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setEventPage(0);
+              }}
               placeholder="Tìm event…"
               aria-label="Tìm kiếm events"
               className="w-48 rounded border border-slate-700 bg-slate-900/70 py-1.5 pl-8 pr-2 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-cyan-500"
@@ -127,7 +133,10 @@ export function EventsTab() {
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={eventStatusFilter}
-              onChange={(e) => setEventStatusFilter(e.target.value as "all" | "active" | "expired")}
+              onChange={(e) => {
+                setEventStatusFilter(e.target.value as "all" | "active" | "expired");
+                setEventPage(0);
+              }}
               className="px-2 py-1.5 bg-slate-800 border border-slate-700 rounded text-xs text-white focus:outline-none focus:ring-1 focus:ring-cyan-500"
             >
               <option value="active">Còn hiệu lực</option>
@@ -136,7 +145,10 @@ export function EventsTab() {
             </select>
             <select
               value={eventRiskFilter}
-              onChange={(e) => setEventRiskFilter(e.target.value)}
+              onChange={(e) => {
+                setEventRiskFilter(e.target.value);
+                setEventPage(0);
+              }}
               className="px-2 py-1.5 bg-slate-800 border border-slate-700 rounded text-xs text-white focus:outline-none focus:ring-1 focus:ring-cyan-500"
             >
               <option value="all">Mọi risk level</option>
@@ -147,7 +159,10 @@ export function EventsTab() {
             </select>
             <select
               value={eventTypeFilter}
-              onChange={(e) => setEventTypeFilter(e.target.value)}
+              onChange={(e) => {
+                setEventTypeFilter(e.target.value);
+                setEventPage(0);
+              }}
               className="px-2 py-1.5 bg-slate-800 border border-slate-700 rounded text-xs text-white focus:outline-none focus:ring-1 focus:ring-cyan-500"
             >
               <option value="all">Mọi event type</option>
@@ -176,38 +191,13 @@ export function EventsTab() {
 
           {(() => {
             const today = new Date().toISOString().slice(0, 10);
-            const filtered = (events ?? []).filter((ev: any) => {
-              const expired = ev.expiresAt ? String(ev.expiresAt).slice(0, 10) < today : false;
-              if (eventStatusFilter === "active" && expired) return false;
-              if (eventStatusFilter === "expired" && !expired) return false;
-              if (eventRiskFilter !== "all" && ev.riskLevel !== eventRiskFilter) return false;
-              if (eventTypeFilter !== "all" && ev.eventType !== eventTypeFilter) return false;
-              if (globalQuery) {
-                const haystack = [ev.title, ev.eventType, ev.riskLevel, ev.coinSymbol, ev.narrativeName]
-                  .filter(Boolean)
-                  .join(" ")
-                  .toLowerCase();
-                if (!haystack.includes(globalQuery)) return false;
-              }
-              return true;
-            });
             if (!events || events.length === 0) {
               return <p className="text-slate-500 text-center py-8">No event risks found.</p>;
             }
-            if (filtered.length === 0) {
-              return (
-                <p className="text-slate-500 text-center py-8">
-                  Không có event nào khớp bộ lọc ({events.length} event tổng cộng).
-                </p>
-              );
-            }
             return (
               <>
-                <p className="text-[11px] text-slate-500">
-                  Hiển thị {filtered.length}/{events.length} event
-                </p>
                 <div className="space-y-2">
-                  {filtered.map((event: any) => {
+                  {events.map((event: any) => {
                     const expired = event.expiresAt
                       ? String(event.expiresAt).slice(0, 10) < today
                       : false;
