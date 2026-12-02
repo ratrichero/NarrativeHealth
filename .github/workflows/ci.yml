@@ -60,6 +60,9 @@ jobs:
       - run: npm run lint
       # ENV-TRACKED: fail nếu có file .env thật lọt vào PR (kể cả git add -f).
       - run: npm run check:env-tracked
+      # MIGRATIONS: thư mục drizzle/migrations phải đánh số liên tục — bắt được
+      # migration bị rơi khỏi commit (vụ dedupe coin 0044).
+      - run: npm run check:migrations
 
   env-drift:
     name: Env drift (.env.example ↔ env reads)

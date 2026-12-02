@@ -28,6 +28,7 @@
     "check:env-drift": "node scripts/check-env-drift.js",
     "check:env-values": "node scripts/check-env-values.js",
     "check:env-tracked": "node scripts/check-tracked-secrets.js",
+    "check:migrations": "node scripts/check-migrations.mjs",
     "verify:snapshot": "node scripts/verify-snapshot.mjs"
   },
   "dependencies": {

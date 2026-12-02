@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifySession, SESSION_COOKIE } from "@/lib/auth/session";
 import { isCrossSiteMutation, parseTrustedOrigins } from "@/lib/http/same-origin";
+import { logEvent } from "@/lib/obs/event-log";
 
 /**
  * AUTH-01 — Access control (Edge middleware):
@@ -147,9 +148,14 @@ export async function middleware(request: NextRequest) {
       trustedHosts: TRUSTED_CSRF_ORIGINS,
     })
   ) {
-    console.warn(
-      `[CSRF] blocked ${request.method} ${pathname} — origin=${request.headers.get("origin") ?? "-"} host=${request.headers.get("host") ?? "-"} x-forwarded-host=${request.headers.get("x-forwarded-host") ?? "-"}`
-    );
+    logEvent("warn", "csrf.blocked", {
+      method: request.method,
+      path: pathname,
+      origin: request.headers.get("origin"),
+      host: request.headers.get("host"),
+      forwardedHost: request.headers.get("x-forwarded-host"),
+      secFetchSite: request.headers.get("sec-fetch-site"),
+    });
     if (pathname.startsWith("/api/")) {
       return NextResponse.json(
         { success: false, error: "Cross-site request bị từ chối." },
