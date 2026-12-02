@@ -49,19 +49,14 @@ import { RadarConfigSection } from "@/components/admin/RadarConfigSection";
 import { CoinsTab } from "@/components/admin/CoinsTab";
 import { EventsTab } from "@/components/admin/EventsTab";
 import { AuditTab } from "@/components/admin/AuditTab";
+import { NarrativesTab } from "@/components/admin/NarrativesTab";
+import { AlertsTab } from "@/components/admin/AlertsTab";
 import { useModalA11y } from "@/lib/hooks/use-modal-a11y";
 import type { RecommendationRule, RuleCondition } from "@/lib/types/recommendation-rule";
 import type { HealthWeights, ConfidenceWeights, RecommendationThresholds } from "@/lib/types/rule-version";
 import BacktestSection from "./backtest-section";
 
 // Fetch functions
-async function fetchNarratives(): Promise<AdminNarrative[]> {
-  const response = await fetch("/api/narratives");
-  const data = await response.json();
-  if (!data.success) throw new Error(data.error);
-  return data.data;
-}
-
 async function fetchCoins(params?: { limit?: number; offset?: number; q?: string; narrative?: string }): Promise<{ items: AdminCoin[]; total: number }> {
   const url = new URL("/api/coins", window.location.origin);
   url.searchParams.set("limit", String(params?.limit ?? 50));
@@ -126,42 +121,6 @@ async function saveConfig(configType: string, configKey: string, configValue: an
 }
 
 // Narrative CRUD functions
-async function createNarrative(data: { name: string; description?: string }) {
-  const response = await fetch("/api/narratives", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data),
-  });
-  const result = await response.json();
-  if (!result.success) throw new Error(result.error);
-  return result.data;
-}
-
-async function updateNarrative(id: number, data: { name?: string; description?: string; isActive?: boolean }) {
-  const response = await fetch(`/api/narratives/${id}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data),
-  });
-  const result = await response.json();
-  if (!result.success) throw new Error(result.error);
-  return result.data;
-}
-
-async function deleteNarrative(id: number) {
-  const response = await fetch(`/api/narratives/${id}`, { method: "DELETE" });
-  const result = await response.json();
-  if (!result.success) throw new Error(result.error);
-  return result.data;
-}
-
-async function restoreNarrative(id: number) {
-  const response = await fetch(`/api/narratives/${id}/restore`, { method: "POST" });
-  const result = await response.json();
-  if (!result.success) throw new Error(result.error);
-  return result.data;
-}
-
 
 // Coin CRUD functions
 async function createCoin(data: {
@@ -219,17 +178,6 @@ async function bulkDeleteCoins(ids: number[]) {
   return result.data;
 }
 
-async function bulkDeleteNarratives(ids: number[]) {
-  const response = await fetch("/api/admin/narratives/bulk-delete", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ids }),
-  });
-  const result = await response.json();
-  if (!result.success) throw new Error(result.error);
-  return result.data;
-}
-
 async function bulkDeleteAlerts(ids: number[]) {
   const response = await fetch("/api/admin/alerts/bulk-delete", {
     method: "POST",
@@ -253,13 +201,6 @@ async function autoFetchCoin(symbol: string) {
   const result = await response.json();
   if (!result.success) throw new Error(result.error);
   return result.data;
-}
-
-async function refreshNarrativeData(narrativeId: number): Promise<{ message: string; coinsProcessed: number; totalCoins: number; duration: number }> {
-  const response = await fetch(`/api/refresh/narrative/${narrativeId}`, { method: "POST" });
-  const data = await response.json();
-  if (!data.success) throw new Error(data.error);
-  return data.data;
 }
 
 async function fetchRuleVersions(): Promise<any[]> {
@@ -350,27 +291,8 @@ async function deactivateRecommendationRule(id: number) {
   return result.data;
 }
 
-async function fetchAlertRules(): Promise<any[]> {
-  const response = await fetch("/api/admin/alerts/rules");
-  const data = await response.json();
-  if (!data.success) throw new Error(data.error);
-  return data.data;
-}
 
-async function fetchAlertHistory(): Promise<any[]> {
-  const response = await fetch("/api/admin/alerts/history");
-  const data = await response.json();
-  if (!data.success) throw new Error(data.error);
-  return data.data;
-}
 
-async function evaluateAlerts(ruleId?: number) {
-  const url = ruleId ? `/api/admin/alerts/evaluate?ruleId=${ruleId}` : "/api/admin/alerts/evaluate";
-  const response = await fetch(url, { method: "POST" });
-  const data = await response.json();
-  if (!data.success) throw new Error(data.error);
-  return data.data;
-}
 
 async function dryRunRuleVersion(versionId: number) {
   const response = await fetch(`/api/admin/rule-versions/${versionId}/dry-run`, { method: "POST" });
@@ -379,58 +301,10 @@ async function dryRunRuleVersion(versionId: number) {
   return data.data;
 }
 
-async function createAlertRule(data: any) {
-  const response = await fetch("/api/admin/alerts/rules", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data),
-  });
-  const result = await response.json();
-  if (!result.success) throw new Error(result.error);
-  return result.data;
-}
 
-async function acknowledgeAlert(historyId: number, acknowledgedBy: string) {
-  const response = await fetch(`/api/admin/alerts/${historyId}/acknowledge`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ acknowledgedBy }),
-  });
-  const result = await response.json();
-  if (!result.success) throw new Error(result.error);
-  return result.data;
-}
 
-async function resetFlaggedAlerts(acknowledgedBy = "admin") {
-  const response = await fetch("/api/admin/alerts/bulk-reset", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ acknowledgedBy }),
-  });
-  const result = await response.json();
-  if (!result.success) throw new Error(result.error);
-  return result.data as { processed: number; acknowledgedBy: string };
-}
 
-async function updateAlertRule(id: number, data: any) {
-  const response = await fetch(`/api/admin/alerts/rules/${id}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data),
-  });
-  const result = await response.json();
-  if (!result.success) throw new Error(result.error);
-  return result.data;
-}
 
-async function deleteAlertRule(id: number) {
-  const response = await fetch(`/api/admin/alerts/rules/${id}`, {
-    method: "DELETE",
-  });
-  const data = await response.json();
-  if (!data.success) throw new Error(data.error);
-  return data.data;
-}
 
 async function fetchRuleEffectiveness(): Promise<any[]> {
   const response = await fetch("/api/admin/analytics/rule-effectiveness");
@@ -2354,131 +2228,6 @@ function RuleVersionModal({
   );
 }
 
-function AlertRuleModal({
-  isOpen,
-  mode,
-  data,
-  onClose,
-  onCreate,
-  onUpdate,
-}: {
-  isOpen: boolean;
-  mode: "add" | "edit";
-  data?: any;
-  onClose: () => void;
-  onCreate: (data: any) => Promise<void>;
-  onUpdate: (id: number, data: any) => Promise<void>;
-}) {
-  const editingRule = mode === "edit" ? data : null;
-  const [name, setName] = useState(editingRule?.name ?? '');
-  const [scope, setScope] = useState(editingRule?.scope ?? 'global');
-  const [triggerType, setTriggerType] = useState(editingRule?.triggerType ?? 'health_below');
-  const [triggerValue, setTriggerValue] = useState(editingRule?.triggerValue ?? 50);
-  const [isActive, setIsActive] = useState(editingRule?.isActive ?? true);
-  const [error, setError] = useState<string | null>(null);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-
-    try {
-      const ruleData = { name, scope, triggerType, triggerValue: Number(triggerValue), isActive };
-      if (mode === "add") {
-        await onCreate(ruleData);
-      } else if (editingRule) {
-        await onUpdate(editingRule.id, ruleData);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unknown error");
-    }
-  };
-
-  useModalA11y(isOpen, onClose);
-
-  if (!isOpen) return null;
-
-  return (
-    <div role="dialog" aria-modal="true" className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-      <Card className="w-full max-w-lg bg-slate-900 border border-slate-800 max-h-[90vh] overflow-y-auto">
-        <CardHeader>
-          <div className="flex items-center justify-between">
-            <CardTitle>{mode === "add" ? "Add Alert Rule" : "Edit Alert Rule"}</CardTitle>
-            <Button variant="ghost" size="sm" onClick={onClose} className="h-8 w-8 p-0">
-              <X className="h-4 w-4" />
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-4">
-            {error && (
-              <div className="bg-red-900/20 border border-red-800 text-red-400 px-3 py-2 rounded text-sm">
-                {error}
-              </div>
-            )}
-
-            <div>
-              <label className="block text-sm text-gray-400 mb-1">Rule Name</label>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-white text-sm"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm text-gray-400 mb-1">Scope</label>
-              <select value={scope} onChange={(e) => setScope(e.target.value)} className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-white text-sm">
-                <option value="global">Global</option>
-                <option value="coin">Coin</option>
-                <option value="narrative">Narrative</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-sm text-gray-400 mb-1">Trigger Type</label>
-              <select value={triggerType} onChange={(e) => setTriggerType(e.target.value)} className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-white text-sm">
-                <option value="health_below">Health Score Below</option>
-                <option value="health_above">Health Score Above</option>
-                <option value="trend_below">Trend Score Below</option>
-                <option value="derivative_below">Derivative Score Below</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-sm text-gray-400 mb-1">Trigger Value</label>
-              <input type="number" value={triggerValue} onChange={(e) => setTriggerValue(Number(e.target.value))} className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-white text-sm" min="0" max="100" />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                id="alertIsActive"
-                checked={isActive}
-                onChange={(e) => setIsActive(e.target.checked)}
-                className="h-4 w-4 rounded border-gray-300 text-cyan-600 focus:ring-cyan-500"
-              />
-              <label htmlFor="alertIsActive" className="text-sm text-gray-300">
-                Active
-              </label>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="ghost" onClick={onClose}>
-                Cancel
-              </Button>
-              <Button type="submit" loading={false}>
-                {mode === "add" ? "Create Rule" : "Update Rule"}
-              </Button>
-            </div>
-          </form>
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
-
 export default function AdminPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -2495,17 +2244,12 @@ export default function AdminPage() {
     params.set("tab", tab);
     router.replace(`/admin?${params.toString()}`, { scroll: false });
   };
-  const [narrativeModal, setNarrativeModal] = useState<{ isOpen: boolean; mode: "add" | "edit"; data?: AdminNarrative }>({ isOpen: false, mode: "add" });
 
   const [ruleModal, setRuleModal] = useState<{ isOpen: boolean; mode: "add" | "edit"; data?: RecommendationRule }>({ isOpen: false, mode: "add" });
   const [ruleVersionModal, setRuleVersionModal] = useState<{ isOpen: boolean }>({ isOpen: false });
-  const [alertRuleModal, setAlertRuleModal] = useState<{ isOpen: boolean; mode: "add" | "edit"; data?: any }>({ isOpen: false, mode: "add" });
   const [selectedNarrativeFilter, setSelectedNarrativeFilter] = useState<string>("all");
   const [coinSearchQuery, setCoinSearchQuery] = useState<string>("");
-  const [globalSearchQuery, setGlobalSearchQuery] = useState<string>("");
 
-  const [selectedNarrativeIds, setSelectedNarrativeIds] = useState<number[]>([]);
-  const [selectedAlertRuleIds, setSelectedAlertRuleIds] = useState<number[]>([]);
   const [schedulerEnabled, setSchedulerEnabled] = useState(true);
   const [schedulerMode, setSchedulerMode] = useState("daily");
   const [schedulerHour, setSchedulerHour] = useState(7);
@@ -2515,14 +2259,6 @@ export default function AdminPage() {
   const [editingConfigValue, setEditingConfigValue] = useState<string>("");
   const [saveConfigError, setSaveConfigError] = useState<string | null>(null);
   const queryClient = useQueryClient();
-
-  const { data: narratives, isLoading: narrativesLoading } = useQuery({
-    queryKey: ["admin", "narratives"],
-    queryFn: fetchNarratives,
-    enabled: activeTab === "narratives" || activeTab === "coins",
-  });
-
-
 
   const { data: configs, isLoading: configsLoading } = useQuery({
     queryKey: ["admin", "configs"],
@@ -2573,33 +2309,6 @@ export default function AdminPage() {
     },
   });
 
-  const { data: alertRulesData, isLoading: alertRulesLoading, refetch: refetchAlertRules } = useQuery({
-    queryKey: ["admin", "alert-rules"],
-    queryFn: fetchAlertRules,
-    enabled: activeTab === "alerts",
-  });
-
-  const { data: alertHistoryData, isLoading: alertHistoryLoading, refetch: refetchAlertHistory } = useQuery({
-    queryKey: ["admin", "alert-history"],
-    queryFn: fetchAlertHistory,
-    enabled: activeTab === "alerts",
-  });
-
-  const globalQuery = globalSearchQuery.trim().toLowerCase();
-  const filteredAlertHistory = (alertHistoryData ?? []).filter((alert: any) => {
-    if (!globalQuery) return true;
-    return [
-      alert.ruleName,
-      alert.triggerType,
-      alert.triggerDetail?.coinSymbol,
-      alert.acknowledgedBy,
-    ]
-      .filter(Boolean)
-      .join(" ")
-      .toLowerCase()
-      .includes(globalQuery);
-  });
-
   const { data: ruleEffectiveness, isLoading: ruleEffectivenessLoading } = useQuery({
     queryKey: ["admin", "analytics", "rule-effectiveness"],
     queryFn: fetchRuleEffectiveness,
@@ -2612,55 +2321,6 @@ export default function AdminPage() {
     enabled: activeTab === "analytics",
   });
 
-  const createAlertRuleMutation = useMutation({
-    mutationFn: createAlertRule,
-    onSuccess: () => {
-      refetchAlertRules();
-      setAlertRuleModal({ isOpen: false, mode: "add" });
-    },
-  });
-
-  const updateAlertRuleMutation = useMutation({
-    mutationFn: ({ id, data }: { id: number; data: any }) => updateAlertRule(id, data),
-    onSuccess: () => {
-      refetchAlertRules();
-      setAlertRuleModal({ isOpen: false, mode: "add" });
-    },
-  });
-
-  const deleteAlertRuleMutation = useMutation({
-    mutationFn: deleteAlertRule,
-    onSuccess: () => {
-      refetchAlertRules();
-    },
-  });
-
-  const acknowledgeAlertMutation = useMutation({
-    mutationFn: ({ historyId, acknowledgedBy }: { historyId: number; acknowledgedBy: string }) =>
-      acknowledgeAlert(historyId, acknowledgedBy),
-    onSuccess: () => {
-      refetchAlertHistory();
-    },
-  });
-
-  const resetFlaggedAlertsMutation = useMutation({
-    mutationFn: () => resetFlaggedAlerts("admin"),
-    onSuccess: () => {
-      refetchAlertHistory();
-      queryClient.invalidateQueries({ queryKey: ["admin", "alerts", "history"] });
-    },
-  });
-
-  // ALERT-01: manual evaluation of all active alert rules.
-  const evaluateAlertsMutation = useMutation({
-    mutationFn: () => evaluateAlerts(),
-    onSuccess: () => {
-      refetchAlertHistory();
-      refetchAlertRules();
-    },
-  });
-
-  // ALERT-05: rule version dry-run.
   const dryRunMutation = useMutation({
     mutationFn: dryRunRuleVersion,
     onSuccess: () => {},
@@ -2694,66 +2354,6 @@ export default function AdminPage() {
 
   const refreshMutation = useMutation({
     mutationFn: refreshData,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["admin", "logs"] });
-      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
-    },
-  });
-
-  // Narrative mutations
-  const createNarrativeMutation = useMutation({
-    mutationFn: createNarrative,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["admin", "narratives"] });
-      setNarrativeModal({ isOpen: false, mode: "add" });
-    },
-  });
-
-  const updateNarrativeMutation = useMutation({
-    mutationFn: ({ id, data }: { id: number; data: any }) => updateNarrative(id, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["admin", "narratives"] });
-      setNarrativeModal({ isOpen: false, mode: "add" });
-    },
-  });
-
-  const deleteNarrativeMutation = useMutation({
-    mutationFn: deleteNarrative,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["admin", "narratives"] });
-      queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
-    },
-  });
-
-  const restoreNarrativeMutation = useMutation({
-    mutationFn: restoreNarrative,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["admin", "narratives"] });
-      queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
-    },
-  });
-
-  const bulkDeleteNarrativesMutation = useMutation({
-    mutationFn: bulkDeleteNarratives,
-    onSuccess: () => {
-      setSelectedNarrativeIds([]);
-      queryClient.invalidateQueries({ queryKey: ["admin", "narratives"] });
-      queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
-    },
-  });
-
-  const bulkDeleteAlertsMutation = useMutation({
-    mutationFn: bulkDeleteAlerts,
-    onSuccess: () => {
-      setSelectedAlertRuleIds([]);
-      queryClient.invalidateQueries({ queryKey: ["admin", "alerts"] });
-      queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
-    },
-  });
-
-
-  const refreshNarrativeMutation = useMutation({
-    mutationFn: refreshNarrativeData,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "logs"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard"] });
@@ -2827,16 +2427,6 @@ export default function AdminPage() {
           <h1 className="text-xl font-bold text-white">Admin</h1>
         </div>
         <div className="flex flex-1 items-center justify-end gap-2">
-          <div className="relative w-full max-w-xs">
-            <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
-            <input
-              value={globalSearchQuery}
-              onChange={(e) => setGlobalSearchQuery(e.target.value)}
-              placeholder="Tìm kiếm trong tab hiện tại…"
-              aria-label="Tìm kiếm trong tab hiện tại"
-              className="w-full rounded-md border border-slate-700 bg-slate-900/70 py-1.5 pl-8 pr-2 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-cyan-500"
-            />
-          </div>
           <Button
             variant="secondary"
             onClick={() => logoutMutation.mutate()}
@@ -2851,107 +2441,6 @@ export default function AdminPage() {
 
       {/* Status messages — seed/refresh hiển thị scoped trong Data Operations (Config);
           riêng narrative refresh vẫn hiển thị toàn trang vì bấm từ tab Narratives. */}
-      {refreshNarrativeMutation.isSuccess && (
-        <div className="bg-green-500/10 border border-green-500/20 rounded-lg p-4 flex items-center gap-3">
-          <Check className="h-5 w-5 text-green-500" />
-          <span className="text-green-400">
-            {(refreshNarrativeMutation.data as { message: string; coinsProcessed: number; totalCoins: number }).message}
-            {` (${(refreshNarrativeMutation.data as { coinsProcessed: number; totalCoins: number }).coinsProcessed}/${(refreshNarrativeMutation.data as { coinsProcessed: number; totalCoins: number }).totalCoins} coins)`}
-          </span>
-        </div>
-      )}
-      {refreshNarrativeMutation.isError && (
-        <div className="bg-red-500/10 border border-red-500/20 rounded-lg p-4 flex items-center gap-3">
-          <AlertCircle className="h-5 w-5 text-red-500" />
-          <span className="text-red-400">
-            {(refreshNarrativeMutation.error as Error)?.message}
-          </span>
-        </div>
-      )}
-
-      {/* Narrative Modal */}
-      {narrativeModal.isOpen && (
-        <div role="dialog" aria-modal="true" className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-slate-900 rounded-lg p-4 sm:p-6 w-full max-w-md border border-slate-800 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-xl font-bold text-white">
-                {narrativeModal.mode === "add" ? "Add Narrative" : "Edit Narrative"}
-              </h2>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setNarrativeModal({ isOpen: false, mode: "add" })}
-              >
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const formData = new FormData(e.currentTarget);
-                const data = {
-                  name: formData.get("name") as string,
-                  description: formData.get("description") as string,
-                  isActive: narrativeModal.mode === "edit" ? formData.get("isActive") === "on" : true,
-                };
-                if (narrativeModal.mode === "add") {
-                  createNarrativeMutation.mutate(data);
-                } else {
-                  updateNarrativeMutation.mutate({ id: narrativeModal.data!.id, data });
-                }
-              }}
-              className="space-y-4"
-            >
-              <div>
-                <label className="block text-sm font-medium text-slate-400 mb-1">Name</label>
-                <input
-                  name="name"
-                  defaultValue={narrativeModal.data?.name}
-                  required
-                  className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-md text-white focus:outline-none focus:ring-2 focus:ring-cyan-500"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-400 mb-1">Description</label>
-                <textarea
-                  name="description"
-                  defaultValue={narrativeModal.data?.description || ""}
-                  rows={3}
-                  className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-md text-white focus:outline-none focus:ring-2 focus:ring-cyan-500"
-                />
-              </div>
-              {narrativeModal.mode === "edit" && (
-                <div className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    name="isActive"
-                    id="isActive"
-                    defaultChecked={narrativeModal.data?.isActive}
-                    className="w-4 h-4 rounded border-slate-700 bg-slate-800 text-cyan-500 focus:ring-cyan-500"
-                  />
-                  <label htmlFor="isActive" className="text-sm text-slate-400">Active</label>
-                </div>
-              )}
-              <div className="flex gap-3 justify-end">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => setNarrativeModal({ isOpen: false, mode: "add" })}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="submit"
-                  loading={createNarrativeMutation.isPending || updateNarrativeMutation.isPending}
-                >
-                  {narrativeModal.mode === "add" ? "Create" : "Update"}
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
       {/* Coin Modal */}
       {/* coin modal moved to CoinsTab */}
 
@@ -3022,164 +2511,7 @@ export default function AdminPage() {
       {/* Tab Content */}
       <Card>
         <CardContent className="p-0">
-          {/* Narratives Tab */}
-          {activeTab === "narratives" && (
-            <div>
-              <div className="p-4 border-b border-slate-800 flex justify-between items-center">
-                <h3 className="text-lg font-semibold text-white">Narratives</h3>
-                <Button
-                  size="sm"
-                  onClick={() => setNarrativeModal({ isOpen: true, mode: "add" })}
-                >
-                  <Plus className="h-4 w-4 mr-2" />
-                  Add Narrative
-                </Button>
-              </div>
-              {narrativesLoading ? (
-                <div className="py-12 text-center">
-                  <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-cyan-500 mx-auto" />
-                </div>
-              ) : !narratives || narratives.length === 0 ? (
-                <div className="py-12 text-center text-slate-500">
-                  No narratives found. Click &quot;Add Narrative&quot; to create one.
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                <table className="w-full min-w-[640px]">
-                  <thead>
-                    <tr className="border-b border-slate-800">
-                      <th className="text-center text-xs font-medium text-slate-500 uppercase py-3 px-4 w-10">
-                        <input
-                          type="checkbox"
-                          aria-label="Chọn tất cả narratives"
-                          checked={Array.isArray(narratives) && narratives.length > 0 && selectedNarrativeIds.length === narratives.length}
-                          onChange={(e) => {
-                            if (e.target.checked) {
-                              setSelectedNarrativeIds((narratives || []).map((n) => n.id));
-                            } else {
-                              setSelectedNarrativeIds([]);
-                            }
-                          }}
-                        />
-                      </th>
-                      <th className="text-left text-xs font-medium text-slate-500 uppercase py-3 px-6 whitespace-nowrap">
-                        Name
-                      </th>
-                      <th className="text-left text-xs font-medium text-slate-500 uppercase py-3 px-4">
-                        Description
-                      </th>
-                      <th className="text-center text-xs font-medium text-slate-500 uppercase py-3 px-4">
-                        Coins
-                      </th>
-                      <th className="text-center text-xs font-medium text-slate-500 uppercase py-3 px-4">
-                        Status
-                      </th>
-                      <th className="text-center text-xs font-medium text-slate-500 uppercase py-3 px-4">
-                        Actions
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {narratives.map((n) => (
-                      <tr key={n.id} className="border-b border-slate-800/50">
-                        <td className="py-3 px-4 text-center">
-                          <input
-                            type="checkbox"
-                            aria-label={`Chọn narrative ${n.name}`}
-                            checked={selectedNarrativeIds.includes(n.id)}
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                setSelectedNarrativeIds((prev) => (prev.includes(n.id) ? prev : [...prev, n.id]));
-                              } else {
-                                setSelectedNarrativeIds((prev) => prev.filter((id) => id !== n.id));
-                              }
-                            }}
-                          />
-                        </td>
-                        <td className="py-3 px-6 font-medium text-white">{n.name}</td>
-                        <td className="py-3 px-4 text-slate-400 text-sm">
-                          {n.description || "-"}
-                        </td>
-                        <td className="py-3 px-4 text-center">{n.coinCount}</td>
-                        <td className="py-3 px-4 text-center">
-                          <Badge variant={n.isActive ? "success" : "neutral"}>
-                            {n.isActive ? "Active" : "Inactive"}
-                          </Badge>
-                        </td>
-                        <td className="py-3 px-4 text-center">
-                          <div className="flex items-center justify-center gap-2">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => setNarrativeModal({ isOpen: true, mode: "edit", data: n })}
-                            >
-                              <Edit2 className="h-4 w-4" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => {
-                                if (confirm(`Refresh data for all coins in "${n.name}"?`)) {
-                                  refreshNarrativeMutation.mutate(n.id);
-                                }
-                              }}
-                              loading={refreshNarrativeMutation.isPending}
-                              title="Refresh data for this narrative"
-                            >
-                              <RefreshCw className="h-4 w-4 text-cyan-400" />
-                            </Button>
-                            {n.isActive ? (
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => {
-                                  if (confirm(`Deactivate narrative "${n.name}"?`)) {
-                                    deleteNarrativeMutation.mutate(n.id);
-                                  }
-                                }}
-                                loading={deleteNarrativeMutation.isPending}
-                                title="Soft-delete (deactivate)"
-                              >
-                                <Trash2 className="h-4 w-4 text-red-400" />
-                              </Button>
-                            ) : (
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => restoreNarrativeMutation.mutate(n.id)}
-                                loading={restoreNarrativeMutation.isPending}
-                                title="Restore narrative"
-                              >
-                                <RefreshCw className="h-4 w-4 text-green-400" />
-                              </Button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Bulk actions for narratives */}
-          {activeTab === "narratives" && (
-            <BulkActionBar
-              selectedCount={selectedNarrativeIds.length}
-              actions={[
-                {
-                  label: "Xóa narratives đã chọn",
-                  variant: "danger",
-                  onClick: () => bulkDeleteNarrativesMutation.mutate(selectedNarrativeIds),
-                  loading: bulkDeleteNarrativesMutation.isPending,
-                },
-              ]}
-              onClear={() => setSelectedNarrativeIds([])}
-              result={bulkDeleteNarrativesMutation.data}
-            />
-          )}
+          {activeTab === "narratives" && <NarrativesTab />}
 
           {/* Coins Tab (extracted) */}
           {activeTab === "coins" && <CoinsTab />}
@@ -3789,204 +3121,7 @@ export default function AdminPage() {
 
           {activeTab === "events" && <EventsTab />}
 
-           {activeTab === "alerts" && (
-             <div className="space-y-6">
-               <div>
-                 <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-4">
-                   <h2 className="text-lg font-semibold text-white">Alert Rules</h2>
-                   <label className="flex items-center gap-2 text-xs text-slate-400">
-                     <input
-                       type="checkbox"
-                       aria-label="Chọn tất cả alert rules"
-                       checked={Array.isArray(alertRulesData) && alertRulesData.length > 0 && selectedAlertRuleIds.length === alertRulesData.length}
-                       onChange={(e) => {
-                         if (e.target.checked) {
-                           setSelectedAlertRuleIds((alertRulesData || []).map((r: any) => r.id));
-                         } else {
-                           setSelectedAlertRuleIds([]);
-                         }
-                       }}
-                     />
-                     Chọn tất cả
-                   </label>
-                   <div className="flex flex-wrap items-center gap-2">
-                     <Button
-                       variant="secondary"
-                       loading={resetFlaggedAlertsMutation.isPending}
-                       onClick={() => {
-                         if (window.confirm("Đánh dấu đã xử lý toàn bộ cảnh báo chưa ack?")) {
-                           resetFlaggedAlertsMutation.mutate();
-                         }
-                       }}
-                       title="Acknowledge toàn bộ alert history chưa được xử lý"
-                     >
-                       <Bell className="h-4 w-4 mr-2" />
-                       Reset flagged alerts
-                     </Button>
-                     <Button
-                       variant="secondary"
-                       loading={evaluateAlertsMutation.isPending}
-                       onClick={() => evaluateAlertsMutation.mutate()}
-                       title="Quét toàn bộ rule active so với điểm mới nhất (cũng tự chạy sau mỗi lần refresh)"
-                     >
-                       <Play className="h-4 w-4 mr-2" />
-                       Evaluate now
-                     </Button>
-                     <Button
-                       variant="secondary"
-                       onClick={() => setAlertRuleModal({ isOpen: true, mode: "add" })}
-                     >
-                       <Plus className="h-4 w-4 mr-2" />
-                       Add Rule
-                     </Button>
-                   </div>
-                 </div>
-                 {resetFlaggedAlertsMutation.isError && (
-                   <AdminError
-                     message={
-                       resetFlaggedAlertsMutation.error instanceof Error
-                         ? resetFlaggedAlertsMutation.error.message
-                         : "Không reset được cảnh báo"
-                     }
-                   />
-                 )}
-                 {resetFlaggedAlertsMutation.isSuccess && (
-                   <p className="text-xs text-green-400">
-                     Đã đánh dấu xử lý {resetFlaggedAlertsMutation.data.processed} cảnh báo.
-                   </p>
-                 )}
-                 {evaluateAlertsMutation.data && (
-                   <div className="bg-slate-800/50 border border-slate-700 rounded p-3 text-xs text-slate-300 mb-3">
-                     Kết quả quét: {evaluateAlertsMutation.data.rulesEvaluated} rules · {evaluateAlertsMutation.data.coinsChecked} coins ·{" "}
-                     <span className="text-cyan-400 font-medium">{evaluateAlertsMutation.data.alertsFired} alert fire</span> ·{" "}
-                     {evaluateAlertsMutation.data.alertsDispatched} đã gửi kênh ngoài
-                     {(evaluateAlertsMutation.data.errors ?? []).length > 0 && (
-                       <span className="text-red-400"> · {evaluateAlertsMutation.data.errors.length} lỗi</span>
-                     )}
-                     <span className="block mt-1 text-slate-500">
-                       Rules cũng được tự động quét sau mỗi lần refresh dữ liệu. Alert fire mỗi coin/rule tối đa 1 lần/ngày.
-                     </span>
-                   </div>
-                 )}
-                 {alertRulesLoading ? (
-                   <AdminLoading label="Đang tải alert rules…" />
-                 ) : (
-                   <div className="space-y-2">
-                     {alertRulesData?.map((rule: any) => (
-                       <div key={rule.id} className="bg-slate-800/50 border border-slate-700 rounded p-3">
-                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                           <div className="min-w-0 flex items-center gap-2">
-                             <input
-                               type="checkbox"
-                               aria-label={`Chọn alert rule ${rule.name}`}
-                               checked={selectedAlertRuleIds.includes(rule.id)}
-                               onChange={(e) => {
-                                 if (e.target.checked) {
-                                   setSelectedAlertRuleIds((prev) => (prev.includes(rule.id) ? prev : [...prev, rule.id]));
-                                 } else {
-                                   setSelectedAlertRuleIds((prev) => prev.filter((id) => id !== rule.id));
-                                 }
-                               }}
-                             />
-                             <span className="text-sm font-medium text-white break-words">{rule.name}</span>
-                             <span className="ml-2 text-xs text-gray-400">{rule.scope}</span>
-                             <span className="ml-2 text-xs text-gray-400">{rule.triggerType} = {rule.triggerValue}</span>
-                           </div>
-                           <div className="flex items-center gap-2">
-                             <span className={`text-xs px-2 py-0.5 rounded ${rule.isActive ? 'bg-green-900/50 text-green-400' : 'bg-gray-700 text-gray-400'}`}>
-                               {rule.isActive ? 'Active' : 'Inactive'}
-                             </span>
-                             <button
-                               onClick={() => setAlertRuleModal({ isOpen: true, mode: "edit", data: rule })}
-                               className="text-xs text-blue-400 hover:text-blue-300"
-                             >
-                               <Edit2 className="h-4 w-4" />
-                             </button>
-                             <button
-                               onClick={() => deleteAlertRuleMutation.mutate(rule.id)}
-                               disabled={deleteAlertRuleMutation.isPending}
-                               className="text-xs text-red-400 hover:text-red-300 disabled:opacity-50"
-                             >
-                               <Trash2 className="h-4 w-4" />
-                             </button>
-                           </div>
-                         </div>
-                       </div>
-                     ))}
-                   </div>
-                 )}
-               </div>
-
-              <div>
-                <h2 className="text-lg font-semibold text-white mb-4">Alert History</h2>
-                {alertHistoryLoading ? (
-                  <AdminLoading label="Đang tải alert history…" />
-                ) : filteredAlertHistory.length === 0 ? (
-                  <p className="text-sm text-slate-500 py-6 text-center">
-                    {globalQuery ? "Không có cảnh báo nào khớp tìm kiếm." : "Chưa có alert history."}
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {filteredAlertHistory.map((alert: any) => (
-                      <div key={alert.id} className="bg-slate-800/50 border border-slate-700 rounded p-3">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <span className="text-sm font-medium text-white break-words">{alert.ruleName}</span>
-                            <span className="ml-2 text-xs text-gray-400">{alert.triggerType}</span>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            {alert.acknowledged ? (
-                              <span className="text-xs text-green-400">Acknowledged</span>
-                            ) : (
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => acknowledgeAlertMutation.mutate({ historyId: alert.id, acknowledgedBy: "admin" })}
-                              >
-                                Acknowledge
-                              </Button>
-                            )}
-                          </div>
-                        </div>
-                        <div className="mt-1 text-xs text-gray-400">
-                          {new Date(alert.triggeredAt).toLocaleString()}
-                          {alert.triggerDetail?.coinSymbol && (
-                            <span className="ml-2 text-cyan-400">
-                              {String(alert.triggerDetail.coinSymbol)}
-                              {typeof alert.triggerDetail.value === "number" && typeof alert.triggerDetail.threshold === "number"
-                                ? ` · ${alert.triggerDetail.value.toFixed(1)} (ngưỡng ${alert.triggerDetail.threshold})`
-                                : ""}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Bulk actions for alerts */}
-          {activeTab === "alerts" && (
-            <BulkActionBar
-              selectedCount={selectedAlertRuleIds.length}
-              actions={[
-                {
-                  label: "Xóa alert rules đã chọn",
-                  variant: "danger",
-                  onClick: () => {
-                    if (window.confirm(`Xóa ${selectedAlertRuleIds.length} alert rule đã chọn?`)) {
-                      bulkDeleteAlertsMutation.mutate(selectedAlertRuleIds);
-                    }
-                  },
-                  loading: bulkDeleteAlertsMutation.isPending,
-                },
-              ]}
-              onClear={() => setSelectedAlertRuleIds([])}
-              result={bulkDeleteAlertsMutation.data}
-            />
-          )}
+          {activeTab === "alerts" && <AlertsTab />}
 
                      {activeTab === "radar-config" && <RadarConfigSection />}
           {activeTab === "audit" && <AuditTab />}
@@ -4097,16 +3232,6 @@ export default function AdminPage() {
         />
       )}
 
-      {alertRuleModal.isOpen && (
-        <AlertRuleModal
-          isOpen={alertRuleModal.isOpen}
-          mode={alertRuleModal.mode}
-          data={alertRuleModal.data}
-          onClose={() => setAlertRuleModal({ isOpen: false, mode: 'add' })}
-          onCreate={async (data) => await createAlertRuleMutation.mutateAsync(data)}
-          onUpdate={async (id, data) => await updateAlertRuleMutation.mutateAsync({ id, data })}
-        />
-      )}
     </div>
   );
 }
