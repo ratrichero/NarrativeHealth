@@ -27,7 +27,7 @@ Mọi phát hiện đều được tái hiện bằng HTTP/script thật trên m
 | Nghi vấn | Kết quả kiểm tra |
 |---|---|
 | Route `/api/admin/*` thiếu role check | `POST /api/admin/seed` không phiên → **401** (`Unauthorized — admin session required.`), middleware phủ toàn bộ `/api/admin/*`; role superadmin được kiểm ở `admin/admins` bằng DB. Không tái hiện được lỗ. |
-| CSRF | `POST /api/coins` với `Origin: https://evil.example` → **403** `Cross-site request bị từ chối.` |
+| CSRF | `POST /api/coins` với `Origin: https://evil.example` → **403** `Cross-site request bị từ chối.` Logic hiện tại: `src/lib/http/same-origin.ts` so **hostname** (bỏ scheme/port) với `X-Forwarded-Host`/`Host`/`nextUrl.host`, tôn trọng `Sec-Fetch-Site` (chặn `cross-site`, tin `same-origin` do trình duyệt đặt), chặn `Origin: null`; ngoại lệ khai báo qua `CSRF_TRUSTED_ORIGINS`. Sự cố 403 khi đăng nhập bằng IP và cách xử lý: `docs/OPS_RUNBOOK.md` §4. |
 | Prototype pollution qua JSON body | Không route nào spread body vào object cấu hình; các `Object.assign` chỉ nhận `config.configValue` từ DB (do admin/seed ghi có schema). Không tái hiện được. |
 | N+1 ở list endpoint | `GET /api/coins` và `/api/narratives` đều 2 query gộp bằng Map/aggregate, không phải N+1. |
 | Cache dùng chung cho dữ liệu per-user | Mọi route liên quan đều `force-dynamic`; không có `unstable_cache`/`revalidate` trên dữ liệu người dùng. |

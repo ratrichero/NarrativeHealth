@@ -1,5 +1,10 @@
 # Deploy lên VPS với domain coins.run.place
 
+> **Không bắt buộc.** Production hiện chạy trực tiếp `http://168.138.179.192:3000`
+> bằng pm2, **không có nginx**. Vận hành hằng ngày (deploy, smoke test, backup,
+> log) nằm ở [OPS_RUNBOOK.md](OPS_RUNBOOK.md). Tài liệu này chỉ dùng khi bạn quyết
+> định đặt nginx + HTTPS phía trước app.
+
 App Next.js chạy trên VPS tại `127.0.0.1:3000` (IP công khai `168.138.179.192`).
 Tài liệu này cấu hình Nginx + HTTPS để truy cập qua `https://coins.run.place`.
 

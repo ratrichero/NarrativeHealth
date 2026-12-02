@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # SQ-DEPLOY: setup VPS để app chạy qua https://coins.run.place
 #
+# KHÔNG bắt buộc: app hiện chạy trực tiếp bằng pm2 ở cổng 3000, không nginx
+# (xem docs/OPS_RUNBOOK.md). Chỉ chạy script này khi muốn thêm domain + HTTPS.
+#
 # Sử dụng (chạy TRÊN VPS, với root/sudo):
 #   sudo bash setup-vps-domain.sh "email@cua-ban@example.com"
 #
