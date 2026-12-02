@@ -3,6 +3,8 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/Button";
+import { Download } from "lucide-react";
+import { csvFilename, downloadCsv, toCsv } from "@/lib/admin/csv";
 import * as auditApi from "@/lib/admin/audit-api";
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
 
@@ -74,6 +76,25 @@ export function AuditTab() {
           className="px-3 py-1.5 bg-slate-800 border border-slate-700 rounded text-xs text-white focus:outline-none focus:ring-1 focus:ring-cyan-500"
         />
         <span className="text-xs text-slate-500">{total} bản ghi</span>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={rows.length === 0}
+          onClick={() => {
+            const columns = [
+              { key: "createdAt", label: "Time" },
+              { key: "actor", label: "Actor" },
+              { key: "action", label: "Action" },
+              { key: "entityType", label: "Entity type" },
+              { key: "entityId", label: "Entity ID" },
+              { key: "detail", label: "Detail" },
+            ];
+            downloadCsv(csvFilename("audit-log", page), toCsv(rows, columns));
+          }}
+        >
+          <Download className="h-3.5 w-3.5 mr-1" />
+          Xuất CSV
+        </Button>
       </div>
 
       {isLoading ? (

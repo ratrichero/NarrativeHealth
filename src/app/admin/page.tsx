@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { ChatAnalyticsSection } from "@/components/admin/ChatAnalyticsSection";
 import { ChatReportSection } from "@/components/admin/ChatReportSection";
 import { LlmProvidersSection } from "@/components/admin/LlmProvidersSection";
@@ -49,6 +49,7 @@ import { RadarConfigSection } from "@/components/admin/RadarConfigSection";
 import { CoinsTab } from "@/components/admin/CoinsTab";
 import { EventsTab } from "@/components/admin/EventsTab";
 import { AuditTab } from "@/components/admin/AuditTab";
+import { useModalA11y } from "@/lib/hooks/use-modal-a11y";
 import type { RecommendationRule, RuleCondition } from "@/lib/types/recommendation-rule";
 import type { HealthWeights, ConfidenceWeights, RecommendationThresholds } from "@/lib/types/rule-version";
 import BacktestSection from "./backtest-section";
@@ -2012,10 +2013,12 @@ function RuleModal({
     }
   };
 
+  useModalA11y(isOpen, onClose);
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
       <Card className="w-full max-w-lg bg-slate-900 border border-slate-800 max-h-[90vh] overflow-y-auto">
         <CardHeader>
           <div className="flex items-center justify-between">
@@ -2225,10 +2228,12 @@ function RuleVersionModal({
     }
   };
 
+  useModalA11y(isOpen, onClose);
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
       <Card className="w-full max-w-lg bg-slate-900 border border-slate-800 max-h-[90vh] overflow-y-auto">
         <CardHeader>
           <div className="flex items-center justify-between">
@@ -2388,10 +2393,12 @@ function AlertRuleModal({
     }
   };
 
+  useModalA11y(isOpen, onClose);
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
       <Card className="w-full max-w-lg bg-slate-900 border border-slate-800 max-h-[90vh] overflow-y-auto">
         <CardHeader>
           <div className="flex items-center justify-between">
@@ -2473,7 +2480,21 @@ function AlertRuleModal({
 }
 
 export default function AdminPage() {
-  const [activeTab, setActiveTab] = useState<TabType>("narratives");
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const isTabType = (value: string | null): value is TabType =>
+    !!value && ADMIN_MODULES.some((mod) => mod.tabs.some((t) => t.id === value));
+  const [activeTab, setActiveTabState] = useState<TabType>(() => {
+    const fromUrl = searchParams.get("tab");
+    return isTabType(fromUrl) ? fromUrl : "narratives";
+  });
+  // Tab nằm trên URL: gửi link "?tab=events" cho nhau, F5 giữ nguyên chỗ.
+  const setActiveTab = (tab: TabType) => {
+    setActiveTabState(tab);
+    const params = new URLSearchParams(Array.from(searchParams.entries()));
+    params.set("tab", tab);
+    router.replace(`/admin?${params.toString()}`, { scroll: false });
+  };
   const [narrativeModal, setNarrativeModal] = useState<{ isOpen: boolean; mode: "add" | "edit"; data?: AdminNarrative }>({ isOpen: false, mode: "add" });
 
   const [ruleModal, setRuleModal] = useState<{ isOpen: boolean; mode: "add" | "edit"; data?: RecommendationRule }>({ isOpen: false, mode: "add" });
@@ -2766,7 +2787,6 @@ export default function AdminPage() {
     });
   };
 
-  const router = useRouter();
   const logoutMutation = useMutation({
     mutationFn: async () => {
       await fetch("/api/auth/logout", { method: "POST" });
@@ -2851,7 +2871,7 @@ export default function AdminPage() {
 
       {/* Narrative Modal */}
       {narrativeModal.isOpen && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <div className="bg-slate-900 rounded-lg p-4 sm:p-6 w-full max-w-md border border-slate-800 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-xl font-bold text-white">

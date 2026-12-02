@@ -5,9 +5,12 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/Button";
 import { Card, CardHeader, CardContent, CardTitle } from "@/components/ui/Card";
 import { BulkActionBar } from "@/components/admin/BulkActionBar";
-import { Plus, Edit2, Trash2, RefreshCw, X, Search } from "lucide-react";
+import { Plus, Edit2, Trash2, RefreshCw, X, Search, Download } from "lucide-react";
 import * as eventsApi from "@/lib/admin/events-api";
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
+import { useModalA11y } from "@/lib/hooks/use-modal-a11y";
+import { SelectAllCheckbox } from "@/components/admin/SelectAllCheckbox";
+import { csvFilename, downloadCsv, toCsv } from "@/lib/admin/csv";
 import { toast } from "@/components/ui/Toast";
 
 export function EventsTab() {
@@ -130,6 +133,29 @@ export function EventsTab() {
           )}
           <Button
             variant="secondary"
+            size="sm"
+            disabled={!events || events.length === 0}
+            onClick={() => {
+              const columns = [
+                { key: "id", label: "ID" },
+                { key: "title", label: "Title" },
+                { key: "eventType", label: "Event type" },
+                { key: "eventDate", label: "Event date" },
+                { key: "riskLevel", label: "Risk level" },
+                { key: "riskScore", label: "Risk score" },
+                { key: "coinId", label: "Coin ID" },
+                { key: "expiresAt", label: "Expires at" },
+                { key: "isActive", label: "Active" },
+              ];
+              downloadCsv(csvFilename("events", eventPage), toCsv(events ?? [], columns));
+            }}
+            title="Xuất trang hiện tại ra CSV (mở được bằng Excel)"
+          >
+            <Download className="h-3.5 w-3.5 mr-1" />
+            Xuất CSV
+          </Button>
+          <Button
+            variant="secondary"
             onClick={() => setEventModal({ isOpen: true, mode: "add" })}
           >
             <Plus className="h-4 w-4 mr-2" />
@@ -187,16 +213,12 @@ export function EventsTab() {
               ))}
             </select>
             <label className="flex items-center gap-2 text-xs text-slate-400">
-              <input
-                type="checkbox"
-                aria-label="Chọn tất cả events"
+              <SelectAllCheckbox
+                label="Chọn tất cả events"
                 checked={Array.isArray(events) && events.length > 0 && selectedEventIds.length === events.length}
-                onChange={(e) => {
-                  if (e.target.checked) {
-                    setSelectedEventIds((events || []).map((ev: any) => ev.id));
-                  } else {
-                    setSelectedEventIds([]);
-                  }
+                indeterminate={selectedEventIds.length > 0}
+                onChange={(checked) => {
+                  setSelectedEventIds(checked ? (events || []).map((ev: any) => ev.id) : []);
                 }}
               />
               Chọn tất cả
@@ -396,10 +418,12 @@ function EventModal({
     }
   };
 
+  useModalA11y(isOpen, onClose);
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
       <Card className="w-full max-w-lg bg-slate-900 border border-slate-800 max-h-[90vh] overflow-y-auto">
         <CardHeader>
           <div className="flex items-center justify-between">

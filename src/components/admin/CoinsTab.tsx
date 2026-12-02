@@ -12,10 +12,13 @@ import {
   RefreshCw,
   X,
   Search,
+  Download,
 } from "lucide-react";
 import * as coinsApi from "@/lib/admin/coins-api";
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
 import { toast } from "@/components/ui/Toast";
+import { SelectAllCheckbox } from "@/components/admin/SelectAllCheckbox";
+import { csvFilename, downloadCsv, toCsv } from "@/lib/admin/csv";
 
 export function CoinsTab() {
   const queryClient = useQueryClient();
@@ -272,13 +275,47 @@ export function CoinsTab() {
       <div className="p-4 border-b border-slate-800">
         <div className="flex justify-between items-center mb-4">
           <h3 className="text-lg font-semibold text-white">Coins</h3>
+          <div className="flex items-center gap-2">
           <Button
             size="sm"
-            onClick={() => setCoinModal({ isOpen: true, mode: "add" })}
+            variant="secondary"
+            disabled={filteredCoins.length === 0}
+            onClick={() => {
+              const columns = [
+                { key: "id", label: "ID" },
+                { key: "symbol", label: "Symbol" },
+                { key: "name", label: "Name" },
+                { key: "binanceSpotSymbol", label: "Binance spot" },
+                { key: "binanceFuturesSymbol", label: "Binance futures" },
+                { key: "coingeckoId", label: "CoinGecko" },
+                { key: "narratives", label: "Narratives" },
+                { key: "isActive", label: "Active" },
+              ];
+              downloadCsv(
+                csvFilename("coins", coinPage),
+                toCsv(
+                  filteredCoins.map((coin: any) => ({
+                    ...coin,
+                    narratives: Array.isArray(coin.narratives) ? coin.narratives.join("|") : "",
+                  })),
+                  columns
+                )
+              );
+            }}
+            title="Xuất trang hiện tại ra CSV"
+            className="mr-2"
           >
-            <Plus className="h-4 w-4 mr-2" />
-            Add Coin
-          </Button>
+            <Download className="h-4 w-4 mr-1" />
+            Xuất CSV
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => setCoinModal({ isOpen: true, mode: "add" })}
+            >
+              <Plus className="h-4 w-4 mr-2" />
+              Add Coin
+            </Button>
+          </div>
         </div>
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="flex-1">
@@ -336,16 +373,12 @@ export function CoinsTab() {
             <thead>
               <tr className="border-b border-slate-800">
                 <th className="text-center text-xs font-medium text-slate-500 uppercase py-3 px-4 w-10">
-                  <input
-                    type="checkbox"
-                    aria-label="Chọn tất cả coins"
+                  <SelectAllCheckbox
+                    label="Chọn tất cả coins"
                     checked={Array.isArray(filteredCoins) && filteredCoins.length > 0 && selectedCoinIds.length === filteredCoins.length}
-                    onChange={(e) => {
-                      if (e.target.checked) {
-                        setSelectedCoinIds((filteredCoins || []).map((c: any) => c.id));
-                      } else {
-                        setSelectedCoinIds([]);
-                      }
+                    indeterminate={selectedCoinIds.length > 0}
+                    onChange={(checked) => {
+                      setSelectedCoinIds(checked ? (filteredCoins || []).map((c: any) => c.id) : []);
                     }}
                   />
                 </th>
