@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import * as coinsApi from "@/lib/admin/coins-api";
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
+import { toast } from "@/components/ui/Toast";
 
 export function CoinsTab() {
   const queryClient = useQueryClient();
@@ -56,6 +57,7 @@ export function CoinsTab() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "coins"] });
       setCoinModal({ isOpen: false, mode: "add" });
+      toast.success("Đã lưu coin");
     },
   });
 
@@ -64,6 +66,7 @@ export function CoinsTab() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "coins"] });
       setCoinModal({ isOpen: false, mode: "add" });
+      toast.success("Đã lưu coin");
     },
   });
 
@@ -71,6 +74,7 @@ export function CoinsTab() {
     mutationFn: coinsApi.deleteCoin,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "coins"] });
+      toast.success("Đã tạm ẩn coin");
     },
   });
 
@@ -78,14 +82,16 @@ export function CoinsTab() {
     mutationFn: coinsApi.restoreCoin,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "coins"] });
+      toast.success("Đã khôi phục coin");
     },
   });
 
   const bulkDeleteCoinsMutation = useMutation({
     mutationFn: coinsApi.bulkDeleteCoins,
-    onSuccess: () => {
+    onSuccess: (_data, ids) => {
       setSelectedCoinIds([]);
       queryClient.invalidateQueries({ queryKey: ["admin", "coins"] });
+      toast.success(`Đã tạm ẩn ${ids.length} coin`);
     },
   });
 
@@ -472,9 +478,18 @@ export function CoinsTab() {
         selectedCount={selectedCoinIds.length}
         actions={[
           {
-            label: "Xóa coins đã chọn",
+            label: "Tạm ẩn coins đã chọn",
             variant: "danger",
-            onClick: () => bulkDeleteCoinsMutation.mutate(selectedCoinIds),
+            onClick: () => {
+              const count = selectedCoinIds.length;
+              if (count > 20) {
+                const typed = window.prompt(`Tạm ẩn ${count} coin. Gõ ${count} để xác nhận:`);
+                if (typed !== String(count)) return;
+              } else if (!window.confirm(`Tạm ẩn ${count} coin đã chọn?`)) {
+                return;
+              }
+              bulkDeleteCoinsMutation.mutate(selectedCoinIds);
+            },
             loading: bulkDeleteCoinsMutation.isPending,
           },
         ]}

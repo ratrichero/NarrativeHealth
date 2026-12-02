@@ -8,6 +8,7 @@ import { BulkActionBar } from "@/components/admin/BulkActionBar";
 import { Plus, Edit2, Trash2, RefreshCw, X, Search } from "lucide-react";
 import * as eventsApi from "@/lib/admin/events-api";
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
+import { toast } from "@/components/ui/Toast";
 
 export function EventsTab() {
   const queryClient = useQueryClient();
@@ -43,6 +44,7 @@ export function EventsTab() {
       queryClient.invalidateQueries({ queryKey: ["admin", "events"] });
       queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
       setEventModal({ isOpen: false, mode: "add" });
+      toast.success("Đã lưu event");
     },
   });
 
@@ -52,6 +54,7 @@ export function EventsTab() {
       queryClient.invalidateQueries({ queryKey: ["admin", "events"] });
       queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
       setEventModal({ isOpen: false, mode: "add" });
+      toast.success("Đã lưu event");
     },
   });
 
@@ -60,15 +63,26 @@ export function EventsTab() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "events"] });
       queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
+      toast.success("Đã tạm ẩn event");
+    },
+  });
+
+  const restoreEventMutation = useMutation({
+    mutationFn: eventsApi.restoreEvent,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin", "events"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
+      toast.success("Đã khôi phục event");
     },
   });
 
   const bulkDeleteEventsMutation = useMutation({
     mutationFn: eventsApi.bulkDeleteEvents,
-    onSuccess: () => {
+    onSuccess: (_data, ids) => {
       setSelectedEventIds([]);
       queryClient.invalidateQueries({ queryKey: ["admin", "events"] });
       queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
+      toast.success(`Đã tạm ẩn ${ids.length} event`);
     },
   });
 
@@ -243,15 +257,33 @@ export function EventsTab() {
                             <button
                               onClick={() => setEventModal({ isOpen: true, mode: "edit", data: event })}
                               className="text-xs text-blue-400 hover:text-blue-300"
+                              aria-label={`Sửa event ${event.title}`}
                             >
                               <Edit2 className="h-4 w-4" />
                             </button>
-                            <button
-                              onClick={() => deactivateEventMutation.mutate(event.id)}
-                              className="text-xs text-red-400 hover:text-red-300"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
+                            {event.isActive === false ? (
+                              <button
+                                onClick={() => restoreEventMutation.mutate(event.id)}
+                                className="text-xs text-emerald-400 hover:text-emerald-300"
+                                aria-label={`Khôi phục event ${event.title}`}
+                                title="Khôi phục event"
+                              >
+                                <RefreshCw className="h-4 w-4" />
+                              </button>
+                            ) : (
+                              <button
+                                onClick={() => {
+                                  if (window.confirm(`Tạm ẩn event “${event.title}”?`)) {
+                                    deactivateEventMutation.mutate(event.id);
+                                  }
+                                }}
+                                className="text-xs text-red-400 hover:text-red-300"
+                                aria-label={`Tạm ẩn event ${event.title}`}
+                                title="Tạm ẩn (soft delete)"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            )}
                           </div>
                         </div>
                         <div className="mt-1 text-xs text-gray-400">
@@ -284,12 +316,15 @@ export function EventsTab() {
         selectedCount={selectedEventIds.length}
         actions={[
           {
-            label: "Xóa events đã chọn",
+            label: "Tạm ẩn events đã chọn",
             variant: "danger",
             onClick: () => {
-              if (window.confirm(`Xóa ${selectedEventIds.length} event đã chọn?`)) {
-                bulkDeleteEventsMutation.mutate(selectedEventIds);
-              }
+              const count = selectedEventIds.length;
+              const needsTypedConfirm = count > 20;
+              const typed = needsTypedConfirm ? window.prompt(`Tạm ẩn ${count} event. Gõ ${count} để xác nhận:`) : null;
+              if (needsTypedConfirm && typed !== String(count)) return;
+              if (!needsTypedConfirm && !window.confirm(`Tạm ẩn ${count} event đã chọn?`)) return;
+              bulkDeleteEventsMutation.mutate(selectedEventIds);
             },
             loading: bulkDeleteEventsMutation.isPending,
           },

@@ -7,6 +7,7 @@ import { ChatAnalyticsSection } from "@/components/admin/ChatAnalyticsSection";
 import { ChatReportSection } from "@/components/admin/ChatReportSection";
 import { LlmProvidersSection } from "@/components/admin/LlmProvidersSection";
 import { DashboardSummary } from "@/components/admin/DashboardSummary";
+import { SystemStatusSection } from "@/components/admin/SystemStatusSection";
 import { AdminLoading, AdminError } from "@/components/admin/AdminState";
 import { BulkActionBar } from "@/components/admin/BulkActionBar";
 import { Card, CardHeader, CardContent, CardTitle } from "@/components/ui/Card";
@@ -47,6 +48,7 @@ import type { AdminNarrative, AdminCoin, ConfigItem } from "@/types";
 import { RadarConfigSection } from "@/components/admin/RadarConfigSection";
 import { CoinsTab } from "@/components/admin/CoinsTab";
 import { EventsTab } from "@/components/admin/EventsTab";
+import { AuditTab } from "@/components/admin/AuditTab";
 import type { RecommendationRule, RuleCondition } from "@/lib/types/recommendation-rule";
 import type { HealthWeights, ConfidenceWeights, RecommendationThresholds } from "@/lib/types/rule-version";
 import BacktestSection from "./backtest-section";
@@ -159,18 +161,6 @@ async function restoreNarrative(id: number) {
   return result.data;
 }
 
-async function fetchAuditLog(params?: { entityType?: string; action?: string; q?: string; limit?: number; offset?: number }): Promise<any[]> {
-  const url = new URL("/api/admin/audit-log", window.location.origin);
-  url.searchParams.set("limit", String(params?.limit ?? 100));
-  if (params?.offset) url.searchParams.set("offset", String(params.offset));
-  if (params?.entityType) url.searchParams.set("entityType", params.entityType);
-  if (params?.action) url.searchParams.set("action", params.action);
-  if (params?.q) url.searchParams.set("q", params.q);
-  const response = await fetch(url.toString());
-  const result = await response.json();
-  if (!result.success) throw new Error(result.error);
-  return result.data;
-}
 
 // Coin CRUD functions
 async function createCoin(data: {
@@ -2495,9 +2485,6 @@ export default function AdminPage() {
 
   const [selectedNarrativeIds, setSelectedNarrativeIds] = useState<number[]>([]);
   const [selectedAlertRuleIds, setSelectedAlertRuleIds] = useState<number[]>([]);
-  const [auditEntityType, setAuditEntityType] = useState<string>("");
-  const [auditAction, setAuditAction] = useState<string>("");
-  const [auditQuery, setAuditQuery] = useState<string>("");
   const [schedulerEnabled, setSchedulerEnabled] = useState(true);
   const [schedulerMode, setSchedulerMode] = useState("daily");
   const [schedulerHour, setSchedulerHour] = useState(7);
@@ -2743,11 +2730,6 @@ export default function AdminPage() {
     },
   });
 
-  const { data: auditLogData, isLoading: auditLogLoading } = useQuery({
-    queryKey: ["admin", "audit-log", auditEntityType, auditAction, auditQuery],
-    queryFn: () => fetchAuditLog({ entityType: auditEntityType || undefined, action: auditAction || undefined, q: auditQuery || undefined }),
-    enabled: activeTab === "audit",
-  });
 
   const refreshNarrativeMutation = useMutation({
     mutationFn: refreshNarrativeData,
@@ -2955,6 +2937,9 @@ export default function AdminPage() {
 
       {/* Dashboard summary — tổng quan hệ thống */}
       <DashboardSummary />
+
+      {/* Ops status — scheduler, độ tươi dữ liệu, việc cần chú ý */}
+      <SystemStatusSection />
 
       {/* Module cards — chọn module trước, tab bar dưới chỉ hiện tab của module đó */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 md:gap-3">
@@ -3984,64 +3969,8 @@ export default function AdminPage() {
           )}
 
                      {activeTab === "radar-config" && <RadarConfigSection />}
-           {activeTab === "audit" && (
-             <div>
-               <div className="p-4 border-b border-slate-800 flex flex-wrap items-center gap-3">
-                 <h3 className="text-lg font-semibold text-white">Audit Log</h3>
-                 <input
-                   type="text"
-                   placeholder="Tìm action/entity..."
-                   value={auditQuery}
-                   onChange={(e) => setAuditQuery(e.target.value)}
-                   className="px-3 py-1.5 bg-slate-800 border border-slate-700 rounded text-xs text-white focus:outline-none focus:ring-1 focus:ring-cyan-500"
-                 />
-                 <input
-                   type="text"
-                   placeholder="entityType (narrative, coin, event, alert_rule)"
-                   value={auditEntityType}
-                   onChange={(e) => setAuditEntityType(e.target.value)}
-                   className="px-3 py-1.5 bg-slate-800 border border-slate-700 rounded text-xs text-white focus:outline-none focus:ring-1 focus:ring-cyan-500"
-                 />
-                 <input
-                   type="text"
-                   placeholder="action (bulk_soft_delete, ...)"
-                   value={auditAction}
-                   onChange={(e) => setAuditAction(e.target.value)}
-                   className="px-3 py-1.5 bg-slate-800 border border-slate-700 rounded text-xs text-white focus:outline-none focus:ring-1 focus:ring-cyan-500"
-                 />
-               </div>
-               {auditLogLoading ? (
-                 <div className="py-12 text-center">
-                   <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-cyan-500 mx-auto" />
-                 </div>
-               ) : !auditLogData || auditLogData.length === 0 ? (
-                 <div className="py-12 text-center text-slate-500">No audit events yet.</div>
-               ) : (
-                 <div className="overflow-x-auto">
-                   <table className="w-full min-w-[760px]">
-                     <thead>
-                       <tr className="border-b border-slate-800">
-                         <th className="text-left text-xs font-medium text-slate-500 uppercase py-3 px-6">Time</th>
-                         <th className="text-left text-xs font-medium text-slate-500 uppercase py-3 px-4">Action</th>
-                         <th className="text-left text-xs font-medium text-slate-500 uppercase py-3 px-4">Entity</th>
-                         <th className="text-left text-xs font-medium text-slate-500 uppercase py-3 px-4">Detail</th>
-                       </tr>
-                     </thead>
-                     <tbody>
-                       {auditLogData.map((row: any) => (
-                         <tr key={row.id} className="border-b border-slate-800/50">
-                           <td className="py-3 px-6 text-slate-400 text-sm">{new Date(row.createdAt).toLocaleString()}</td>
-                           <td className="py-3 px-4 text-white">{row.action}</td>
-                           <td className="py-3 px-4 text-slate-400">{row.entityType} #{row.entityId}</td>
-                           <td className="py-3 px-4 text-slate-400 text-sm">{JSON.stringify(row.detail || {})}</td>
-                         </tr>
-                       ))}
-                     </tbody>
-                   </table>
-                 </div>
-               )}
-             </div>
-           )}
+          {activeTab === "audit" && <AuditTab />}
+
            {activeTab === "analytics" && (
             <div className="space-y-6">
               <MoversPipelineSection />
