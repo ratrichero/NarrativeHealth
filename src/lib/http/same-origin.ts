@@ -18,6 +18,10 @@
  *   4. Có `Origin`: so **hostname** (bỏ scheme và port) với hostname của
  *      `X-Forwarded-Host`, `Host` hoặc URL middleware dựng, cộng danh sách
  *      `CSRF_TRUSTED_ORIGINS`. So cả port sẽ chặn nhầm khi proxy đổi cổng.
+ *   5. Trình duyệt tự khai `Sec-Fetch-Site: same-origin` → cho qua kể cả khi
+ *      không so được host (chạy trực tiếp bằng IP, tunnel, proxy ghi lại
+ *      `Host`... mà không cần cấu hình gì). Trang web lạ không đặt được giá
+ *      trị này, nên đây không phải là nới lỏng CSRF.
  */
 
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -76,9 +80,11 @@ export function isCrossSiteMutation(input: CrossSiteInput): boolean {
   const origin = input.origin?.trim();
   if (!origin) return false;
 
-  if ((input.secFetchSite ?? "").trim().toLowerCase() === "cross-site") {
-    return true;
-  }
+  const secFetchSite = (input.secFetchSite ?? "").trim().toLowerCase();
+  if (secFetchSite === "cross-site") return true;
+  // Trình duyệt xác nhận request phát ra từ chính origin đang mở — không phụ
+  // thuộc proxy/host mà middleware nhìn thấy.
+  if (secFetchSite === "same-origin") return false;
 
   const originHost = hostnameOf(origin);
   if (!originHost) return true;

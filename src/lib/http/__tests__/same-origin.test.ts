@@ -89,7 +89,18 @@ describe("isCrossSiteMutation", () => {
     ).toBe(false);
   });
 
-  it("truy cập qua IP mà proxy giấu cả Host lẫn X-Forwarded-Host → chặn", () => {
+  it("trình duyệt báo same-origin (không proxy/nginx) → cho qua dù host đã bị ghi lại", () => {
+    expect(
+      isCrossSiteMutation({
+        method: "POST",
+        origin: "http://168.138.179.192:3000",
+        secFetchSite: "same-origin",
+        hosts: ["127.0.0.1:3000", "127.0.0.1:3000"],
+      })
+    ).toBe(false);
+  });
+
+  it("non-browser không có Sec-Fetch-Site, host thật không rõ → chặn", () => {
     expect(
       isCrossSiteMutation({
         method: "POST",
@@ -104,6 +115,17 @@ describe("isCrossSiteMutation", () => {
       isCrossSiteMutation({
         method: "POST",
         origin: "https://evil.example",
+        hosts: ["coins.run.place"],
+      })
+    ).toBe(true);
+  });
+
+  it("Sec-Fetch-Site: same-site (khác host) → vẫn chặn", () => {
+    expect(
+      isCrossSiteMutation({
+        method: "POST",
+        origin: "https://evil.example",
+        secFetchSite: "same-site",
         hosts: ["coins.run.place"],
       })
     ).toBe(true);

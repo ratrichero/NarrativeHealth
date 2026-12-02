@@ -130,9 +130,10 @@ export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   // ─── CSRF: chặn mọi request ghi cross-site ───
-  // So theo hostname + X-Forwarded-Host (xem src/lib/http/same-origin.ts):
-  // sau reverse proxy `Host`/`nextUrl.host` có thể đã bị ghi lại thành địa chỉ
-  // nội bộ, so sánh cứng với nó làm login same-origin bị 403.
+  // So theo hostname + X-Forwarded-Host, và tin `Sec-Fetch-Site: same-origin`
+  // của trình duyệt (xem src/lib/http/same-origin.ts): sau proxy `Host` có thể
+  // đã bị ghi lại thành địa chỉ nội bộ, so sánh cứng với nó làm login
+  // same-origin bị 403 — kể cả khi chạy trực tiếp bằng IP, không có nginx.
   if (
     isCrossSiteMutation({
       method: request.method,
