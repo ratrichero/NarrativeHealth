@@ -51,6 +51,9 @@ server {
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_set_header Host \$host;
+        # CSRF: middleware so Origin với Host/X-Forwarded-Host. Thiếu dòng này
+        # thì truy cập qua IP/host khác domain bị 403 "Cross-site request bị từ chối".
+        proxy_set_header X-Forwarded-Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;

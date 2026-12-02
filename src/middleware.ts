@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifySession, SESSION_COOKIE } from "@/lib/auth/session";
+import { isCrossSiteMutation, parseTrustedOrigins } from "@/lib/http/same-origin";
 
 /**
  * AUTH-01 — Access control (Edge middleware):
@@ -50,7 +51,9 @@ const INTERNAL_ORIGIN =
   process.env.INTERNAL_API_ORIGIN?.replace(/\/+$/, "") ||
   `http://127.0.0.1:${process.env.PORT ?? 3000}`;
 
-const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+/** Proxy ẩn hoàn toàn host công khai → khai báo thêm qua env (không bắt buộc). */
+const TRUSTED_CSRF_ORIGINS = parseTrustedOrigins(process.env.CSRF_TRUSTED_ORIGINS);
+
 const SESSION_CHECK_PATH = "/api/auth/check";
 
 type Resolved = { id: number; slug: string } | null;
@@ -111,23 +114,6 @@ async function sessionState(token: string): Promise<"valid" | "invalid" | "unkno
   }
 }
 
-/**
- * CSRF: request ghi có `Origin` khác host của request là cross-site. Form
- * cross-site luôn gửi Origin, còn scheduler/curl server-to-server thì không.
- * SameSite=Lax đã chặn cookie ở POST, nhưng kiểm tra này bắt cả trường hợp
- * API/web tách subdomain hoặc trình duyệt cũ.
- */
-function isCrossSiteMutation(request: NextRequest): boolean {
-  if (!MUTATING_METHODS.has(request.method)) return false;
-  const origin = request.headers.get("origin");
-  if (!origin) return false;
-  try {
-    return new URL(origin).host !== request.nextUrl.host;
-  } catch {
-    return true;
-  }
-}
-
 function canonicalRedirect(
   request: NextRequest,
   basePath: "coin" | "narrative",
@@ -144,8 +130,25 @@ export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   // ─── CSRF: chặn mọi request ghi cross-site ───
-  if (isCrossSiteMutation(request)) {
-    console.warn(`[CSRF] blocked cross-site ${request.method} ${pathname}`);
+  // So theo hostname + X-Forwarded-Host (xem src/lib/http/same-origin.ts):
+  // sau reverse proxy `Host`/`nextUrl.host` có thể đã bị ghi lại thành địa chỉ
+  // nội bộ, so sánh cứng với nó làm login same-origin bị 403.
+  if (
+    isCrossSiteMutation({
+      method: request.method,
+      origin: request.headers.get("origin"),
+      secFetchSite: request.headers.get("sec-fetch-site"),
+      hosts: [
+        request.headers.get("x-forwarded-host"),
+        request.headers.get("host"),
+        request.nextUrl.host,
+      ],
+      trustedHosts: TRUSTED_CSRF_ORIGINS,
+    })
+  ) {
+    console.warn(
+      `[CSRF] blocked ${request.method} ${pathname} — origin=${request.headers.get("origin") ?? "-"} host=${request.headers.get("host") ?? "-"} x-forwarded-host=${request.headers.get("x-forwarded-host") ?? "-"}`
+    );
     if (pathname.startsWith("/api/")) {
       return NextResponse.json(
         { success: false, error: "Cross-site request bị từ chối." },

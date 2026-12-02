@@ -82,6 +82,7 @@ sudo certbot renew --dry-run             # test gia hạn cert
 | `502 Bad Gateway` | App chưa chạy: `pm2 list` + `pm2 logs narrativehealth`, kiểm tra cổng 3000 |
 | Certbot fail "no valid A record" | DNS chưa lan truyền — chờ TTL 8h của bản ghi hiện tại |
 | HTTPS hoạt động, HTTP không | Certbot --redirect chưa chạy lại: `sudo certbot --nginx -d coins.run.place -d www.coins.run.place --redirect` |
+| Đăng nhập báo `Cross-site request bị từ chối.` (403) | Proxy ghi lại `Host` thành `127.0.0.1:3000` nên middleware thấy khác `Origin`. Thêm `proxy_set_header Host $host;` **và** `proxy_set_header X-Forwarded-Host $host;` rồi `sudo nginx -t && sudo systemctl reload nginx`. Nếu proxy ẩn hẳn host, đặt `CSRF_TRUSTED_ORIGINS` trong `.env` (xem `.env.example`) và khởi động lại app. Log server có dòng `[CSRF] blocked POST /api/auth/... — origin=… host=… x-forwarded-host=…` để đối chiếu. |
 
 ## Cập nhật app (deploy lần sau)
 
