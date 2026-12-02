@@ -46,6 +46,7 @@ import {
 import type { AdminNarrative, AdminCoin, ConfigItem } from "@/types";
 import { RadarConfigSection } from "@/components/admin/RadarConfigSection";
 import { CoinsTab } from "@/components/admin/CoinsTab";
+import { EventsTab } from "@/components/admin/EventsTab";
 import type { RecommendationRule, RuleCondition } from "@/lib/types/recommendation-rule";
 import type { HealthWeights, ConfidenceWeights, RecommendationThresholds } from "@/lib/types/rule-version";
 import BacktestSection from "./backtest-section";
@@ -238,33 +239,11 @@ async function bulkDeleteNarratives(ids: number[]) {
   return result.data;
 }
 
-async function bulkDeleteEvents(ids: number[]) {
-  const response = await fetch("/api/admin/events/bulk-delete", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ids }),
-  });
-  const result = await response.json();
-  if (!result.success) throw new Error(result.error);
-  return result.data;
-}
-
 async function bulkDeleteAlerts(ids: number[]) {
   const response = await fetch("/api/admin/alerts/bulk-delete", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ids }),
-  });
-  const result = await response.json();
-  if (!result.success) throw new Error(result.error);
-  return result.data;
-}
-
-async function restoreEvent(id: number) {
-  const response = await fetch(`/api/admin/events/${id}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ isActive: true }),
   });
   const result = await response.json();
   if (!result.success) throw new Error(result.error);
@@ -380,50 +359,6 @@ async function deactivateRecommendationRule(id: number) {
   return result.data;
 }
 
-async function fetchEvents(params?: { coinId?: number; narrativeId?: number; status?: string; q?: string; limit?: number; offset?: number }): Promise<{ items: any[]; total: number }> {
-  const url = new URL("/api/events", window.location.origin);
-  if (params?.coinId) url.searchParams.set("coinId", String(params.coinId));
-  if (params?.narrativeId) url.searchParams.set("narrativeId", String(params.narrativeId));
-  if (params?.status) url.searchParams.set("status", params.status);
-  if (params?.q) url.searchParams.set("q", params.q);
-  url.searchParams.set("limit", String(params?.limit ?? 50));
-  url.searchParams.set("offset", String(params?.offset ?? 0));
-  const response = await fetch(url.toString());
-  const data = await response.json();
-  if (!data.success) throw new Error(data.error);
-  const total = Number(response.headers.get("X-Total-Count") || "0");
-  return { items: data.data, total };
-}
-
-async function createEvent(data: any) {
-  const response = await fetch("/api/admin/events", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data),
-  });
-  const result = await response.json();
-  if (!result.success) throw new Error(result.error);
-  return result.data;
-}
-
-async function updateEvent(id: number, data: any) {
-  const response = await fetch(`/api/admin/events/${id}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data),
-  });
-  const result = await response.json();
-  if (!result.success) throw new Error(result.error);
-  return result.data;
-}
-
-async function deactivateEvent(id: number) {
-  const response = await fetch(`/api/admin/events/${id}`, { method: "DELETE" });
-  const result = await response.json();
-  if (!result.success) throw new Error(result.error);
-  return result.data;
-}
-
 async function fetchAlertRules(): Promise<any[]> {
   const response = await fetch("/api/admin/alerts/rules");
   const data = await response.json();
@@ -448,13 +383,6 @@ async function evaluateAlerts(ruleId?: number) {
 
 async function dryRunRuleVersion(versionId: number) {
   const response = await fetch(`/api/admin/rule-versions/${versionId}/dry-run`, { method: "POST" });
-  const data = await response.json();
-  if (!data.success) throw new Error(data.error);
-  return data.data;
-}
-
-async function syncTokenUnlocks() {
-  const response = await fetch("/api/admin/events/sync-unlocks", { method: "POST" });
   const data = await response.json();
   if (!data.success) throw new Error(data.error);
   return data.data;
@@ -2431,143 +2359,6 @@ function RuleVersionModal({
   );
 }
 
-function EventModal({
-  isOpen,
-  mode,
-  data,
-  onClose,
-  onCreate,
-  onUpdate,
-}: {
-  isOpen: boolean;
-  mode: "add" | "edit";
-  data?: any;
-  onClose: () => void;
-  onCreate: (data: any) => Promise<void>;
-  onUpdate: (id: number, data: any) => Promise<void>;
-}) {
-  const editingEvent = mode === "edit" ? data : null;
-  const [eventType, setEventType] = useState(editingEvent?.eventType ?? 'TOKEN_UNLOCK');
-  const [eventDate, setEventDate] = useState(editingEvent?.eventDate ?? '');
-  const [riskLevel, setRiskLevel] = useState(editingEvent?.riskLevel ?? 'MEDIUM');
-  const [riskScore, setRiskScore] = useState(editingEvent?.riskScore ?? 50);
-  const [title, setTitle] = useState(editingEvent?.title ?? '');
-  const [description, setDescription] = useState(editingEvent?.description ?? '');
-  const [coinId, setCoinId] = useState(editingEvent?.coinId ?? '');
-  const [error, setError] = useState<string | null>(null);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-
-    try {
-      const eventData = {
-        eventType,
-        eventDate,
-        riskLevel,
-        riskScore: Number(riskScore),
-        title,
-        description: description || null,
-        coinId: coinId ? Number(coinId) : null,
-      };
-      if (mode === "add") {
-        await onCreate(eventData);
-      } else if (editingEvent) {
-        await onUpdate(editingEvent.id, eventData);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unknown error");
-    }
-  };
-
-  if (!isOpen) return null;
-
-  return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-      <Card className="w-full max-w-lg bg-slate-900 border border-slate-800 max-h-[90vh] overflow-y-auto">
-        <CardHeader>
-          <div className="flex items-center justify-between">
-            <CardTitle>{mode === "add" ? "Add Event Risk" : "Edit Event Risk"}</CardTitle>
-            <Button variant="ghost" size="sm" onClick={onClose} className="h-8 w-8 p-0">
-              <X className="h-4 w-4" />
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-4">
-            {error && (
-              <div className="bg-red-900/20 border border-red-800 text-red-400 px-3 py-2 rounded text-sm">
-                {error}
-              </div>
-            )}
-
-            <div>
-              <label className="block text-sm text-gray-400 mb-1">Event Type</label>
-              <select value={eventType} onChange={(e) => setEventType(e.target.value)} className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-white text-sm">
-                <option value="TOKEN_UNLOCK">Token Unlock</option>
-                <option value="PROTOCOL_UPGRADE">Protocol Upgrade</option>
-                <option value="REGULATORY_NEWS">Regulatory News</option>
-                <option value="HACK_EXPLOIT">Hack/Exploit</option>
-                <option value="TEAM_CHANGE">Team Change</option>
-                <option value="PARTNERSHIP">Partnership</option>
-                <option value="LISTING">Listing</option>
-                <option value="VESTING_END">Vesting End</option>
-                <option value="AUDIT_ISSUE">Audit Issue</option>
-                <option value="LIQUIDITY_CRISIS">Liquidity Crisis</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-sm text-gray-400 mb-1">Event Date</label>
-              <input type="date" value={eventDate} onChange={(e) => setEventDate(e.target.value)} className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-white text-sm" required />
-            </div>
-
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <label className="block text-sm text-gray-400 mb-1">Risk Level</label>
-                <select value={riskLevel} onChange={(e) => setRiskLevel(e.target.value)} className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-white text-sm">
-                  <option value="LOW">LOW</option>
-                  <option value="MEDIUM">MEDIUM</option>
-                  <option value="HIGH">HIGH</option>
-                  <option value="CRITICAL">CRITICAL</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-sm text-gray-400 mb-1">Risk Score (0-100)</label>
-                <input type="number" value={riskScore} onChange={(e) => setRiskScore(Number(e.target.value))} className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-white text-sm" min="0" max="100" />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-sm text-gray-400 mb-1">Title</label>
-              <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-white text-sm" required />
-            </div>
-
-            <div>
-              <label className="block text-sm text-gray-400 mb-1">Description</label>
-              <textarea value={description} onChange={(e) => setDescription(e.target.value)} className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-white text-sm" rows={2} />
-            </div>
-
-            <div>
-              <label className="block text-sm text-gray-400 mb-1">Coin ID (optional)</label>
-              <input type="number" value={coinId} onChange={(e) => setCoinId(e.target.value)} className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-white text-sm" placeholder="Leave empty for narrative-level event" />
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="ghost" onClick={onClose}>
-                Cancel
-              </Button>
-              <Button type="submit" loading={false}>
-                {mode === "add" ? "Create Event" : "Update Event"}
-              </Button>
-            </div>
-          </form>
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
-
 function AlertRuleModal({
   isOpen,
   mode,
@@ -2697,14 +2488,12 @@ export default function AdminPage() {
 
   const [ruleModal, setRuleModal] = useState<{ isOpen: boolean; mode: "add" | "edit"; data?: RecommendationRule }>({ isOpen: false, mode: "add" });
   const [ruleVersionModal, setRuleVersionModal] = useState<{ isOpen: boolean }>({ isOpen: false });
-  const [eventModal, setEventModal] = useState<{ isOpen: boolean; mode: "add" | "edit"; data?: any }>({ isOpen: false, mode: "add" });
   const [alertRuleModal, setAlertRuleModal] = useState<{ isOpen: boolean; mode: "add" | "edit"; data?: any }>({ isOpen: false, mode: "add" });
   const [selectedNarrativeFilter, setSelectedNarrativeFilter] = useState<string>("all");
   const [coinSearchQuery, setCoinSearchQuery] = useState<string>("");
   const [globalSearchQuery, setGlobalSearchQuery] = useState<string>("");
 
   const [selectedNarrativeIds, setSelectedNarrativeIds] = useState<number[]>([]);
-  const [selectedEventIds, setSelectedEventIds] = useState<number[]>([]);
   const [selectedAlertRuleIds, setSelectedAlertRuleIds] = useState<number[]>([]);
   const [auditEntityType, setAuditEntityType] = useState<string>("");
   const [auditAction, setAuditAction] = useState<string>("");
@@ -2747,10 +2536,6 @@ export default function AdminPage() {
 
   // ADMIN-PANEL-REORG: rules theo version đang chọn trong Rule Engine panel.
   const [ruleEngineVersionId, setRuleEngineVersionId] = useState<number | null>(null);
-  // ADMIN-PANEL-REORG: bộ lọc tab Events (risk level / event type / trạng thái).
-  const [eventRiskFilter, setEventRiskFilter] = useState<string>("all");
-  const [eventTypeFilter, setEventTypeFilter] = useState<string>("all");
-  const [eventStatusFilter, setEventStatusFilter] = useState<"all" | "active" | "expired">("active");
   const { data: rules, isLoading: rulesLoading, refetch: refetchRules } = useQuery({
     queryKey: ["admin", "rules", ruleEngineVersionId ?? "active"],
     queryFn: () => fetchRulesForVersion(ruleEngineVersionId),
@@ -2779,22 +2564,6 @@ export default function AdminPage() {
       refetchRules();
     },
   });
-
-  const [eventPage, setEventPage] = useState(0);
-  const eventPageSize = 50;
-  const { data: eventsResult, isLoading: eventsLoading, refetch: refetchEvents } = useQuery({
-    queryKey: ["admin", "events", eventPage, eventStatusFilter, globalSearchQuery],
-    queryFn: () =>
-      fetchEvents({
-        status: eventStatusFilter === "all" ? "all" : eventStatusFilter,
-        q: globalSearchQuery.trim() || undefined,
-        limit: eventPageSize,
-        offset: eventPage * eventPageSize,
-      }),
-    enabled: activeTab === "events",
-  });
-  const events = eventsResult?.items;
-  const eventsTotal = eventsResult?.total ?? 0;
 
   const { data: alertRulesData, isLoading: alertRulesLoading, refetch: refetchAlertRules } = useQuery({
     queryKey: ["admin", "alert-rules"],
@@ -2833,29 +2602,6 @@ export default function AdminPage() {
     queryKey: ["admin", "analytics", "narrative-performance"],
     queryFn: fetchNarrativePerformance,
     enabled: activeTab === "analytics",
-  });
-
-  const createEventMutation = useMutation({
-    mutationFn: createEvent,
-    onSuccess: () => {
-      refetchEvents();
-      setEventModal({ isOpen: false, mode: "add" });
-    },
-  });
-
-  const updateEventMutation = useMutation({
-    mutationFn: ({ id, data }: { id: number; data: any }) => updateEvent(id, data),
-    onSuccess: () => {
-      refetchEvents();
-      setEventModal({ isOpen: false, mode: "add" });
-    },
-  });
-
-  const deactivateEventMutation = useMutation({
-    mutationFn: deactivateEvent,
-    onSuccess: () => {
-      refetchEvents();
-    },
   });
 
   const createAlertRuleMutation = useMutation({
@@ -2913,13 +2659,6 @@ export default function AdminPage() {
   });
 
   // ALERT-06: token unlock sync.
-  const syncUnlocksMutation = useMutation({
-    mutationFn: syncTokenUnlocks,
-    onSuccess: () => {
-      refetchEvents();
-    },
-  });
-
   const seedMutation = useMutation({
     mutationFn: seedData,
     onSuccess: () => {
@@ -2995,28 +2734,11 @@ export default function AdminPage() {
     },
   });
 
-  const bulkDeleteEventsMutation = useMutation({
-    mutationFn: bulkDeleteEvents,
-    onSuccess: () => {
-      setSelectedEventIds([]);
-      queryClient.invalidateQueries({ queryKey: ["admin", "events"] });
-      queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
-    },
-  });
-
   const bulkDeleteAlertsMutation = useMutation({
     mutationFn: bulkDeleteAlerts,
     onSuccess: () => {
       setSelectedAlertRuleIds([]);
       queryClient.invalidateQueries({ queryKey: ["admin", "alerts"] });
-      queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
-    },
-  });
-
-  const restoreEventMutation = useMutation({
-    mutationFn: restoreEvent,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["admin", "events"] });
       queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] });
     },
   });
@@ -4060,233 +3782,7 @@ export default function AdminPage() {
             </div>
           )}
 
-          {/* ADMIN-PANEL-REORG: Events — filter risk/type + badge hết hạn,
-              không hạ vào Coins (event_risks là input P4, liên kết cả narrative). */}
-          {activeTab === "events" && (
-            <div>
-              {eventsLoading ? (
-                <div className="py-12 text-center">
-                  <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-cyan-500 mx-auto" />
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-                    <h2 className="text-lg font-semibold text-white">Event Risks</h2>
-                    <label className="flex items-center gap-2 text-xs text-slate-400">
-                      <input
-                        type="checkbox"
-                        aria-label="Chọn tất cả events"
-                        checked={Array.isArray(events) && events.length > 0 && selectedEventIds.length === events.length}
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            setSelectedEventIds((events || []).map((ev: any) => ev.id));
-                          } else {
-                            setSelectedEventIds([]);
-                          }
-                        }}
-                      />
-                      Chọn tất cả
-                    </label>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        loading={syncUnlocksMutation.isPending}
-                        onClick={() => syncUnlocksMutation.mutate()}
-                        title="Kéo lịch unlock token từ UNLOCK_DATA_URL (nếu cấu hình) vào event_risks"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5 mr-1" />
-                        Sync unlocks
-                      </Button>
-                      {syncUnlocksMutation.isSuccess && (
-                        <span className="text-xs text-green-400">
-                          {syncUnlocksMutation.data.configured
-                            ? `Sync: ${syncUnlocksMutation.data.upserted}/${syncUnlocksMutation.data.fetched} events`
-                            : "UNLOCK_DATA_URL chưa cấu hình"}
-                        </span>
-                      )}
-                      <select
-                        value={eventStatusFilter}
-                        onChange={(e) => setEventStatusFilter(e.target.value as "all" | "active" | "expired")}
-                        className="px-2 py-1.5 bg-slate-800 border border-slate-700 rounded text-xs text-white focus:outline-none focus:ring-1 focus:ring-cyan-500"
-                      >
-                        <option value="active">Còn hiệu lực</option>
-                        <option value="expired">Đã hết hạn</option>
-                        <option value="all">Tất cả trạng thái</option>
-                      </select>
-                      <select
-                        value={eventRiskFilter}
-                        onChange={(e) => setEventRiskFilter(e.target.value)}
-                        className="px-2 py-1.5 bg-slate-800 border border-slate-700 rounded text-xs text-white focus:outline-none focus:ring-1 focus:ring-cyan-500"
-                      >
-                        <option value="all">Mọi risk level</option>
-                        <option value="CRITICAL">CRITICAL</option>
-                        <option value="HIGH">HIGH</option>
-                        <option value="MEDIUM">MEDIUM</option>
-                        <option value="LOW">LOW</option>
-                      </select>
-                      <select
-                        value={eventTypeFilter}
-                        onChange={(e) => setEventTypeFilter(e.target.value)}
-                        className="px-2 py-1.5 bg-slate-800 border border-slate-700 rounded text-xs text-white focus:outline-none focus:ring-1 focus:ring-cyan-500"
-                      >
-                        <option value="all">Mọi event type</option>
-                        {Array.from(new Set((events ?? []).map((ev: any) => ev.eventType).filter(Boolean))).map((t) => (
-                          <option key={String(t)} value={String(t)}>
-                            {String(t)}
-                          </option>
-                        ))}
-                      </select>
-                      <Button
-                        variant="secondary"
-                        onClick={() => setEventModal({ isOpen: true, mode: "add" })}
-                      >
-                        <Plus className="h-4 w-4 mr-2" />
-                        Add Event
-                      </Button>
-                    </div>
-                  </div>
-
-                  {(() => {
-                    const today = new Date().toISOString().slice(0, 10);
-                    const filtered = (events ?? []).filter((ev: any) => {
-                      const expired = ev.expiresAt ? String(ev.expiresAt).slice(0, 10) < today : false;
-                      if (eventStatusFilter === "active" && expired) return false;
-                      if (eventStatusFilter === "expired" && !expired) return false;
-                      if (eventRiskFilter !== "all" && ev.riskLevel !== eventRiskFilter) return false;
-                      if (eventTypeFilter !== "all" && ev.eventType !== eventTypeFilter) return false;
-                      if (globalQuery) {
-                        const haystack = [ev.title, ev.eventType, ev.riskLevel, ev.coinSymbol, ev.narrativeName]
-                          .filter(Boolean)
-                          .join(" ")
-                          .toLowerCase();
-                        if (!haystack.includes(globalQuery)) return false;
-                      }
-                      return true;
-                    });
-                    if (!events || events.length === 0) {
-                      return <p className="text-slate-500 text-center py-8">No event risks found.</p>;
-                    }
-                    if (filtered.length === 0) {
-                      return (
-                        <p className="text-slate-500 text-center py-8">
-                          Không có event nào khớp bộ lọc ({events.length} event tổng cộng).
-                        </p>
-                      );
-                    }
-                    return (
-                      <>
-                        <p className="text-[11px] text-slate-500">
-                          Hiển thị {filtered.length}/{events.length} event
-                        </p>
-                        <div className="space-y-2">
-                          {filtered.map((event: any) => {
-                            const expired = event.expiresAt
-                              ? String(event.expiresAt).slice(0, 10) < today
-                              : false;
-                            return (
-                              <div
-                                key={event.id}
-                                className={`rounded p-3 border ${
-                                  expired
-                                    ? "bg-slate-800/30 border-slate-800 opacity-75"
-                                    : "bg-slate-800/50 border-slate-700"
-                                }`}
-                              >
-                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                                  <div className="min-w-0 flex flex-wrap items-center gap-2">
-                                    <input
-                                      type="checkbox"
-                                      aria-label={`Chọn event ${event.title}`}
-                                      checked={selectedEventIds.includes(event.id)}
-                                      onChange={(e) => {
-                                        if (e.target.checked) {
-                                          setSelectedEventIds((prev) => (prev.includes(event.id) ? prev : [...prev, event.id]));
-                                        } else {
-                                          setSelectedEventIds((prev) => prev.filter((id) => id !== event.id));
-                                        }
-                                      }}
-                                    />
-                                    <span className="text-sm font-medium text-white break-words">{event.title}</span>
-                                    <span className={`text-xs px-2 py-0.5 rounded ${
-                                      event.riskLevel === 'CRITICAL' ? 'bg-red-900/50 text-red-400' :
-                                      event.riskLevel === 'HIGH' ? 'bg-orange-900/50 text-orange-400' :
-                                      event.riskLevel === 'MEDIUM' ? 'bg-yellow-900/50 text-yellow-400' :
-                                      'bg-green-900/50 text-green-400'
-                                    }`}>
-                                      {event.riskLevel}
-                                    </span>
-                                    {expired && (
-                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-700 text-slate-400 uppercase tracking-wide">
-                                        Đã hết hạn
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="flex gap-2 flex-shrink-0">
-                                    <button
-                                      onClick={() => setEventModal({ isOpen: true, mode: "edit", data: event })}
-                                      className="text-xs text-blue-400 hover:text-blue-300"
-                                    >
-                                      <Edit2 className="h-4 w-4" />
-                                    </button>
-                                    <button
-                                      onClick={() => deactivateEventMutation.mutate(event.id)}
-                                      className="text-xs text-red-400 hover:text-red-300"
-                                    >
-                                      <Trash2 className="h-4 w-4" />
-                                    </button>
-                                  </div>
-                                </div>
-                                <div className="mt-1 text-xs text-gray-400">
-                                  {event.eventType} | {event.eventDate} | Score: {event.riskScore ?? '—'}
-                                  {event.expiresAt && ` | Hết hạn: ${String(event.expiresAt).slice(0, 10)}`}
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </>
-                    );
-                  })()}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Bulk actions for events */}
-          {activeTab === "events" && (
-            <div className="flex items-center justify-between px-4 py-2 text-xs text-slate-400">
-              <span>Trang {eventPage + 1} · {eventsTotal} events</span>
-              <div className="flex gap-2">
-                <Button size="sm" variant="secondary" disabled={eventPage === 0} onClick={() => setEventPage((p) => Math.max(0, p - 1))}>
-                  Trước
-                </Button>
-                <Button size="sm" variant="secondary" disabled={(eventPage + 1) * eventPageSize >= eventsTotal} onClick={() => setEventPage((p) => p + 1)}>
-                  Sau
-                </Button>
-              </div>
-            </div>
-          )}
-
-          {activeTab === "events" && (
-            <BulkActionBar
-              selectedCount={selectedEventIds.length}
-              actions={[
-                {
-                  label: "Xóa events đã chọn",
-                  variant: "danger",
-                  onClick: () => {
-                    if (window.confirm(`Xóa ${selectedEventIds.length} event đã chọn?`)) {
-                      bulkDeleteEventsMutation.mutate(selectedEventIds);
-                    }
-                  },
-                  loading: bulkDeleteEventsMutation.isPending,
-                },
-              ]}
-              onClear={() => setSelectedEventIds([])}
-              result={bulkDeleteEventsMutation.data}
-            />
-          )}
+          {activeTab === "events" && <EventsTab />}
 
            {activeTab === "alerts" && (
              <div className="space-y-6">
@@ -4649,17 +4145,6 @@ export default function AdminPage() {
           isOpen={ruleVersionModal.isOpen}
           onClose={() => setRuleVersionModal({ isOpen: false })}
           onCreate={async (data) => await createRuleVersionMutation.mutateAsync(data)}
-        />
-      )}
-
-      {eventModal.isOpen && (
-        <EventModal
-          isOpen={eventModal.isOpen}
-          mode={eventModal.mode}
-          data={eventModal.data}
-          onClose={() => setEventModal({ isOpen: false, mode: 'add' })}
-          onCreate={async (data) => await createEventMutation.mutateAsync(data)}
-          onUpdate={async (id, data) => await updateEventMutation.mutateAsync({ id, data })}
         />
       )}
 
