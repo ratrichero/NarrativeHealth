@@ -8,9 +8,10 @@ không có xác thực — nếu cổng 8000 lộ ra ngoài thì toàn bộ DB b
 fail-closed khi chưa cấu hình.
 """
 import hmac
-import os
 
 from fastapi import Header, HTTPException
+
+from backend.config import settings
 
 HEADER_NAME = "x-scheduler-token"
 TOKEN_ENV = "SCHEDULER_REFRESH_TOKEN"
@@ -19,7 +20,9 @@ TOKEN_ENV = "SCHEDULER_REFRESH_TOKEN"
 async def require_scheduler_token(
     x_scheduler_token: str | None = Header(default=None),
 ) -> None:
-    expected = (os.getenv(TOKEN_ENV) or "").strip()
+    # Đọc qua Settings: token nằm trong `.env`, mà pydantic chỉ nạp vào model
+    # (không ghi `os.environ`) — `os.getenv` cũ luôn rỗng → mọi route trả 503.
+    expected = (settings.scheduler_refresh_token or "").strip()
 
     if not expected:
         # Fail-closed: chưa cấu hình token thì không mở endpoint ghi.

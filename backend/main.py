@@ -5,7 +5,6 @@ FastAPI Main Application
 - Static export NOT recommended due to Next.js API routes dependency
 """
 import logging
-import os
 from pathlib import Path
 from contextlib import asynccontextmanager
 
@@ -51,7 +50,8 @@ async def lifespan(app: FastAPI):
     # thiếu PRODUCTION_ALLOWED_HOSTS cũng nghĩa là chưa cấu hình production nên
     # không được tự động gọi /api/refresh, movers hay job radar vào DB đó.
     app_env = (settings.app_env or "").strip().lower()
-    allowed_hosts = os.getenv("PRODUCTION_ALLOWED_HOSTS", "").strip()
+    # Đọc qua Settings (`.env`), không `os.getenv` — xem `backend/config.py`.
+    allowed_hosts = (settings.production_allowed_hosts or "").strip()
     if app_env != "production":
         print(
             "[ENV-GUARD] Scheduler disabled — APP_ENV must be 'production' "

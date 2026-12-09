@@ -21,6 +21,11 @@ class Settings(BaseSettings):
     
     # App
     app_env: str = "development"
+    # ENV-GUARD-01: host production được phép chạy scheduled job. Phải đọc qua
+    # Settings (file `.env`), không đọc `os.getenv`: pydantic nạp `.env` vào
+    # model chứ không ghi vào `os.environ`, nên guard cũ tự tắt scheduler sau
+    # mỗi lần pm2 restart (sự cố 27/11: không job nào chạy lại).
+    production_allowed_hosts: str = ""
     # Mức log của process FastAPI/backend (Next.js không đọc). Nhận
     # DEBUG/INFO/WARNING/ERROR/CRITICAL; giá trị khác rơi về INFO.
     log_level: str = "INFO"
@@ -35,7 +40,7 @@ class Settings(BaseSettings):
     scheduler_timeout: int = 1800
     # Token server-to-server cho POST /api/refresh (Next.js đọc env
     # SCHEDULER_REFRESH_TOKEN). Để trống = không gửi header.
-    scheduler_refresh_token: str = ""
+    scheduler_refresh_token: str = ""  # dùng chung cho guard FastAPI (api/deps.py)
     
     # P3 Historical Execution Loop (P3-15)
     # Triggers POST /api/admin/p3/execute (Next.js) on the same schedule.
