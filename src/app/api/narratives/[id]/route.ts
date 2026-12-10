@@ -7,7 +7,6 @@ import { narratives,
   healthScores,
   recommendations,
   features,
-  adminAuditLog,
 } from "@/db/schema";
 import { eq, and, desc, gte, sql, inArray } from "drizzle-orm";
 import { getHealthStatus, getBusinessDate } from "@/lib/utils";
@@ -335,6 +334,7 @@ export async function DELETE(
 ) {
   // AUTH-GUARD: xoá catalog chỉ admin (import động — xem PUT).
   const { authorizeCatalogWrite } = await import("@/lib/auth/guard");
+  const { recordAdminAudit } = await import("@/lib/admin/audit");
   const blocked = await authorizeCatalogWrite(request);
   if (blocked) return blocked;
 
@@ -362,11 +362,10 @@ export async function DELETE(
       );
     }
 
-    await db.insert(adminAuditLog).values({
+    await recordAdminAudit(request, {
       action: "soft_delete",
       entityType: "narrative",
       entityId: narrativeId,
-      actor: "admin",
       detail: { name: updated.name },
     });
 

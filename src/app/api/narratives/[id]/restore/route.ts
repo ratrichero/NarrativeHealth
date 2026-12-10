@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { narratives, adminAuditLog } from "@/db/schema";
+import { narratives } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { authorizeCatalogWrite } from "@/lib/auth/guard";
+import { recordAdminAudit } from "@/lib/admin/audit";
 
 export const dynamic = "force-dynamic";
 
@@ -37,11 +38,10 @@ export async function POST(
       );
     }
 
-    await db.insert(adminAuditLog).values({
+    await recordAdminAudit(request, {
       action: "restore",
       entityType: "narrative",
       entityId: narrativeId,
-      actor: "admin",
       detail: { name: restored.name },
     });
 

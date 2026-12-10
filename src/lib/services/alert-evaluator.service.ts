@@ -100,7 +100,7 @@ async function hasAlertToday(ruleId: number, coinId: number | null): Promise<boo
  * Evaluate all active alert rules against the latest scores.
  * Called post-refresh (additive, non-blocking) and from the manual admin endpoint.
  */
-export async function evaluateAlertRules(): Promise<AlertEvaluationSummary> {
+export async function evaluateAlertRules(options?: { dryRun?: boolean }): Promise<AlertEvaluationSummary> {
   const summary: AlertEvaluationSummary = {
     rulesEvaluated: 0,
     coinsChecked: 0,
@@ -201,12 +201,14 @@ export async function evaluateAlertRules(): Promise<AlertEvaluationSummary> {
           date: today,
         };
 
-        await alertService.recordAlert(rule.id, triggerDetail);
         summary.alertsFired++;
         summary.outcomes.push({ ruleId: rule.id, ruleName: rule.name, fired: true, coinId: coin.id, triggerDetail });
 
-        const dispatched = await dispatchAlert(rule, triggerDetail);
-        summary.alertsDispatched += dispatched;
+        if (!options?.dryRun) {
+          await alertService.recordAlert(rule.id, triggerDetail);
+          const dispatched = await dispatchAlert(rule, triggerDetail);
+          summary.alertsDispatched += dispatched;
+        }
       } catch (error) {
         const msg = `${rule.name}/${coin.symbol}: ${error instanceof Error ? error.message : "Unknown error"}`;
         summary.errors.push(msg);
@@ -219,7 +221,7 @@ export async function evaluateAlertRules(): Promise<AlertEvaluationSummary> {
 }
 
 /** Evaluate a single rule against the latest scores (admin "Test now"). */
-export async function evaluateSingleRule(ruleId: number): Promise<AlertEvaluationOutcome & { summary: Omit<AlertEvaluationSummary, "outcomes"> }> {
+export async function evaluateSingleRule(ruleId: number, options?: { dryRun?: boolean }): Promise<AlertEvaluationOutcome & { summary: Omit<AlertEvaluationSummary, "outcomes"> }> {
   const emptySummary = { rulesEvaluated: 1, coinsChecked: 0, alertsFired: 0, alertsDispatched: 0, errors: [] as string[] };
   const rules = await alertService.getActiveRules();
   const rule = rules.find((r) => r.id === ruleId);
@@ -284,7 +286,7 @@ export async function evaluateSingleRule(ruleId: number): Promise<AlertEvaluatio
         threshold,
         date: today,
       };
-      await alertService.recordAlert(rule.id, triggerDetail);
+      if (!options?.dryRun) await alertService.recordAlert(rule.id, triggerDetail);
       alertsFired++;
     } catch (error) {
       errors.push(`${coin.symbol}: ${error instanceof Error ? error.message : "Unknown error"}`);

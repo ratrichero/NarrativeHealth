@@ -8,6 +8,7 @@ import {
   updateRadarRuntimeConfig,
 } from "@/lib/settings/radar-config";
 import { invalidateRadarSnapshotCache } from "@/lib/market/radar";
+import { actorFromRequest } from "@/lib/auth/guard";
 
 export const dynamic = "force-dynamic";
 
@@ -57,7 +58,7 @@ export async function PUT(request: NextRequest) {
   try {
     const snapshot = await updateRadarRuntimeConfig(
       values as Record<string, unknown>,
-      "admin",
+      await actorFromRequest(request),
       unpin
     );
     // Bỏ snapshot/detail đã tính bằng cấu hình cũ để thay đổi có hiệu lực ngay.

@@ -26,7 +26,8 @@ export async function GET(request: NextRequest) {
         or(
           ilike(adminAuditLog.action, `%${q}%`),
           ilike(adminAuditLog.entityType, `%${q}%`),
-          ilike(adminAuditLog.actor, `%${q}%`)
+          ilike(adminAuditLog.actor, `%${q}%`),
+          ilike(adminAuditLog.requestId, `%${q}%`)
         )
       );
     }

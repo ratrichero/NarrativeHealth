@@ -82,6 +82,44 @@ thì không coi là deploy thành công.
 
   Lọc nhanh: `pm2 logs --lines 200 --nostream | grep csrf.blocked`.
 
+### 3.1. Truy vết một thao tác admin bằng `x-request-id`
+
+Mỗi request có một id. Middleware giữ id do client/proxy gửi, hoặc sinh UUID mới,
+rồi trả lại ở header `x-request-id`. Cùng một id xuất hiện ở ba chỗ:
+
+| Chỗ | Nội dung |
+|---|---|
+| Log edge | `admin.mutation.received` — `requestId`, `method`, `path`, `scope` (`admin` hoặc `catalog`) |
+| Log route | `admin.audit` — `requestId`, `action`, `entityType`, `entityId`, `actor` |
+| Database | `admin_audit_log.request_id` |
+
+Request bị middleware chặn 401 vẫn trả `x-request-id`, nhưng không có log mutation.
+
+**Lấy id.** Mở DevTools → Network → request vừa chạy → xem response header
+`x-request-id`. Hoặc vào tab Audit: cột **Request ID** hiện 12 ký tự đầu, rê chuột
+lên để thấy id đầy đủ, rồi bấm **Export CSV** nếu cần gửi id cho người khác.
+
+**Lọc log** bằng chính id đó:
+
+```bash
+pm2 logs narrative-health --lines 1000 --nostream | grep '<request-id>'
+```
+
+Kết quả có hai dòng JSON: `admin.mutation.received` (edge) và `admin.audit` (route).
+
+**Lọc audit row.** Dùng ô tìm kiếm của tab Audit, hoặc gọi API — `q` tìm trong
+`action`, `entityType`, `actor` và `requestId`:
+
+```bash
+curl -s -b "nhd_session=<token>" "http://127.0.0.1:3000/api/admin/audit-log?q=<request-id>"
+```
+
+Hoặc truy vấn thẳng DB:
+
+```bash
+psql "$DATABASE_URL" -c "select created_at, actor, action, entity_type, entity_id, detail from admin_audit_log where request_id = '<request-id>'"
+```
+
 ## 4. CSRF / đăng nhập 403
 
 Middleware tin `Sec-Fetch-Site: same-origin` do trình duyệt gửi, nên truy cập

@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { coins, adminAuditLog } from "@/db/schema";
+import { coins } from "@/db/schema";
 import { inArray } from "drizzle-orm";
-import { authorizeCatalogWrite, actorFromRequest } from "@/lib/auth/guard";
+import { authorizeCatalogWrite } from "@/lib/auth/guard";
+import { recordAdminAudit } from "@/lib/admin/audit";
 
 export const dynamic = "force-dynamic";
 
@@ -30,11 +31,10 @@ export async function POST(request: NextRequest) {
       .filter((id) => !result.some((r) => r.id === id))
       .map((id) => ({ id, message: "not found" }));
 
-    await db.insert(adminAuditLog).values({
+    await recordAdminAudit(request, {
       action: "bulk_soft_delete",
       entityType: "coin",
       entityId: null,
-      actor: await actorFromRequest(request),
       detail: { ids: uniqueIds, succeeded, failed },
     });
 

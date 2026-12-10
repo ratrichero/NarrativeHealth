@@ -11,11 +11,11 @@ import {
   coinMetrics,
   sourceStatus,
   narrativeHealth,
-  adminAuditLog,
 } from "@/db/schema";
 import { eq, and, desc, gte, or } from "drizzle-orm";
 import { getHealthStatus, getBusinessDate } from "@/lib/utils";
 import { authorizeCatalogWrite } from "@/lib/auth/guard";
+import { recordAdminAudit } from "@/lib/admin/audit";
 
 export const dynamic = "force-dynamic";
 
@@ -383,11 +383,10 @@ export async function DELETE(
       );
     }
 
-    await db.insert(adminAuditLog).values({
+    await recordAdminAudit(request, {
       action: "soft_delete",
       entityType: "coin",
       entityId: coinId,
-      actor: "admin",
       detail: { symbol: updated.symbol, name: updated.name },
     });
 

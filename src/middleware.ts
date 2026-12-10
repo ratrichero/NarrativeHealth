@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifySession, SESSION_COOKIE } from "@/lib/auth/session";
 import { isCrossSiteMutation, parseTrustedOrigins } from "@/lib/http/same-origin";
 import { logEvent } from "@/lib/obs/event-log";
+import { requestIdFromHeaders } from "@/lib/obs/request-id";
 
 /**
  * AUTH-01 — Access control (Edge middleware):
@@ -129,6 +130,16 @@ function canonicalRedirect(
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
+  // REQUEST-ID: id do proxy/client gửi được giữ nguyên (đã chuẩn hoá), nếu
+  // không có thì sinh mới. Cùng id này đi vào log edge, log route và audit row.
+  const requestId = requestIdFromHeaders(request.headers);
+  const pass = () => {
+    const headers = new Headers(request.headers);
+    headers.set("x-request-id", requestId);
+    const response = NextResponse.next({ request: { headers } });
+    response.headers.set("x-request-id", requestId);
+    return response;
+  };
 
   // ─── CSRF: chặn mọi request ghi cross-site ───
   // So theo hostname + X-Forwarded-Host, và tin `Sec-Fetch-Site: same-origin`
@@ -155,6 +166,7 @@ export async function middleware(request: NextRequest) {
       host: request.headers.get("host"),
       forwardedHost: request.headers.get("x-forwarded-host"),
       secFetchSite: request.headers.get("sec-fetch-site"),
+      requestId,
     });
     if (pathname.startsWith("/api/")) {
       return NextResponse.json(
@@ -171,9 +183,25 @@ export async function middleware(request: NextRequest) {
     pathname === "/api/admin" || pathname.startsWith("/api/admin/");
   const isAdminLogin = pathname === "/admin/login";
 
+  // REQUEST-ID: dấu vết ở edge cho mọi mutation admin/catalog được middleware
+  // cho qua — kể cả route không ghi audit row. Cùng requestId với log route
+  // (admin.audit) và admin_audit_log.request_id.
+  const isMutation = request.method !== "GET" && request.method !== "HEAD";
+  const isCatalogMutation =
+    isMutation && /^\/api\/(coins|narratives)(\/|$)/.test(pathname);
+  const logAdminMutation = () => {
+    if (!isMutation || (!isAdminApi && !isCatalogMutation)) return;
+    logEvent("info", "admin.mutation.received", {
+      requestId,
+      method: request.method,
+      path: pathname,
+      scope: isAdminApi ? "admin" : "catalog",
+    });
+  };
+
   if (isAdminPage || isAdminApi) {
-    if (isAdminLogin) return NextResponse.next(); // trang đăng nhập
-    if (pathname === "/api/auth/admin/login") return NextResponse.next();
+    if (isAdminLogin) return pass(); // trang đăng nhập
+    if (pathname === "/api/auth/admin/login") return pass();
 
     const token = request.cookies.get(SESSION_COOKIE)?.value;
     const session = await verifySession(token).catch(() => null);
@@ -183,16 +211,19 @@ export async function middleware(request: NextRequest) {
       session?.sub === "admin" && token ? (await sessionState(token)) === "valid" : false;
 
     if (isAdminPage) {
-      if (adminOk) return NextResponse.next();
+      if (adminOk) return pass();
       const login = new URL("/admin/login", request.url);
       login.searchParams.set("returnTo", pathname + (request.nextUrl.search || ""));
       return NextResponse.redirect(login);
     }
 
-    if (adminOk) return NextResponse.next();
+    if (adminOk) {
+      logAdminMutation();
+      return pass();
+    }
     return NextResponse.json(
       { success: false, error: "Unauthorized — admin session required." },
-      { status: 401 }
+      { status: 401, headers: { "x-request-id": requestId } }
     );
   }
 
@@ -287,6 +318,9 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
+  // Catalog mutation (coin/narrative) không bị middleware chặn — quyền do
+  // route tự kiểm tra — nên log ở đây để vẫn có dấu vết cùng requestId.
+  logAdminMutation();
   return NextResponse.next();
 }
 

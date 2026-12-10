@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { alertService } from "@/lib/services/alert.service";
+import { actorFromRequest } from "@/lib/auth/guard";
+import { recordAdminAudit } from "@/lib/admin/audit";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json().catch(() => ({}));
-    const acknowledgedBy = body?.acknowledgedBy || "admin";
+    const acknowledgedBy = await actorFromRequest(request);
 
     const ids = Array.isArray(body?.ids)
       ? body.ids.map((v: unknown) => Number(v)).filter((n: number) => Number.isInteger(n) && n > 0)
@@ -22,6 +24,14 @@ export async function POST(request: NextRequest) {
     const processed = ids
       ? await alertService.acknowledgeAlerts(ids, acknowledgedBy)
       : await alertService.acknowledgeAllUnacknowledged(acknowledgedBy);
+
+    await recordAdminAudit(request, {
+      action: "bulk_acknowledge",
+      entityType: "alert_history",
+      entityId: null,
+      actor: acknowledgedBy,
+      detail: { scope: ids ? "selected" : "all", ids, processed },
+    });
 
     return NextResponse.json({
       success: true,

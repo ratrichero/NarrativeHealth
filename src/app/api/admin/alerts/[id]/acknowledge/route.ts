@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { alertService } from "@/lib/services/alert.service";
+import { actorFromRequest } from "@/lib/auth/guard";
+import { recordAdminAudit } from "@/lib/admin/audit";
 
 export const dynamic = "force-dynamic";
 
@@ -10,10 +12,17 @@ export async function POST(
   try {
     const { id } = await params;
     const historyId = parseInt(id);
-    const body = await request.json();
-    const acknowledgedBy = body.acknowledgedBy || "admin";
+    await request.json().catch(() => ({}));
+    const acknowledgedBy = await actorFromRequest(request);
 
     await alertService.acknowledgeAlert(historyId, acknowledgedBy);
+
+    await recordAdminAudit(request, {
+      action: "acknowledge",
+      entityType: "alert_history",
+      entityId: Number.isFinite(historyId) ? historyId : null,
+      actor: acknowledgedBy,
+    });
 
     return NextResponse.json({ success: true, data: { acknowledged: true } });
   } catch (error) {

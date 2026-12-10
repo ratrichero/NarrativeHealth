@@ -5,6 +5,7 @@ import { GET, PUT } from "../route";
 
 jest.mock("@/db", () => ({ db: { select: jest.fn(), insert: jest.fn() } }));
 jest.mock("@/lib/market/radar", () => ({ invalidateRadarSnapshotCache: jest.fn() }));
+jest.mock("@/lib/auth/guard", () => ({ actorFromRequest: jest.fn(async () => "ops@example.com") }));
 
 const selectMock = db.select as unknown as jest.Mock;
 const insertMock = db.insert as unknown as jest.Mock;
