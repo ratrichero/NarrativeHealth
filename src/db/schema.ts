@@ -2025,6 +2025,8 @@ export const adminAuditLog = pgTable("admin_audit_log", {
   entityType: varchar("entity_type", { length: 50 }).notNull(),
   entityId: integer("entity_id"),
   actor: varchar("actor", { length: 100 }).default("admin").notNull(),
+  /** `x-request-id` của request đã thực hiện mutation — nối audit row với log. */
+  requestId: varchar("request_id", { length: 128 }),
   detail: jsonb("detail"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });

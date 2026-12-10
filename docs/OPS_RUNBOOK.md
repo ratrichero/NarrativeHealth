@@ -17,6 +17,41 @@ pm2 restart narrative-health
 `npm run check:migrations` chặn trường hợp một migration bị rơi khỏi commit
 (đã từng xảy ra với `0044_unique_coins_watchlist_public.sql`).
 
+### 1.1. Migration 0048 — `admin_audit_log.request_id`
+
+Code audit ghi và lọc theo cột `request_id`. **Migrate trước khi chạy code mới.**
+Nếu chạy code trước, route admin ghi audit sẽ lỗi 500 vì thiếu cột.
+
+`scripts/deploy.sh` tự chạy `scripts/migrate-raw.ts` khi thư mục
+`drizzle/migrations` thay đổi, nên deploy bằng script là đủ. Deploy thủ công thì chạy:
+
+```bash
+npx tsx scripts/migrate-raw.ts
+```
+
+File `0048` idempotent (`ADD COLUMN IF NOT EXISTS`), chạy lại nhiều lần vẫn an toàn.
+
+Kiểm tra đã áp:
+
+```bash
+psql "$DATABASE_URL" -c "select filename from _raw_migrations where filename like '0048%'"
+```
+
+Rollback (chỉ sau khi đã rollback code — xoá cột là mất liên kết audit row với log):
+
+```bash
+psql "$DATABASE_URL" -f drizzle/rollback/0048_admin_audit_request_id_rollback.sql
+```
+
+Rollback chỉ xoá index `admin_audit_log_request_id_idx` và cột `request_id`;
+các dòng audit cũ vẫn còn. Chạy lại file này cũng an toàn.
+
+VPS không có `psql` thì chạy cùng câu SQL bằng driver `pg`:
+
+```bash
+node --input-type=module -e "import 'dotenv/config'; import {readFileSync} from 'node:fs'; import pg from 'pg'; const p=new pg.Pool({connectionString:process.env.DATABASE_URL}); await p.query(readFileSync('drizzle/rollback/0048_admin_audit_request_id_rollback.sql','utf8')); await p.end();"
+```
+
 ## 2. Smoke test sau deploy
 
 ```bash
