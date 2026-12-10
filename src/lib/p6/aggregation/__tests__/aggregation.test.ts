@@ -540,7 +540,7 @@ describe("determinism", () => {
     );
     // Everything except calculated_at/provenance timestamps must be equal.
     const strip = (s: unknown) => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+       
       const copy = JSON.parse(JSON.stringify(s)) as any;
       copy.calculated_at = "";
       delete copy.provenance.calculation_time;
@@ -677,7 +677,7 @@ describe("entity symmetry", () => {
       makeInput({ entity_type: "narrative", entity_id: coin!.entity_id })
     );
     const stripIdentity = (s: unknown) => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+       
       const c = JSON.parse(JSON.stringify(s)) as any;
       c.entity_type = "";
       c.provenance.entity = {};

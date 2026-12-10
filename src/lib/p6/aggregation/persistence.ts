@@ -192,7 +192,7 @@ export async function readSummaryHistory(
   }
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+ 
 function rowToStoredSummary(row: any): StoredSummaryRow {
   return {
     id: row.id,

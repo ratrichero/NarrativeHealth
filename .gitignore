@@ -28,6 +28,9 @@ zip/
 # TypeScript build info
 tsconfig.tsbuildinfo
 
+# PGlite dev database (local scratch data, not for commit)
+.pglite-dev/
+
 # Smart deploy state (scripts/deploy.sh markers)
 .deploy-state/
 

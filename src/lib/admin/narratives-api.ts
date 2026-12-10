@@ -1,8 +1,21 @@
-export async function fetchNarratives(): Promise<any[]> {
-  const response = await fetch("/api/narratives");
+export async function fetchNarratives(params?: {
+  limit?: number;
+  offset?: number;
+  q?: string;
+  status?: "active" | "inactive";
+}): Promise<{ items: any[]; total: number }> {
+  const url = new URL("/api/admin/narratives", window.location.origin);
+  url.searchParams.set("limit", String(params?.limit ?? 50));
+  url.searchParams.set("offset", String(params?.offset ?? 0));
+  if (params?.q) url.searchParams.set("q", params.q);
+  if (params?.status) url.searchParams.set("status", params.status);
+  const response = await fetch(url.toString());
   const data = await response.json();
   if (!data.success) throw new Error(data.error);
-  return data.data;
+  return {
+    items: data.data,
+    total: Number(response.headers.get("X-Total-Count") || "0"),
+  };
 }
 
 export async function createNarrative(data: { name: string; description?: string }) {

@@ -1,14 +1,47 @@
 "use client";
 
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/Button";
 import { Download } from "lucide-react";
-import { csvFilename, downloadCsv, toCsv } from "@/lib/admin/csv";
+import { downloadCsvExport } from "@/lib/admin/csv";
 import * as auditApi from "@/lib/admin/audit-api";
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
 
 const PAGE_SIZE = 50;
+
+const TAB_BY_ENTITY: Record<string, string> = {
+  coin: "coins",
+  narrative: "narratives",
+  event: "events",
+  alert_rule: "alerts",
+  alert_history: "alerts",
+};
+
+function entityHref(row: any): string {
+  const tab = TAB_BY_ENTITY[row.entityType];
+  return tab ? `/admin?tab=${tab}` : "/admin";
+}
+
+function AuditDetail({ detail }: { detail: unknown }) {
+  if (!detail || typeof detail !== "object") return <span>—</span>;
+  const value = detail as Record<string, unknown>;
+  const before = value.before ?? value.old ?? value.from;
+  const after = value.after ?? value.new ?? value.to;
+  if (before !== undefined || after !== undefined) {
+    return (
+      <div className="grid gap-2 md:grid-cols-2">
+        <pre className="overflow-auto rounded bg-red-500/5 p-2 text-red-300">
+          {JSON.stringify(before ?? {}, null, 2)}
+        </pre>
+        <pre className="overflow-auto rounded bg-green-500/5 p-2 text-green-300">
+          {JSON.stringify(after ?? {}, null, 2)}
+        </pre>
+      </div>
+    );
+  }
+  return <pre className="overflow-auto rounded bg-slate-950/60 p-2">{JSON.stringify(value, null, 2)}</pre>;
+}
 
 export function AuditTab() {
   const [query, setQuery] = useState("");
@@ -16,6 +49,7 @@ export function AuditTab() {
   const [action, setAction] = useState("");
   const [actor, setActor] = useState("");
   const [page, setPage] = useState(0);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const debouncedQuery = useDebouncedValue(query, 300);
 
   const { data, isLoading } = useQuery({
@@ -45,7 +79,7 @@ export function AuditTab() {
         <h3 className="text-lg font-semibold text-white">Audit Log</h3>
         <input
           type="text"
-          placeholder="Tìm action/entity/actor..."
+          placeholder="Tìm action/entity/actor/request ID..."
           value={query}
           onChange={(e) => reset(setQuery)(e.target.value)}
           aria-label="Tìm trong audit log"
@@ -80,17 +114,14 @@ export function AuditTab() {
           size="sm"
           variant="secondary"
           disabled={rows.length === 0}
-          onClick={() => {
-            const columns = [
-              { key: "createdAt", label: "Time" },
-              { key: "actor", label: "Actor" },
-              { key: "action", label: "Action" },
-              { key: "entityType", label: "Entity type" },
-              { key: "entityId", label: "Entity ID" },
-              { key: "detail", label: "Detail" },
-            ];
-            downloadCsv(csvFilename("audit-log", page), toCsv(rows, columns));
-          }}
+          onClick={() =>
+            downloadCsvExport("audit", {
+              q: debouncedQuery.trim() || undefined,
+              entityType: entityType.trim() || undefined,
+              action: action.trim() || undefined,
+              actor: actor.trim() || undefined,
+            })
+          }
         >
           <Download className="h-3.5 w-3.5 mr-1" />
           Xuất CSV
@@ -105,28 +136,55 @@ export function AuditTab() {
         <div className="py-12 text-center text-slate-500">No audit events yet.</div>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[860px]">
+          <table className="w-full min-w-[980px]">
             <thead>
               <tr className="border-b border-slate-800">
                 <th className="text-left text-xs font-medium text-slate-500 uppercase py-3 px-6">Time</th>
                 <th className="text-left text-xs font-medium text-slate-500 uppercase py-3 px-4">Actor</th>
                 <th className="text-left text-xs font-medium text-slate-500 uppercase py-3 px-4">Action</th>
+                <th className="text-left text-xs font-medium text-slate-500 uppercase py-3 px-4">Request ID</th>
                 <th className="text-left text-xs font-medium text-slate-500 uppercase py-3 px-4">Entity</th>
                 <th className="text-left text-xs font-medium text-slate-500 uppercase py-3 px-4">Detail</th>
               </tr>
             </thead>
             <tbody>
               {rows.map((row: any) => (
-                <tr key={row.id} className="border-b border-slate-800/50">
-                  <td className="py-3 px-6 text-slate-400 text-sm">{new Date(row.createdAt).toLocaleString()}</td>
-                  <td className="py-3 px-4 text-slate-300 text-sm">{row.actor || "—"}</td>
-                  <td className="py-3 px-4 text-white">{row.action}</td>
-                  <td className="py-3 px-4 text-slate-400">
-                    {row.entityType}
-                    {row.entityId ? ` #${row.entityId}` : ""}
-                  </td>
-                  <td className="py-3 px-4 text-slate-400 text-sm break-all">{JSON.stringify(row.detail || {})}</td>
-                </tr>
+                <Fragment key={row.id}>
+                  <tr className="border-b border-slate-800/50">
+                    <td className="py-3 px-6 text-slate-400 text-sm">{new Date(row.createdAt).toLocaleString()}</td>
+                    <td className="py-3 px-4 text-slate-300 text-sm">{row.actor || "—"}</td>
+                    <td className="py-3 px-4 text-white">{row.action}</td>
+                    <td className="py-3 px-4 text-slate-400 text-xs font-mono" title={row.requestId ?? undefined}>
+                      {row.requestId ? `${String(row.requestId).slice(0, 12)}…` : "—"}
+                    </td>
+                    <td className="py-3 px-4 text-slate-400">
+                      <a
+                        href={entityHref(row)}
+                        className="text-cyan-400 hover:text-cyan-300"
+                        title="Mở tab quản trị tương ứng"
+                      >
+                        {row.entityType}{row.entityId ? ` #${row.entityId}` : ""}
+                      </a>
+                    </td>
+                    <td className="py-3 px-4 text-slate-400 text-sm break-all">
+                      <button
+                        type="button"
+                        className="text-left text-cyan-400 hover:text-cyan-300"
+                        onClick={() => setExpandedId(expandedId === row.id ? null : row.id)}
+                        aria-expanded={expandedId === row.id}
+                      >
+                        {expandedId === row.id ? "Ẩn" : "Xem"}
+                      </button>
+                    </td>
+                  </tr>
+                  {expandedId === row.id && (
+                    <tr className="border-b border-slate-800/50 bg-slate-900/60">
+                      <td colSpan={6} className="px-6 py-3 text-xs text-slate-300">
+                        <AuditDetail detail={row.detail} />
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
               ))}
             </tbody>
           </table>

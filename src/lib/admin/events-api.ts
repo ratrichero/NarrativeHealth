@@ -24,6 +24,13 @@ export async function fetchEvents(params?: {
   return { items: data.data, total };
 }
 
+export async function fetchEventTypes(): Promise<string[]> {
+  const response = await fetch("/api/events/facets");
+  const data = await response.json();
+  if (!data.success) throw new Error(data.error);
+  return data.data;
+}
+
 export async function createEvent(data: any) {
   const response = await fetch("/api/admin/events", {
     method: "POST",

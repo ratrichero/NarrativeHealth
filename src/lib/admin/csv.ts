@@ -2,7 +2,10 @@ export type CsvColumn = { key: string; label: string };
 
 function cell(value: unknown): string {
   if (value === null || value === undefined) return "";
-  const text = typeof value === "object" ? JSON.stringify(value) : String(value);
+  let text = typeof value === "object" ? JSON.stringify(value) : String(value);
+  // CSV injection: Excel/Sheets execute cells starting with these characters.
+  // Prefix with an apostrophe so the value stays text.
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
   return `"${text.replace(/"/g, '""')}"`;
 }
 
@@ -28,4 +31,24 @@ export function downloadCsv(filename: string, csv: string) {
 export function csvFilename(prefix: string, page: number): string {
   const stamp = new Date().toISOString().slice(0, 10);
   return `${prefix}-${stamp}-p${page + 1}.csv`;
+}
+
+/** Download the full filtered export from the server (not just the current page). */
+export async function downloadCsvExport(
+  type: "audit" | "events" | "narratives" | "coins" | "alerts",
+  params: Record<string, string | undefined>,
+  filename?: string
+) {
+  const url = new URL("/api/admin/export", window.location.origin);
+  url.searchParams.set("type", type);
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== "") url.searchParams.set(key, value);
+  }
+  const response = await fetch(url.toString());
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(body?.error ?? "Export failed");
+  }
+  const csv = await response.text();
+  downloadCsv(filename ?? `${type}-${new Date().toISOString().slice(0, 10)}.csv`, csv);
 }

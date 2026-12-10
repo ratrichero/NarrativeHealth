@@ -5,7 +5,7 @@ jest.mock("@/lib/p5/read/action-read.service", () => ({
   actionReadService: { getDecisionByDecisionId: jest.fn() },
 }));
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
+ 
 const { actionReadService } = require("@/lib/p5/read/action-read.service") as {
   actionReadService: { getDecisionByDecisionId: jest.Mock<() => Promise<unknown>> };
 };

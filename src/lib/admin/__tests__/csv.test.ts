@@ -32,6 +32,22 @@ describe("toCsv", () => {
     expect(csv).not.toContain("[object Object]");
   });
 
+  it("neutralises spreadsheet formula injection", () => {
+    const csv = toCsv(
+      [{ a: "=HYPERLINK(\"http://evil\")", b: "+1", c: "-2", d: "@cmd" }],
+      [
+        { key: "a", label: "A" },
+        { key: "b", label: "B" },
+        { key: "c", label: "C" },
+        { key: "d", label: "D" },
+      ]
+    );
+    expect(csv).toContain("'=HYPERLINK");
+    expect(csv).toContain("'+1");
+    expect(csv).toContain("'-2");
+    expect(csv).toContain("'@cmd");
+  });
+
   it("builds a dated, page-suffixed filename", () => {
     expect(csvFilename("events", 2)).toMatch(/^events-\d{4}-\d{2}-\d{2}-p3\.csv$/);
   });

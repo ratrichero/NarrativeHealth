@@ -24,6 +24,15 @@ async function safe<T>(run: () => Promise<T>, fallback: T): Promise<T> {
 
 export async function GET(_request: NextRequest) {
   const today = new Date().toISOString().slice(0, 10);
+  const hours = (name: string, fallback: number) => {
+    const value = Number(process.env[name]);
+    return Number.isFinite(value) && value > 0 ? value : fallback;
+  };
+  const thresholds = {
+    priceHours: hours("OPS_PRICE_STALE_HOURS", 48),
+    catalystHours: hours("OPS_CATALYST_STALE_HOURS", 48),
+    eventHours: hours("OPS_EVENT_STALE_HOURS", 48),
+  };
   const in7Days = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
   const [lastRuns, freshness, counts, upcomingEvents, recentAudit] = await Promise.all([
@@ -103,6 +112,7 @@ export async function GET(_request: NextRequest) {
         counts,
         upcomingEvents,
         recentAudit,
+        thresholds,
       },
     },
     { headers: { "cache-control": "no-store" } }

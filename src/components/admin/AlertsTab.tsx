@@ -10,31 +10,41 @@ import { AdminError, AdminLoading } from "@/components/admin/AdminState";
 import { toast } from "@/components/ui/Toast";
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
 import { useModalA11y } from "@/lib/hooks/use-modal-a11y";
-import { Bell, Edit2, Play, Plus, Search, Trash2, X } from "lucide-react";
+import { useModalState } from "@/lib/hooks/use-modal-state";
+import { Bell, Download, Edit2, Eye, Play, Plus, Search, Trash2, X } from "lucide-react";
+import { ConfirmDialog } from "@/components/admin/ConfirmDialog";
 import * as alertsApi from "@/lib/admin/alerts-api";
+import { downloadCsvExport } from "@/lib/admin/csv";
 
 export function AlertsTab() {
   const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedRuleIds, setSelectedRuleIds] = useState<number[]>([]);
-  const [modal, setModal] = useState<{ isOpen: boolean; mode: "add" | "edit"; data?: any }>({
-    isOpen: false,
-    mode: "add",
-  });
+  const [selectedHistoryIds, setSelectedHistoryIds] = useState<number[]>([]);
+  const [historyPage, setHistoryPage] = useState(0);
+  const [confirmDelete, setConfirmDelete] = useState<number[] | null>(null);
+  const [confirmResetAll, setConfirmResetAll] = useState(false);
+  const { modal, setModal } = useModalState();
   const debouncedSearch = useDebouncedValue(searchQuery, 300);
   const query = debouncedSearch.trim().toLowerCase();
-
-  useModalA11y(modal.isOpen, () => setModal({ isOpen: false, mode: "add" }));
+  const historyPageSize = 50;
 
   const { data: rules, isLoading: rulesLoading } = useQuery({
     queryKey: ["admin", "alert-rules"],
     queryFn: alertsApi.fetchAlertRules,
   });
 
-  const { data: history, isLoading: historyLoading } = useQuery({
-    queryKey: ["admin", "alert-history"],
-    queryFn: alertsApi.fetchAlertHistory,
+  const { data: historyResult, isLoading: historyLoading } = useQuery({
+    queryKey: ["admin", "alert-history", historyPage, debouncedSearch],
+    queryFn: () =>
+      alertsApi.fetchAlertHistory({
+        limit: historyPageSize,
+        offset: historyPage * historyPageSize,
+        q: debouncedSearch.trim() || undefined,
+      }),
   });
+  const history = historyResult?.items ?? [];
+  const historyTotal = historyResult?.total ?? 0;
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["admin", "alert-rules"] });
@@ -69,25 +79,25 @@ export function AlertsTab() {
   });
 
   const acknowledgeMutation = useMutation({
-    mutationFn: ({ historyId, acknowledgedBy }: { historyId: number; acknowledgedBy: string }) =>
-      alertsApi.acknowledgeAlert(historyId, acknowledgedBy),
+    mutationFn: (historyId: number) => alertsApi.acknowledgeAlert(historyId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "alert-history"] });
     },
   });
 
   const resetFlaggedMutation = useMutation({
-    mutationFn: () => alertsApi.resetFlaggedAlerts("admin"),
+    mutationFn: (ids?: number[]) => alertsApi.resetFlaggedAlerts(ids),
     onSuccess: () => {
+      setSelectedHistoryIds([]);
       invalidate();
-      toast.success("Đã đánh dấu xử lý các cảnh báo chưa ack");
+      toast.success("Đã đánh dấu xử lý cảnh báo");
     },
   });
 
   const evaluateMutation = useMutation({
-    mutationFn: () => alertsApi.evaluateAlerts(),
-    onSuccess: () => {
-      invalidate();
+    mutationFn: (dryRun?: boolean) => alertsApi.evaluateAlerts(undefined, dryRun),
+    onSuccess: (_data, dryRun) => {
+      if (!dryRun) invalidate();
     },
   });
 
@@ -107,14 +117,7 @@ export function AlertsTab() {
       )
     : ruleRows;
 
-  const filteredHistory = ((history ?? []) as any[]).filter((alert) => {
-    if (!query) return true;
-    return [alert.ruleName, alert.triggerType, alert.triggerDetail?.coinSymbol, alert.acknowledgedBy]
-      .filter(Boolean)
-      .join(" ")
-      .toLowerCase()
-      .includes(query);
-  });
+  const historyRows = history as any[];
 
   return (
     <div className="space-y-6">
@@ -126,7 +129,11 @@ export function AlertsTab() {
               <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
               <input
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setHistoryPage(0);
+                  setSelectedHistoryIds([]);
+                }}
                 placeholder="Tìm rule/cảnh báo…"
                 aria-label="Tìm kiếm alert rules và history"
                 className="w-52 rounded border border-slate-700 bg-slate-900/70 py-1.5 pl-8 pr-2 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-cyan-500"
@@ -146,11 +153,7 @@ export function AlertsTab() {
             <Button
               variant="secondary"
               loading={resetFlaggedMutation.isPending}
-              onClick={() => {
-                if (window.confirm("Đánh dấu đã xử lý toàn bộ cảnh báo chưa ack?")) {
-                  resetFlaggedMutation.mutate();
-                }
-              }}
+              onClick={() => setConfirmResetAll(true)}
               title="Acknowledge toàn bộ alert history chưa được xử lý"
             >
               <Bell className="h-4 w-4 mr-2" />
@@ -159,8 +162,17 @@ export function AlertsTab() {
             <Button
               variant="secondary"
               loading={evaluateMutation.isPending}
-              onClick={() => evaluateMutation.mutate()}
-              title="Quét toàn bộ rule active so với điểm mới nhất (cũng tự chạy sau mỗi lần refresh)"
+              onClick={() => evaluateMutation.mutate(true)}
+              title="Xem trước rule nào sẽ fire, không ghi history và không gửi kênh ngoài"
+            >
+              <Eye className="h-4 w-4 mr-2" />
+              Preview
+            </Button>
+            <Button
+              variant="secondary"
+              loading={evaluateMutation.isPending}
+              onClick={() => evaluateMutation.mutate(false)}
+              title="Quét toàn bộ rule active so với điểm mới nhất và gửi cảnh báo"
             >
               <Play className="h-4 w-4 mr-2" />
               Evaluate now
@@ -188,11 +200,32 @@ export function AlertsTab() {
         )}
         {evaluateMutation.data && (
           <div className="bg-slate-800/50 border border-slate-700 rounded p-3 text-xs text-slate-300 mb-3">
-            Kết quả quét: {evaluateMutation.data.rulesEvaluated} rules · {evaluateMutation.data.coinsChecked} coins ·{" "}
-            <span className="text-cyan-400 font-medium">{evaluateMutation.data.alertsFired} alert fire</span> ·{" "}
-            {evaluateMutation.data.alertsDispatched} đã gửi kênh ngoài
+            {evaluateMutation.data.dryRun ? "Preview (chưa ghi/gửi): " : "Kết quả quét: "}
+            {evaluateMutation.data.rulesEvaluated} rules · {evaluateMutation.data.coinsChecked} coins ·{" "}
+            <span className="text-cyan-400 font-medium">{evaluateMutation.data.alertsFired} alert fire</span>
+            {!evaluateMutation.data.dryRun && <> · {evaluateMutation.data.alertsDispatched} đã gửi kênh ngoài</>}
             {(evaluateMutation.data.errors ?? []).length > 0 && (
               <span className="text-red-400"> · {evaluateMutation.data.errors.length} lỗi</span>
+            )}
+            {(evaluateMutation.data.errors ?? []).length > 0 && (
+              <ul className="mt-2 space-y-1 text-red-300">
+                {(evaluateMutation.data.errors ?? []).slice(0, 5).map((message: string, index: number) => (
+                  <li key={`${message}-${index}`}>{message}</li>
+                ))}
+              </ul>
+            )}
+            {evaluateMutation.data.dryRun && (evaluateMutation.data.outcomes ?? []).length > 0 && (
+              <ul className="mt-2 space-y-1 text-slate-400">
+                {(evaluateMutation.data.outcomes ?? [])
+                  .filter((outcome: any) => outcome.fired)
+                  .slice(0, 10)
+                  .map((outcome: any, index: number) => (
+                    <li key={`${outcome.ruleId}-${outcome.coinId}-${index}`}>
+                      {outcome.ruleName}: {outcome.triggerDetail?.coinSymbol ?? "?"} ·{" "}
+                      {outcome.triggerDetail?.value?.toFixed?.(1) ?? outcome.triggerDetail?.value}
+                    </li>
+                  ))}
+              </ul>
             )}
             <span className="block mt-1 text-slate-500">
               Rules cũng được tự động quét sau mỗi lần refresh dữ liệu. Alert fire mỗi coin/rule tối đa 1 lần/ngày.
@@ -246,11 +279,7 @@ export function AlertsTab() {
                       <Edit2 className="h-4 w-4" />
                     </button>
                     <button
-                      onClick={() => {
-                        if (window.confirm(`Xoá alert rule "${rule.name}"?`)) {
-                          deleteMutation.mutate(rule.id);
-                        }
-                      }}
+                      onClick={() => setConfirmDelete([rule.id])}
                       disabled={deleteMutation.isPending}
                       className="text-xs text-red-400 hover:text-red-300 disabled:opacity-50"
                       aria-label={`Xoá alert rule ${rule.name}`}
@@ -266,19 +295,53 @@ export function AlertsTab() {
       </div>
 
       <div>
-        <h2 className="text-lg font-semibold text-white mb-4">Alert History</h2>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg font-semibold text-white">Alert History</h2>
+          <label className="flex items-center gap-2 text-xs text-slate-400">
+            <SelectAllCheckbox
+              label="Chọn tất cả cảnh báo trên trang"
+              checked={historyRows.length > 0 && selectedHistoryIds.length === historyRows.length}
+              indeterminate={selectedHistoryIds.length > 0}
+              onChange={(checked) =>
+                setSelectedHistoryIds(checked ? historyRows.map((alert: any) => alert.id) : [])
+              }
+            />
+            Chọn tất cả
+          </label>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={historyRows.length === 0}
+            onClick={() => downloadCsvExport("alerts", { q: debouncedSearch.trim() || undefined })}
+          >
+            <Download className="h-3.5 w-3.5 mr-1" />
+            Xuất CSV
+          </Button>
+        </div>
         {historyLoading ? (
           <AdminLoading label="Đang tải alert history…" />
-        ) : filteredHistory.length === 0 ? (
+        ) : historyRows.length === 0 ? (
           <p className="text-sm text-slate-500 py-6 text-center">
             {query ? "Không có cảnh báo nào khớp tìm kiếm." : "Chưa có alert history."}
           </p>
         ) : (
           <div className="space-y-2">
-            {filteredHistory.map((alert: any) => (
+            {historyRows.map((alert: any) => (
               <div key={alert.id} className="bg-slate-800/50 border border-slate-700 rounded p-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      aria-label={`Chọn cảnh báo ${alert.ruleName}`}
+                      checked={selectedHistoryIds.includes(alert.id)}
+                      onChange={(event) => {
+                        setSelectedHistoryIds((prev) =>
+                          event.target.checked
+                            ? prev.includes(alert.id) ? prev : [...prev, alert.id]
+                            : prev.filter((id) => id !== alert.id)
+                        );
+                      }}
+                    />
                     <span className="text-sm font-medium text-white break-words">{alert.ruleName}</span>
                     <span className="ml-2 text-xs text-gray-400">{alert.triggerType}</span>
                   </div>
@@ -289,9 +352,7 @@ export function AlertsTab() {
                       <Button
                         variant="ghost"
                         size="sm"
-                        onClick={() =>
-                          acknowledgeMutation.mutate({ historyId: alert.id, acknowledgedBy: "admin" })
-                        }
+                        onClick={() => acknowledgeMutation.mutate(alert.id)}
                       >
                         Acknowledge
                       </Button>
@@ -314,6 +375,33 @@ export function AlertsTab() {
             ))}
           </div>
         )}
+        <div className="mt-2 flex items-center justify-between px-1 py-2 text-xs text-slate-400">
+          <span>Trang {historyPage + 1} · {historyTotal} cảnh báo</span>
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={historyPage === 0}
+              onClick={() => {
+                setSelectedHistoryIds([]);
+                setHistoryPage((p) => Math.max(0, p - 1));
+              }}
+            >
+              Trước
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={(historyPage + 1) * historyPageSize >= historyTotal}
+              onClick={() => {
+                setSelectedHistoryIds([]);
+                setHistoryPage((p) => p + 1);
+              }}
+            >
+              Sau
+            </Button>
+          </div>
+        </div>
       </div>
 
       <BulkActionBar
@@ -322,16 +410,54 @@ export function AlertsTab() {
           {
             label: "Xoá alert rules đã chọn",
             variant: "danger",
-            onClick: () => {
-              const count = selectedRuleIds.length;
-              if (!window.confirm(`Xoá ${count} alert rule đã chọn?`)) return;
-              bulkDeleteMutation.mutate(selectedRuleIds);
-            },
+            onClick: () => setConfirmDelete(selectedRuleIds),
             loading: bulkDeleteMutation.isPending,
           },
         ]}
         onClear={() => setSelectedRuleIds([])}
         result={bulkDeleteMutation.data}
+      />
+
+      <BulkActionBar
+        selectedCount={selectedHistoryIds.length}
+        actions={[
+          {
+            label: "Acknowledge cảnh báo đã chọn",
+            variant: "primary",
+            onClick: () => resetFlaggedMutation.mutate(selectedHistoryIds),
+            loading: resetFlaggedMutation.isPending,
+          },
+        ]}
+        onClear={() => setSelectedHistoryIds([])}
+        result={undefined}
+      />
+
+      <ConfirmDialog
+        open={confirmDelete !== null}
+        title={confirmDelete && confirmDelete.length > 1 ? `Xoá ${confirmDelete.length} alert rule?` : "Xoá alert rule?"}
+        description="Rule sẽ bị xoá khỏi danh sách. Hành động này không thể hoàn tác."
+        confirmLabel="Xoá"
+        busy={deleteMutation.isPending || bulkDeleteMutation.isPending}
+        onCancel={() => setConfirmDelete(null)}
+        onConfirm={() => {
+          const ids = confirmDelete ?? [];
+          setConfirmDelete(null);
+          if (ids.length === 1) deleteMutation.mutate(ids[0]);
+          else bulkDeleteMutation.mutate(ids);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmResetAll}
+        title="Đánh dấu đã xử lý toàn bộ cảnh báo chưa ack?"
+        description="Tất cả alert history chưa acknowledge sẽ được ghi nhận là đã xử lý."
+        confirmLabel="Đánh dấu đã xử lý"
+        busy={resetFlaggedMutation.isPending}
+        onCancel={() => setConfirmResetAll(false)}
+        onConfirm={() => {
+          setConfirmResetAll(false);
+          resetFlaggedMutation.mutate(undefined);
+        }}
       />
 
       {modal.isOpen && (
@@ -386,8 +512,6 @@ function AlertRuleModal({
       setError(err instanceof Error ? err.message : "Unknown error");
     }
   };
-
-  useModalA11y(isOpen, onClose);
 
   useModalA11y(isOpen, onClose);
 

@@ -11,9 +11,9 @@ jest.mock("@/lib/p5/read/production", () => ({
   productionActionReadService: { getNarrativeActionReadView: jest.fn() },
 }));
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
+ 
 const { db } = require("@/db") as { db: Record<string, unknown> };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
+ 
 const { productionActionReadService } = require("@/lib/p5/read/production") as {
   productionActionReadService: { getNarrativeActionReadView: jest.Mock<() => Promise<unknown>> };
 };

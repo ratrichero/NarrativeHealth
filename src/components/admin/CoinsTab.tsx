@@ -18,7 +18,9 @@ import * as coinsApi from "@/lib/admin/coins-api";
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
 import { toast } from "@/components/ui/Toast";
 import { SelectAllCheckbox } from "@/components/admin/SelectAllCheckbox";
-import { csvFilename, downloadCsv, toCsv } from "@/lib/admin/csv";
+import { downloadCsvExport } from "@/lib/admin/csv";
+import { ConfirmDialog } from "@/components/admin/ConfirmDialog";
+import { useModalA11y } from "@/lib/hooks/use-modal-a11y";
 
 export function CoinsTab() {
   const queryClient = useQueryClient();
@@ -29,6 +31,9 @@ export function CoinsTab() {
   const coinPageSize = 50;
   const debouncedSearch = useDebouncedValue(coinSearchQuery, 300);
   const [coinModal, setCoinModal] = useState<{ isOpen: boolean; mode: "add" | "edit"; data?: any }>({ isOpen: false, mode: "add" });
+  const [confirmBulk, setConfirmBulk] = useState(false);
+  const [confirmSingle, setConfirmSingle] = useState<{ id: number; label: string } | null>(null);
+  useModalA11y(coinModal.isOpen, () => setCoinModal({ isOpen: false, mode: "add" }));
 
   const { data: narratives } = useQuery({
     queryKey: ["admin", "narratives"],
@@ -122,7 +127,7 @@ export function CoinsTab() {
   return (
     <div>
       {coinModal.isOpen && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <div className="bg-slate-900 rounded-lg p-4 sm:p-6 w-full max-w-lg border border-slate-800 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-xl font-bold text-white">
@@ -280,28 +285,11 @@ export function CoinsTab() {
             size="sm"
             variant="secondary"
             disabled={filteredCoins.length === 0}
-            onClick={() => {
-              const columns = [
-                { key: "id", label: "ID" },
-                { key: "symbol", label: "Symbol" },
-                { key: "name", label: "Name" },
-                { key: "binanceSpotSymbol", label: "Binance spot" },
-                { key: "binanceFuturesSymbol", label: "Binance futures" },
-                { key: "coingeckoId", label: "CoinGecko" },
-                { key: "narratives", label: "Narratives" },
-                { key: "isActive", label: "Active" },
-              ];
-              downloadCsv(
-                csvFilename("coins", coinPage),
-                toCsv(
-                  filteredCoins.map((coin: any) => ({
-                    ...coin,
-                    narratives: Array.isArray(coin.narratives) ? coin.narratives.join("|") : "",
-                  })),
-                  columns
-                )
-              );
-            }}
+            onClick={() =>
+              downloadCsvExport("coins", {
+                q: debouncedSearch.trim() || undefined,
+              })
+            }
             title="Xuất trang hiện tại ra CSV"
             className="mr-2"
           >
@@ -463,11 +451,7 @@ export function CoinsTab() {
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => {
-                            if (confirm(`Deactivate coin "${c.symbol}"?`)) {
-                              deleteCoinMutation.mutate(c.id);
-                            }
-                          }}
+                          onClick={() => setConfirmSingle({ id: c.id, label: c.symbol })}
                           loading={deleteCoinMutation.isPending}
                           title="Soft-delete (deactivate)"
                         >
@@ -513,21 +497,40 @@ export function CoinsTab() {
           {
             label: "Tạm ẩn coins đã chọn",
             variant: "danger",
-            onClick: () => {
-              const count = selectedCoinIds.length;
-              if (count > 20) {
-                const typed = window.prompt(`Tạm ẩn ${count} coin. Gõ ${count} để xác nhận:`);
-                if (typed !== String(count)) return;
-              } else if (!window.confirm(`Tạm ẩn ${count} coin đã chọn?`)) {
-                return;
-              }
-              bulkDeleteCoinsMutation.mutate(selectedCoinIds);
-            },
+            onClick: () => setConfirmBulk(true),
             loading: bulkDeleteCoinsMutation.isPending,
           },
         ]}
         onClear={() => setSelectedCoinIds([])}
         result={bulkDeleteCoinsMutation.data}
+      />
+
+      <ConfirmDialog
+        open={confirmSingle !== null}
+        title={`Tạm ẩn coin ${confirmSingle?.label ?? ""}?`}
+        description="Coin sẽ bị soft-delete và có thể khôi phục sau."
+        confirmLabel="Tạm ẩn"
+        busy={deleteCoinMutation.isPending}
+        onCancel={() => setConfirmSingle(null)}
+        onConfirm={() => {
+          const id = confirmSingle?.id;
+          setConfirmSingle(null);
+          if (id) deleteCoinMutation.mutate(id);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmBulk}
+        title={`Tạm ẩn ${selectedCoinIds.length} coin?`}
+        description="Coin sẽ bị soft-delete và có thể khôi phục sau."
+        confirmLabel="Tạm ẩn"
+        typedConfirm={selectedCoinIds.length > 20 ? String(selectedCoinIds.length) : undefined}
+        busy={bulkDeleteCoinsMutation.isPending}
+        onCancel={() => setConfirmBulk(false)}
+        onConfirm={() => {
+          setConfirmBulk(false);
+          bulkDeleteCoinsMutation.mutate(selectedCoinIds);
+        }}
       />
     </div>
   );

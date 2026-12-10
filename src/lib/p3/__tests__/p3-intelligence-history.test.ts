@@ -352,7 +352,7 @@ describe("P3-18 trend semantics edge cases (P3-14 D.3)", () => {
 
 jest.mock("@/db", () => ({ db: {} }));
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
+ 
 const { db } = require("@/db") as { db: Record<string, unknown> };
 
 function chainReturning<T>(result: T) {

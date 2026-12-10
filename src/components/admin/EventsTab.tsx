@@ -10,8 +10,9 @@ import * as eventsApi from "@/lib/admin/events-api";
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
 import { useModalA11y } from "@/lib/hooks/use-modal-a11y";
 import { SelectAllCheckbox } from "@/components/admin/SelectAllCheckbox";
-import { csvFilename, downloadCsv, toCsv } from "@/lib/admin/csv";
+import { downloadCsvExport } from "@/lib/admin/csv";
 import { toast } from "@/components/ui/Toast";
+import { ConfirmDialog } from "@/components/admin/ConfirmDialog";
 
 export function EventsTab() {
   const queryClient = useQueryClient();
@@ -24,7 +25,14 @@ export function EventsTab() {
   const [eventPage, setEventPage] = useState(0);
   const eventPageSize = 50;
   const [eventModal, setEventModal] = useState<{ isOpen: boolean; mode: "add" | "edit"; data?: any }>({ isOpen: false, mode: "add" });
+  const [confirmBulk, setConfirmBulk] = useState(false);
+  const [confirmSingle, setConfirmSingle] = useState<{ id: number; label: string } | null>(null);
   const debouncedSearch = useDebouncedValue(searchQuery, 300);
+
+  const { data: eventTypes = [] } = useQuery({
+    queryKey: ["admin", "event-types"],
+    queryFn: eventsApi.fetchEventTypes,
+  });
 
   const { data: eventsResult, isLoading: eventsLoading } = useQuery({
     queryKey: ["admin", "events", eventPage, eventStatusFilter, eventRiskFilter, eventTypeFilter, debouncedSearch],
@@ -135,20 +143,14 @@ export function EventsTab() {
             variant="secondary"
             size="sm"
             disabled={!events || events.length === 0}
-            onClick={() => {
-              const columns = [
-                { key: "id", label: "ID" },
-                { key: "title", label: "Title" },
-                { key: "eventType", label: "Event type" },
-                { key: "eventDate", label: "Event date" },
-                { key: "riskLevel", label: "Risk level" },
-                { key: "riskScore", label: "Risk score" },
-                { key: "coinId", label: "Coin ID" },
-                { key: "expiresAt", label: "Expires at" },
-                { key: "isActive", label: "Active" },
-              ];
-              downloadCsv(csvFilename("events", eventPage), toCsv(events ?? [], columns));
-            }}
+            onClick={() =>
+              downloadCsvExport("events", {
+                status: eventStatusFilter,
+                riskLevel: eventRiskFilter,
+                eventType: eventTypeFilter,
+                q: debouncedSearch.trim() || undefined,
+              })
+            }
             title="Xuất trang hiện tại ra CSV (mở được bằng Excel)"
           >
             <Download className="h-3.5 w-3.5 mr-1" />
@@ -206,9 +208,9 @@ export function EventsTab() {
               className="px-2 py-1.5 bg-slate-800 border border-slate-700 rounded text-xs text-white focus:outline-none focus:ring-1 focus:ring-cyan-500"
             >
               <option value="all">Mọi event type</option>
-              {Array.from(new Set((events ?? []).map((ev: any) => ev.eventType).filter(Boolean))).map((t) => (
-                <option key={String(t)} value={String(t)}>
-                  {String(t)}
+              {eventTypes.map((t) => (
+                <option key={t} value={t}>
+                  {t}
                 </option>
               ))}
             </select>
@@ -294,11 +296,7 @@ export function EventsTab() {
                               </button>
                             ) : (
                               <button
-                                onClick={() => {
-                                  if (window.confirm(`Tạm ẩn event “${event.title}”?`)) {
-                                    deactivateEventMutation.mutate(event.id);
-                                  }
-                                }}
+                                onClick={() => setConfirmSingle({ id: event.id, label: event.title })}
                                 className="text-xs text-red-400 hover:text-red-300"
                                 aria-label={`Tạm ẩn event ${event.title}`}
                                 title="Tạm ẩn (soft delete)"
@@ -340,19 +338,40 @@ export function EventsTab() {
           {
             label: "Tạm ẩn events đã chọn",
             variant: "danger",
-            onClick: () => {
-              const count = selectedEventIds.length;
-              const needsTypedConfirm = count > 20;
-              const typed = needsTypedConfirm ? window.prompt(`Tạm ẩn ${count} event. Gõ ${count} để xác nhận:`) : null;
-              if (needsTypedConfirm && typed !== String(count)) return;
-              if (!needsTypedConfirm && !window.confirm(`Tạm ẩn ${count} event đã chọn?`)) return;
-              bulkDeleteEventsMutation.mutate(selectedEventIds);
-            },
+            onClick: () => setConfirmBulk(true),
             loading: bulkDeleteEventsMutation.isPending,
           },
         ]}
         onClear={() => setSelectedEventIds([])}
         result={bulkDeleteEventsMutation.data}
+      />
+
+      <ConfirmDialog
+        open={confirmSingle !== null}
+        title={`Tạm ẩn event “${confirmSingle?.label ?? ""}”?`}
+        description="Event sẽ bị soft-delete và có thể khôi phục sau."
+        confirmLabel="Tạm ẩn"
+        busy={deactivateEventMutation.isPending}
+        onCancel={() => setConfirmSingle(null)}
+        onConfirm={() => {
+          const id = confirmSingle?.id;
+          setConfirmSingle(null);
+          if (id) deactivateEventMutation.mutate(id);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmBulk}
+        title={`Tạm ẩn ${selectedEventIds.length} event?`}
+        description="Event sẽ bị soft-delete và có thể khôi phục sau."
+        confirmLabel="Tạm ẩn"
+        typedConfirm={selectedEventIds.length > 20 ? String(selectedEventIds.length) : undefined}
+        busy={bulkDeleteEventsMutation.isPending}
+        onCancel={() => setConfirmBulk(false)}
+        onConfirm={() => {
+          setConfirmBulk(false);
+          bulkDeleteEventsMutation.mutate(selectedEventIds);
+        }}
       />
 
       {eventModal.isOpen && (

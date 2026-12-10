@@ -7,28 +7,36 @@ import { Button } from "@/components/ui/Button";
 import { BulkActionBar } from "@/components/admin/BulkActionBar";
 import { SelectAllCheckbox } from "@/components/admin/SelectAllCheckbox";
 import { toast } from "@/components/ui/Toast";
-import { csvFilename, downloadCsv, toCsv } from "@/lib/admin/csv";
+import { downloadCsvExport } from "@/lib/admin/csv";
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
-import { useModalA11y } from "@/lib/hooks/use-modal-a11y";
+import { useModalState } from "@/lib/hooks/use-modal-state";
 import { Check, AlertCircle, Download, Edit2, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
 import * as narrativesApi from "@/lib/admin/narratives-api";
+import { ConfirmDialog } from "@/components/admin/ConfirmDialog";
 
 export function NarrativesTab() {
   const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
-  const [modal, setModal] = useState<{ isOpen: boolean; mode: "add" | "edit"; data?: any }>({
-    isOpen: false,
-    mode: "add",
-  });
+  const [page, setPage] = useState(0);
+  const pageSize = 50;
+  const [confirmBulk, setConfirmBulk] = useState(false);
+  const [confirmSingle, setConfirmSingle] = useState<{ id: number; label: string } | null>(null);
+  const [confirmRefresh, setConfirmRefresh] = useState<{ id: number; label: string } | null>(null);
+  const { modal, setModal } = useModalState();
   const debouncedSearch = useDebouncedValue(searchQuery, 300);
 
-  useModalA11y(modal.isOpen, () => setModal({ isOpen: false, mode: "add" }));
-
-  const { data: narratives, isLoading } = useQuery({
-    queryKey: ["admin", "narratives"],
-    queryFn: narrativesApi.fetchNarratives,
+  const { data: narrativesResult, isLoading } = useQuery({
+    queryKey: ["admin", "narratives", page, debouncedSearch],
+    queryFn: () =>
+      narrativesApi.fetchNarratives({
+        limit: pageSize,
+        offset: page * pageSize,
+        q: debouncedSearch.trim() || undefined,
+      }),
   });
+  const rows = (narrativesResult?.items ?? []) as any[];
+  const total = narrativesResult?.total ?? 0;
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["admin", "narratives"] });
@@ -86,13 +94,7 @@ export function NarrativesTab() {
     },
   });
 
-  const rows = (narratives ?? []) as any[];
-  const query = debouncedSearch.trim().toLowerCase();
-  const filtered = query
-    ? rows.filter((row) =>
-        [row.name, row.description].filter(Boolean).join(" ").toLowerCase().includes(query)
-      )
-    : rows;
+  const filtered = rows;
 
   return (
     <div>
@@ -103,7 +105,10 @@ export function NarrativesTab() {
             <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
             <input
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setPage(0);
+              }}
               placeholder="Tìm narrative…"
               aria-label="Tìm kiếm narratives"
               className="w-48 rounded border border-slate-700 bg-slate-900/70 py-1.5 pl-8 pr-2 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-cyan-500"
@@ -113,16 +118,9 @@ export function NarrativesTab() {
             size="sm"
             variant="secondary"
             disabled={filtered.length === 0}
-            onClick={() => {
-              const columns = [
-                { key: "id", label: "ID" },
-                { key: "name", label: "Name" },
-                { key: "description", label: "Description" },
-                { key: "coinCount", label: "Coins" },
-                { key: "isActive", label: "Active" },
-              ];
-              downloadCsv(csvFilename("narratives", 0), toCsv(filtered, columns));
-            }}
+            onClick={() =>
+              downloadCsvExport("narratives", { q: debouncedSearch.trim() || undefined })
+            }
             title="Xuất danh sách đang xem ra CSV"
           >
             <Download className="h-3.5 w-3.5 mr-1" />
@@ -220,11 +218,7 @@ export function NarrativesTab() {
                       <Button
                         variant="ghost"
                         size="sm"
-                        onClick={() => {
-                          if (confirm(`Refresh data for all coins in "${narrative.name}"?`)) {
-                            refreshMutation.mutate(narrative.id);
-                          }
-                        }}
+                        onClick={() => setConfirmRefresh({ id: narrative.id, label: narrative.name })}
                         loading={refreshMutation.isPending}
                         title="Refresh data for this narrative"
                       >
@@ -234,11 +228,7 @@ export function NarrativesTab() {
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => {
-                            if (confirm(`Tạm ẩn narrative "${narrative.name}"?`)) {
-                              deleteMutation.mutate(narrative.id);
-                            }
-                          }}
+                          onClick={() => setConfirmSingle({ id: narrative.id, label: narrative.name })}
                           loading={deleteMutation.isPending}
                           title="Soft-delete (deactivate)"
                         >
@@ -264,27 +254,72 @@ export function NarrativesTab() {
         </div>
       )}
 
+      <div className="flex items-center justify-between px-4 py-2 text-xs text-slate-400">
+        <span>Trang {page + 1} · {total} narratives</span>
+        <div className="flex gap-2">
+          <Button size="sm" variant="secondary" disabled={page === 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>
+            Trước
+          </Button>
+          <Button size="sm" variant="secondary" disabled={(page + 1) * pageSize >= total} onClick={() => setPage((p) => p + 1)}>
+            Sau
+          </Button>
+        </div>
+      </div>
+
       <BulkActionBar
         selectedCount={selectedIds.length}
         actions={[
           {
             label: "Tạm ẩn narratives đã chọn",
             variant: "danger",
-            onClick: () => {
-              const count = selectedIds.length;
-              if (count > 20) {
-                const typed = window.prompt(`Tạm ẩn ${count} narrative. Gõ ${count} để xác nhận:`);
-                if (typed !== String(count)) return;
-              } else if (!window.confirm(`Tạm ẩn ${count} narrative đã chọn?`)) {
-                return;
-              }
-              bulkDeleteMutation.mutate(selectedIds);
-            },
+            onClick: () => setConfirmBulk(true),
             loading: bulkDeleteMutation.isPending,
           },
         ]}
         onClear={() => setSelectedIds([])}
         result={bulkDeleteMutation.data}
+      />
+
+      <ConfirmDialog
+        open={confirmRefresh !== null}
+        title={`Refresh data cho narrative ${confirmRefresh?.label ?? ""}?`}
+        description="Refresh sẽ chạy lại dữ liệu cho toàn bộ coin thuộc narrative này."
+        confirmLabel="Refresh"
+        busy={refreshMutation.isPending}
+        onCancel={() => setConfirmRefresh(null)}
+        onConfirm={() => {
+          const id = confirmRefresh?.id;
+          setConfirmRefresh(null);
+          if (id) refreshMutation.mutate(id);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmSingle !== null}
+        title={`Tạm ẩn narrative ${confirmSingle?.label ?? ""}?`}
+        description="Narrative sẽ bị soft-delete và có thể khôi phục sau."
+        confirmLabel="Tạm ẩn"
+        busy={deleteMutation.isPending}
+        onCancel={() => setConfirmSingle(null)}
+        onConfirm={() => {
+          const id = confirmSingle?.id;
+          setConfirmSingle(null);
+          if (id) deleteMutation.mutate(id);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmBulk}
+        title={`Tạm ẩn ${selectedIds.length} narrative?`}
+        description="Narrative sẽ bị soft-delete và có thể khôi phục sau."
+        confirmLabel="Tạm ẩn"
+        typedConfirm={selectedIds.length > 20 ? String(selectedIds.length) : undefined}
+        busy={bulkDeleteMutation.isPending}
+        onCancel={() => setConfirmBulk(false)}
+        onConfirm={() => {
+          setConfirmBulk(false);
+          bulkDeleteMutation.mutate(selectedIds);
+        }}
       />
 
       {modal.isOpen && (

@@ -13,6 +13,7 @@ type OpsStatus = {
   counts: { inactiveCoins: number; inactiveEvents: number };
   upcomingEvents: number;
   recentAudit: { id: number; action: string; entityType: string; actor: string; createdAt: string }[];
+  thresholds: { priceHours: number; catalystHours: number; eventHours: number };
 };
 
 async function readOpsStatus(): Promise<OpsStatus> {
@@ -35,10 +36,10 @@ function timeAgo(value: string | null | undefined): string {
 }
 
 /** Dữ liệu cũ hơn 2 ngày coi như có vấn đề vận hành. */
-function stalenessTone(value: string | null | undefined): "success" | "warning" {
+function stalenessTone(value: string | null | undefined, hours: number): "success" | "warning" {
   if (!value) return "warning";
   const ageMs = Date.now() - new Date(value).getTime();
-  return ageMs > 2 * 24 * 60 * 60 * 1000 ? "warning" : "success";
+  return ageMs > hours * 60 * 60 * 1000 ? "warning" : "success";
 }
 
 export function SystemStatusSection() {
@@ -104,19 +105,19 @@ export function SystemStatusSection() {
           <ul className="space-y-1.5 text-xs">
             <li className="flex items-center justify-between gap-2">
               <span className="text-slate-400">Giá (ngày mới nhất)</span>
-              <Badge variant={stalenessTone(data.freshness.pricesDate)}>
+              <Badge variant={stalenessTone(data.freshness.pricesDate, data.thresholds.priceHours)}>
                 {data.freshness.pricesDate ?? "chưa có"}
               </Badge>
             </li>
             <li className="flex items-center justify-between gap-2">
               <span className="text-slate-400">Catalyst fetched</span>
-              <Badge variant={stalenessTone(data.freshness.catalystFetchedAt)}>
+              <Badge variant={stalenessTone(data.freshness.catalystFetchedAt, data.thresholds.catalystHours)}>
                 {timeAgo(data.freshness.catalystFetchedAt)}
               </Badge>
             </li>
             <li className="flex items-center justify-between gap-2">
               <span className="text-slate-400">Event mới nhất</span>
-              <Badge variant={stalenessTone(data.freshness.eventsCreatedAt)}>
+              <Badge variant={stalenessTone(data.freshness.eventsCreatedAt, data.thresholds.eventHours)}>
                 {timeAgo(data.freshness.eventsCreatedAt)}
               </Badge>
             </li>

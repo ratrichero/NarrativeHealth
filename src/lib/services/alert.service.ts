@@ -1,6 +1,6 @@
 import { db } from "@/db";
 import { alertRules, alertHistory } from "@/db/schema";
-import { eq, desc, sql, inArray, isNull } from "drizzle-orm";
+import { eq, desc, sql, inArray, isNull, ilike, or, and } from "drizzle-orm";
 import type { AlertRule, AlertHistory, AlertFired } from "@/lib/types/alert";
 
 export class AlertService {
@@ -53,6 +53,52 @@ export class AlertService {
       ...r,
       acknowledged: !!r.acknowledgedAt,
     })) as AlertFired[];
+  }
+
+  async getRuleHistoryPage(params?: { limit?: number; offset?: number; q?: string }): Promise<{
+    items: AlertFired[];
+    total: number;
+  }> {
+    const limit = Math.min(Math.max(Math.floor(params?.limit ?? 50), 1), 200);
+    const offset = Math.max(Math.floor(params?.offset ?? 0), 0);
+    const q = params?.q?.trim();
+    const whereClause = q
+      ? or(
+          ilike(alertRules.name, `%${q}%`),
+          ilike(alertRules.triggerType, `%${q}%`),
+          ilike(alertHistory.acknowledgedBy, `%${q}%`),
+          sql`${alertHistory.triggerDetail}::text ilike ${`%${q}%`}`
+        )
+      : undefined;
+
+    const [{ total }] = await db
+      .select({ total: sql<number>`count(*)::int` })
+      .from(alertHistory)
+      .innerJoin(alertRules, eq(alertRules.id, alertHistory.ruleId))
+      .where(whereClause);
+
+    const rows = await db
+      .select({
+        id: alertHistory.id,
+        ruleId: alertHistory.ruleId,
+        ruleName: alertRules.name,
+        triggerType: alertRules.triggerType,
+        triggeredAt: alertHistory.triggeredAt,
+        triggerDetail: alertHistory.triggerDetail,
+        acknowledgedAt: alertHistory.acknowledgedAt,
+        acknowledgedBy: alertHistory.acknowledgedBy,
+      })
+      .from(alertHistory)
+      .innerJoin(alertRules, eq(alertRules.id, alertHistory.ruleId))
+      .where(whereClause)
+      .orderBy(desc(alertHistory.triggeredAt))
+      .limit(limit)
+      .offset(offset);
+
+    return {
+      total: Number(total ?? 0),
+      items: rows.map((r) => ({ ...r, acknowledged: !!r.acknowledgedAt })) as AlertFired[],
+    };
   }
 
   async recordAlert(ruleId: number, triggerDetail: Record<string, unknown>): Promise<void> {

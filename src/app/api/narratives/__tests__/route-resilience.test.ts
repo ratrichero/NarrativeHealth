@@ -15,13 +15,13 @@ jest.mock("@/lib/services/p3-intelligence-history.service", () => ({
   getP3IntelligenceHistory: jest.fn(),
 }));
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
+ 
 const { db } = require("@/db") as { db: Record<string, unknown> };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
+ 
 const { getLatestValidP3Intelligence } = require(
   "@/lib/services/p3-intelligence.service"
 ) as { getLatestValidP3Intelligence: jest.Mock<() => Promise<unknown>> };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
+ 
 const { getP3IntelligenceHistory } = require(
   "@/lib/services/p3-intelligence-history.service"
 ) as { getP3IntelligenceHistory: jest.Mock<() => Promise<unknown>> };
