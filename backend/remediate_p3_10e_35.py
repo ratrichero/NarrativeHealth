@@ -13,9 +13,11 @@ import sys
 import asyncio
 import psycopg2
 from datetime import datetime
-from dotenv import load_dotenv
+from dotenv import load_dotenv, find_dotenv
 
-load_dotenv(".env")
+# load_dotenv(find_dotenv()) tìm `.env` ở thư mục cha, nên script chạy được từ
+# repo root hoặc từ `backend/` (load_dotenv(".env") chỉ đọc đúng CWD).
+load_dotenv(find_dotenv())
 
 DSN = os.environ.get("DATABASE_URL", "").replace("postgresql+asyncpg://", "postgresql://")
 if not DSN:

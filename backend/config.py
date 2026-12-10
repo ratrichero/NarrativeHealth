@@ -1,9 +1,19 @@
 """
 Application configuration using Pydantic Settings
 """
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from functools import lru_cache
+from pathlib import Path
 import logging
+
+
+# .env được tìm theo vị trí file này, không theo thư mục đang đứng (cwd).
+# pm2 có thể start FastAPI với cwd sai (vd. /home/ubuntu); nếu đọc theo cwd
+# thì Settings rỗng và guard ENV-GUARD-01 lại tắt scheduler.
+REPO_ROOT = Path(__file__).resolve().parents[1]
+# pydantic-settings đọc lần lượt; file sau ghi đè file trước. Đặt `.env` của
+# repo cuối cùng để nó luôn thắng một `.env` lạ trong cwd.
+ENV_FILES = (".env", REPO_ROOT / ".env")
 
 
 _LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
@@ -118,9 +128,7 @@ class Settings(BaseSettings):
     scheduler_radar_outbox_minutes: int = 1
     scheduler_radar_outbox_timeout: int = 60
 
-    class Config:
-        env_file = ".env"
-        extra = "ignore"
+    model_config = SettingsConfigDict(env_file=ENV_FILES, extra="ignore")
 
 
 @lru_cache()
