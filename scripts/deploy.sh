@@ -73,7 +73,7 @@ process.stdin.on("data", (d) => (s += d)).on("end", () => {
 }
 
 # ─── Load previous state ────────────────────────────────────────────────────
-PREV_LOCK=""; PREV_MIG=""; PREV_SRC=""; PREV_PY=""; PREV_PY_HASH=""; PREV_ENV=""; PREV_COMMIT=""
+PREV_LOCK=""; PREV_SRC=""; PREV_PY=""; PREV_PY_HASH=""; PREV_ENV=""; PREV_COMMIT=""
 # STALE-GUARD: a build whose pm2 restart failed (or was skipped because pm2
 # was momentarily unavailable) must NOT be forgotten — retry the restart on
 # the very next run, even when nothing else changed.
@@ -137,6 +137,7 @@ if [[ $FORCE -eq 1 || "$LOCK_HASH" != "$PREV_LOCK" ]]; then
   else
     npm install
   fi
+  NEED_DEPS=1
   ok "node dependencies ready"
 else
   skip "node dependencies unchanged"
@@ -147,12 +148,14 @@ REQ_HASH=$(cat backend/requirements*.txt 2>/dev/null | sha256sum | cut -d' ' -f1
 if [[ $FORCE -eq 1 || "$REQ_HASH" != "$PREV_PY" ]]; then
   if [[ -n "$(ls backend/requirements*.txt 2>/dev/null)" ]]; then
     log "installing python dependencies…"
-    if [[ -x ".venv/bin/pip" ]]; then
-      .venv/bin/pip install -q -r backend/requirements.txt && ok "python deps (venv)"
-      PYDEPS_RAN=1
+    PIP=""
+    for candidate in .venv/bin/pip venv/bin/pip; do
+      [[ -x "$candidate" ]] && { PIP="$candidate"; break; }
+    done
+    if [[ -n "$PIP" ]]; then
+      "$PIP" install -q -r backend/requirements.txt && ok "python deps (venv)"
     elif command -v pip3 >/dev/null 2>&1; then
       pip3 install -q --user -r backend/requirements.txt && ok "python deps (--user)"
-      PYDEPS_RAN=1
     else
       warn "pip not found — skipped python deps"
     fi
@@ -169,16 +172,12 @@ fi
 # already held the hash from a run that pulled the files but stopped before the
 # migration step. Run the runner every deploy — it compares each file against
 # `_raw_migrations` and skips what is already applied, so a repeat is cheap.
-MIG_HASH=$(find drizzle/migrations -name '*.sql' -type f 2>/dev/null | sort | xargs sha256sum 2>/dev/null | sha256sum | cut -d' ' -f1)
 log "applying migrations (raw SQL runner, idempotent)…"
 if npx tsx scripts/migrate-raw.ts || bun scripts/migrate-raw.ts; then
   ok "migrations applied"
   NEED_MIG=1
 else
-  warn "migration runner FAILED - will retry on next deploy (marker not updated)"
-  # Keep the old hash so the next deploy re-runs the migration step instead
-  # of wrongly skipping it.
-  MIG_HASH="$PREV_MIG"
+  warn "migration runner FAILED - will retry on next deploy"
 fi
 
 # ─── 4. Build: only when source / config / deps / migrations changed ───────
@@ -264,7 +263,6 @@ fi
 cat > "$MARK" <<EOF
 PREV_COMMIT=$(git rev-parse --short HEAD)
 PREV_LOCK=$LOCK_HASH
-PREV_MIG=$MIG_HASH
 PREV_SRC=$SRC_HASH
 PREV_PY_HASH=$PY_HASH
 PREV_ENV=$ENV_HASH
@@ -272,4 +270,4 @@ LAST_RUN=$(date -Iseconds)
 EOF
 
 DUR=$(( $(date +%s) - STARTED ))
-log "done in ${DUR}s — (code:$PULLED deps:$NEED_DEPS mig:$NEED_MIG build:$NEED_BUILD envRestart:$ENV_CHANGED pyRestart:$PY_CHANGED)"
+log "done in ${DUR}s — (code:$PULLED deps:$NEED_DEPS mig:$NEED_MIG build:$NEED_BUILD pyChanged:$PY_CHANGED envChanged:$ENV_CHANGED)"

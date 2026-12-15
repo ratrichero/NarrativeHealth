@@ -133,9 +133,7 @@ async function handleRequest(request: NextRequest, requestId: string) {
   const pass = () => {
     const headers = new Headers(request.headers);
     headers.set("x-request-id", requestId);
-    const response = NextResponse.next({ request: { headers } });
-    response.headers.set("x-request-id", requestId);
-    return response;
+    return NextResponse.next({ request: { headers } });
   };
 
   // ─── CSRF: chặn mọi request ghi cross-site ───
@@ -220,7 +218,7 @@ async function handleRequest(request: NextRequest, requestId: string) {
     }
     return NextResponse.json(
       { success: false, error: "Unauthorized — admin session required." },
-      { status: 401, headers: { "x-request-id": requestId } }
+      { status: 401 }
     );
   }
 
@@ -330,9 +328,7 @@ async function handleRequest(request: NextRequest, requestId: string) {
 export async function middleware(request: NextRequest) {
   const requestId = requestIdFromHeaders(request.headers);
   const response = await handleRequest(request, requestId);
-  if (!response.headers.has("x-request-id")) {
-    response.headers.set("x-request-id", requestId);
-  }
+  response.headers.set("x-request-id", requestId);
   return response;
 }
 
