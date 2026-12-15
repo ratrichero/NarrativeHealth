@@ -128,11 +128,8 @@ function canonicalRedirect(
   );
 }
 
-export async function middleware(request: NextRequest) {
+async function handleRequest(request: NextRequest, requestId: string) {
   const { pathname } = request.nextUrl;
-  // REQUEST-ID: id do proxy/client gửi được giữ nguyên (đã chuẩn hoá), nếu
-  // không có thì sinh mới. Cùng id này đi vào log edge, log route và audit row.
-  const requestId = requestIdFromHeaders(request.headers);
   const pass = () => {
     const headers = new Headers(request.headers);
     headers.set("x-request-id", requestId);
@@ -282,18 +279,18 @@ export async function middleware(request: NextRequest) {
       const found = await resolve("coin", raw);
       return found
         ? canonicalRedirect(request, "coin", found.id, found.slug)
-        : NextResponse.next();
+        : pass();
     }
 
     // "<id>-<slug>" → phục vụ trực tiếp (canonical)
-    if (/^\d+-/.test(raw)) return NextResponse.next();
+    if (/^\d+-/.test(raw)) return pass();
 
     // slug thuần → resolve khi khớp symbol/name thật
     if (!RESERVED.has(raw)) {
       const found = await resolve("coin", raw);
       if (found) return canonicalRedirect(request, "coin", found.id, found.slug);
     }
-    return NextResponse.next();
+    return pass();
   }
 
   const narrativeMatch = pathname.match(/^\/narrative\/([^/]+)$/);
@@ -304,10 +301,10 @@ export async function middleware(request: NextRequest) {
       const found = await resolve("narrative", raw);
       return found
         ? canonicalRedirect(request, "narrative", found.id, found.slug)
-        : NextResponse.next();
+        : pass();
     }
 
-    if (/^\d+-/.test(raw)) return NextResponse.next();
+    if (/^\d+-/.test(raw)) return pass();
 
     if (!RESERVED.has(raw)) {
       const found = await resolve("narrative", raw);
@@ -315,13 +312,28 @@ export async function middleware(request: NextRequest) {
         return canonicalRedirect(request, "narrative", found.id, found.slug);
       }
     }
-    return NextResponse.next();
+    return pass();
   }
 
   // Catalog mutation (coin/narrative) không bị middleware chặn — quyền do
   // route tự kiểm tra — nên log ở đây để vẫn có dấu vết cùng requestId.
   logAdminMutation();
-  return NextResponse.next();
+  return pass();
+}
+
+/**
+ * REQUEST-ID: một id cho mỗi request — giữ id do proxy/client gửi (đã chuẩn
+ * hoá), nếu không có thì sinh mới. Gắn id lên MỌI response đi qua middleware:
+ * redirect, 401/403, và cả các nhánh `NextResponse.next()` không dùng `pass()`.
+ * Cùng id này đi vào log edge, log route và audit row.
+ */
+export async function middleware(request: NextRequest) {
+  const requestId = requestIdFromHeaders(request.headers);
+  const response = await handleRequest(request, requestId);
+  if (!response.headers.has("x-request-id")) {
+    response.headers.set("x-request-id", requestId);
+  }
+  return response;
 }
 
 export const config = {

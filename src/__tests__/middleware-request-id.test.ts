@@ -18,10 +18,12 @@ jest.mock("@/lib/http/same-origin", () => ({
 jest.mock("@/lib/obs/event-log", () => ({ logEvent: jest.fn() }));
 
 import { verifySession } from "@/lib/auth/session";
+import { isCrossSiteMutation } from "@/lib/http/same-origin";
 import { logEvent } from "@/lib/obs/event-log";
 import { middleware } from "@/middleware";
 
 const verifyMock = verifySession as jest.MockedFunction<typeof verifySession>;
+const crossSiteMock = isCrossSiteMutation as jest.MockedFunction<typeof isCrossSiteMutation>;
 const logMock = logEvent as jest.MockedFunction<typeof logEvent>;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -113,5 +115,57 @@ describe("middleware request id", () => {
     expect(res.status).toBe(401);
     expect(res.headers.get("x-request-id")).toBe("req-denied-1");
     expect(logMock).not.toHaveBeenCalled();
+  });
+});
+
+function pageRequest(path: string, headers: Record<string, string> = {}) {
+  return new NextRequest(`http://localhost${path}`, { headers });
+}
+
+describe("middleware request id on pass-through responses", () => {
+  it("keeps the incoming id on /api/health", async () => {
+    const res = await middleware(
+      pageRequest("/api/health", { "x-request-id": "req-health-1" })
+    );
+
+    expect(res.headers.get("x-request-id")).toBe("req-health-1");
+  });
+
+  it("generates one id on a normal page", async () => {
+    const res = await middleware(pageRequest("/"));
+
+    expect(res.headers.get("x-request-id")).toMatch(UUID_RE);
+  });
+
+  it("uses the same id in the pass-through header and the catalog log", async () => {
+    const res = await middleware(catalogMutation({}));
+
+    const id = res.headers.get("x-request-id");
+    expect(id).toMatch(UUID_RE);
+    expect(logMock).toHaveBeenCalledWith(
+      "info",
+      "admin.mutation.received",
+      expect.objectContaining({ requestId: id })
+    );
+  });
+
+  it("adds the id to the login redirect for a protected admin page", async () => {
+    verifyMock.mockResolvedValue(null as never);
+    const res = await middleware(
+      pageRequest("/admin", { "x-request-id": "req-admin-redirect" })
+    );
+
+    expect(res.status).toBe(307);
+    expect(res.headers.get("x-request-id")).toBe("req-admin-redirect");
+  });
+
+  it("adds the id to a CSRF rejection", async () => {
+    crossSiteMock.mockReturnValueOnce(true);
+    const res = await middleware(
+      pageRequest("/api/auth/login", { "x-request-id": "req-csrf-1" })
+    );
+
+    expect(res.status).toBe(403);
+    expect(res.headers.get("x-request-id")).toBe("req-csrf-1");
   });
 });

@@ -17,13 +17,25 @@ pm2 restart narrative-health
 `npm run check:migrations` chặn trường hợp một migration bị rơi khỏi commit
 (đã từng xảy ra với `0044_unique_coins_watchlist_public.sql`).
 
+Trên VPS nên dùng `bash scripts/deploy.sh` thay cho chuỗi lệnh trên. Script chạy
+migration ở mọi lần deploy. Khi có code mới (pull, hoặc `HEAD` khác lần deploy
+trước) script luôn build lại và restart cả hai tiến trình pm2.
+
 ### 1.1. Migration 0048 — `admin_audit_log.request_id`
 
 Code audit ghi và lọc theo cột `request_id`. **Migrate trước khi chạy code mới.**
 Nếu chạy code trước, route admin ghi audit sẽ lỗi 500 vì thiếu cột.
 
-`scripts/deploy.sh` tự chạy `scripts/migrate-raw.ts` khi thư mục
-`drizzle/migrations` thay đổi, nên deploy bằng script là đủ. Deploy thủ công thì chạy:
+`scripts/deploy.sh` chạy `scripts/migrate-raw.ts` **mỗi lần deploy**, không dựa
+vào hash thư mục `drizzle/migrations`. Hash trong `.deploy-state/last-deploy.env`
+không chứng minh SQL đã vào DB: `0048` từng bị bỏ qua vì marker đã ghi hash từ một
+lần pull bị dừng trước bước migration. Runner ghi từng file đã áp vào
+`_raw_migrations` và bỏ qua file đó ở lần sau, nên chạy lại rất nhanh và vô hại.
+
+Khi `HEAD` khác commit mà lần deploy thành công trước đã ghi (pull trong script,
+hoặc pull bằng tay rồi mới chạy script), script luôn build lại và restart cả
+`nextjs-dashboard` lẫn `fastapi-backend`. Deploy thủ công hoàn toàn (không dùng
+script) thì chạy:
 
 ```bash
 npx tsx scripts/migrate-raw.ts

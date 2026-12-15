@@ -5,10 +5,13 @@
 #   git up        → 1. pull code (skip everything when already up to date)
 #   2. install deps only when package.json / lockfile changed
 #      (+ python deps only when backend/requirements*.txt changed)
-#   3. run raw-SQL migrations only when drizzle/migrations changed
-#   4. rebuild Next only when source/config/deps/migrations changed
+#   3. always run raw-SQL migrations (idempotent; skips files recorded in
+#      _raw_migrations) — a file hash is not proof the SQL reached the DB
+#   4. rebuild Next when code or source/config/deps/migrations changed
 #   5. pm2 restart — nextjs-dashboard after a build; fastapi-backend after
-#      backend python changes; both after a full pull
+#      backend python changes; both after a full pull, after .env changes, or
+#      when the running process started before the current build/commit
+#      (a process keeps the code and env it was started with)
 #
 # Usage:
 #   bash scripts/deploy.sh           # full smart run
@@ -52,8 +55,25 @@ pm2_restart() {
   return 1
 }
 
+# Epoch second when a pm2 app started (0 = not running / pm2 unavailable).
+pm2_started_at() {
+  local name="$1" ms=""
+  command -v pm2 >/dev/null 2>&1 || { echo 0; return; }
+  ms=$(pm2 jlist 2>/dev/null | node -e '
+let s = "";
+process.stdin.on("data", (d) => (s += d)).on("end", () => {
+  try {
+    const apps = JSON.parse(s);
+    const app = apps.find((a) => a.name === process.argv[1]);
+    const up = app && app.pm2_env && app.pm2_env.pm_uptime;
+    if (up) process.stdout.write(String(up));
+  } catch {}
+});' "$name" 2>/dev/null)
+  if [[ "$ms" =~ ^[0-9]+$ ]]; then echo $(( ms / 1000 )); else echo 0; fi
+}
+
 # ─── Load previous state ────────────────────────────────────────────────────
-PREV_LOCK=""; PREV_MIG=""; PREV_SRC=""; PREV_PY=""; PREV_PY_HASH=""
+PREV_LOCK=""; PREV_MIG=""; PREV_SRC=""; PREV_PY=""; PREV_PY_HASH=""; PREV_ENV=""; PREV_COMMIT=""
 # STALE-GUARD: a build whose pm2 restart failed (or was skipped because pm2
 # was momentarily unavailable) must NOT be forgotten — retry the restart on
 # the very next run, even when nothing else changed.
@@ -95,6 +115,19 @@ else
   skip "code already up to date ($(git rev-parse --short HEAD))"
 fi
 
+# CODE-CHANGED: the marker only proves what the LAST successful deploy saw. A
+# commit can arrive outside the script (`git pull` by hand) or a run can stop
+# after the pull, so a HEAD that differs from the marker also counts as new
+# code. Without this, migration/restart were skipped after a manual pull.
+HEAD_SHORT=$(git rev-parse --short HEAD 2>/dev/null || echo "")
+CODE_CHANGED=0
+if [[ $PULLED -eq 1 ]]; then
+  CODE_CHANGED=1
+elif [[ -n "$PREV_COMMIT" && -n "$HEAD_SHORT" && "$HEAD_SHORT" != "$PREV_COMMIT" ]]; then
+  CODE_CHANGED=1
+  warn "HEAD $HEAD_SHORT differs from last deploy ($PREV_COMMIT) — treating it as new code"
+fi
+
 # ─── 2a. Node dependencies: install only when lockfile inputs changed ───────
 LOCK_HASH=$(cat package.json package-lock.json bun.lock 2>/dev/null | sha256sum | cut -d' ' -f1)
 if [[ $FORCE -eq 1 || "$LOCK_HASH" != "$PREV_LOCK" ]]; then
@@ -126,31 +159,31 @@ if [[ $FORCE -eq 1 || "$REQ_HASH" != "$PREV_PY" ]]; then
   fi
 fi
 
-# ─── 3. Migrations: run only when drizzle/migrations changed ────────────────
+# ─── 3. Migrations: always run the idempotent runner ────────────────────────
 # scripts/migrate-raw.ts applies every drizzle/migrations/*.sql through the pg
 # driver (no psql needed), records sha256 per file in _raw_migrations, and is
 # idempotent end-to-end. It replaces `drizzle-kit migrate`, which requires the
 # meta/_journal.json state this repo's DB never had (schema was built via
 # db:push), and fails without psql on bare VPSes.
+# The marker hash is NOT proof the SQL ran: 0048 was skipped because the marker
+# already held the hash from a run that pulled the files but stopped before the
+# migration step. Run the runner every deploy — it compares each file against
+# `_raw_migrations` and skips what is already applied, so a repeat is cheap.
 MIG_HASH=$(find drizzle/migrations -name '*.sql' -type f 2>/dev/null | sort | xargs sha256sum 2>/dev/null | sha256sum | cut -d' ' -f1)
-if [[ $FORCE -eq 1 || "$MIG_HASH" != "$PREV_MIG" ]]; then
-  log "applying migrations (raw SQL runner, idempotent)…"
-  if npx tsx scripts/migrate-raw.ts || bun scripts/migrate-raw.ts; then
-    ok "migrations applied"
-    NEED_MIG=1
-  else
-    warn "migration runner FAILED - will retry on next deploy (marker not updated)"
-    # Keep the old hash so the next deploy re-runs the migration step instead
-    # of wrongly skipping it.
-    MIG_HASH="$PREV_MIG"
-  fi
+log "applying migrations (raw SQL runner, idempotent)…"
+if npx tsx scripts/migrate-raw.ts || bun scripts/migrate-raw.ts; then
+  ok "migrations applied"
+  NEED_MIG=1
 else
-  skip "migrations unchanged"
+  warn "migration runner FAILED - will retry on next deploy (marker not updated)"
+  # Keep the old hash so the next deploy re-runs the migration step instead
+  # of wrongly skipping it.
+  MIG_HASH="$PREV_MIG"
 fi
 
 # ─── 4. Build: only when source / config / deps / migrations changed ───────
 SRC_HASH=$( (git rev-parse HEAD; find src next.config.ts drizzle.config.ts tsconfig.json package.json -type f 2>/dev/null | sort | xargs sha256sum 2>/dev/null) | sha256sum | cut -d' ' -f1 )
-if [[ $FORCE -eq 1 || "$SRC_HASH" != "$PREV_SRC" ]]; then
+if [[ $FORCE -eq 1 || $CODE_CHANGED -eq 1 || "$SRC_HASH" != "$PREV_SRC" ]]; then
   log "building Next.js (cpus capped — safe on small VPS)…"
   npm run build || { warn "build FAILED — keeping previous .next"; exit 1; }
   ok "build completed"
@@ -159,26 +192,61 @@ else
   skip "build unchanged — reusing existing .next"
 fi
 
-# ─── 5. pm2 restarts — only what actually changed ───────────────────────────
+# ─── 5. pm2 restarts — when code, env or process age says they are stale ────
 # backend python sources changed? (backend/ excluding caches/logs)
 PY_HASH=$(find backend -name '*.py' -not -path '*__pycache__*' 2>/dev/null | sort | xargs sha256sum 2>/dev/null | sha256sum | cut -d' ' -f1)
 if [[ $FORCE -eq 1 || "$PY_HASH" != "$PREV_PY_HASH" ]]; then
   PY_CHANGED=1
 fi
 
-NEXT_RESTART_OK=1; PY_RESTART_OK=1
-if [[ $NEED_BUILD -eq 1 || $PENDING_NEXT_RESTART -eq 1 ]]; then
-  [[ $PENDING_NEXT_RESTART -eq 1 && $NEED_BUILD -eq 0 ]] && warn "retrying pending nextjs-dashboard restart from a previous run"
-  pm2_restart "$PM2_NEXT" || NEXT_RESTART_OK=0
-else
-  skip "nextjs-dashboard restart not needed (no rebuild)"
+# STALE-PROC: a pm2 process keeps the code and env it was started with. The
+# last-deploy marker only proves a restart was *attempted*, so also compare the
+# process start time with .env, the .next build and the newest backend source.
+ENV_HASH=$(cat .env .env.local .env.production 2>/dev/null | sha256sum | cut -d' ' -f1)
+ENV_CHANGED=0
+if [[ -n "$PREV_ENV" && "$ENV_HASH" != "$PREV_ENV" ]]; then
+  ENV_CHANGED=1
 fi
 
-if [[ $PY_CHANGED -eq 1 || $PENDING_PY_RESTART -eq 1 ]]; then
-  [[ $PENDING_PY_RESTART -eq 1 && $PY_CHANGED -eq 0 ]] && warn "retrying pending fastapi-backend restart from a previous run"
+BUILD_TS=$(stat -c %Y .next/BUILD_ID 2>/dev/null || echo 0)
+HEAD_TS=$(git log -1 --format=%ct 2>/dev/null || echo 0)
+PY_NEWEST_TS=$(find backend -name '*.py' -not -path '*__pycache__*' -printf '%T@\n' 2>/dev/null | sort -n | tail -1 | cut -d. -f1)
+PY_NEWEST_TS=${PY_NEWEST_TS:-0}
+NEXT_START_TS=$(pm2_started_at "$PM2_NEXT")
+PY_START_TS=$(pm2_started_at "$PM2_PY")
+
+NEXT_REASON=""; PY_REASON=""
+if [[ $CODE_CHANGED -eq 1 ]]; then NEXT_REASON="new code"; fi
+if [[ $NEED_BUILD -eq 1 ]]; then NEXT_REASON="${NEXT_REASON:+$NEXT_REASON, }new build"; fi
+if [[ $ENV_CHANGED -eq 1 ]]; then NEXT_REASON="${NEXT_REASON:+$NEXT_REASON, }.env changed"; fi
+if [[ $NEXT_START_TS -gt 0 ]]; then
+  if [[ $NEXT_START_TS -lt $BUILD_TS ]]; then NEXT_REASON="${NEXT_REASON:+$NEXT_REASON, }process older than .next build"; fi
+  if [[ $NEXT_START_TS -lt $HEAD_TS ]]; then NEXT_REASON="${NEXT_REASON:+$NEXT_REASON, }process older than HEAD commit"; fi
+fi
+
+if [[ $CODE_CHANGED -eq 1 ]]; then PY_REASON="new code"; fi
+if [[ $PY_CHANGED -eq 1 ]]; then PY_REASON="${PY_REASON:+$PY_REASON, }python changed"; fi
+if [[ $ENV_CHANGED -eq 1 ]]; then PY_REASON="${PY_REASON:+$PY_REASON, }.env changed"; fi
+if [[ $PY_START_TS -gt 0 ]]; then
+  if [[ $PY_START_TS -lt $PY_NEWEST_TS ]]; then PY_REASON="${PY_REASON:+$PY_REASON, }process older than backend sources"; fi
+  if [[ $PY_START_TS -lt $HEAD_TS ]]; then PY_REASON="${PY_REASON:+$PY_REASON, }process older than HEAD commit"; fi
+fi
+
+NEXT_RESTART_OK=1; PY_RESTART_OK=1
+if [[ -n "$NEXT_REASON" || $PENDING_NEXT_RESTART -eq 1 ]]; then
+  [[ $PENDING_NEXT_RESTART -eq 1 && -z "$NEXT_REASON" ]] && warn "retrying pending nextjs-dashboard restart from a previous run"
+  [[ -n "$NEXT_REASON" ]] && log "restarting nextjs-dashboard ($NEXT_REASON)"
+  pm2_restart "$PM2_NEXT" || NEXT_RESTART_OK=0
+else
+  skip "nextjs-dashboard restart not needed (build, env and process age all current)"
+fi
+
+if [[ -n "$PY_REASON" || $PENDING_PY_RESTART -eq 1 ]]; then
+  [[ $PENDING_PY_RESTART -eq 1 && -z "$PY_REASON" ]] && warn "retrying pending fastapi-backend restart from a previous run"
+  [[ -n "$PY_REASON" ]] && log "restarting fastapi-backend ($PY_REASON)"
   pm2_restart "$PM2_PY" || PY_RESTART_OK=0
 else
-  skip "fastapi-backend restart not needed (no python change)"
+  skip "fastapi-backend restart not needed (python, env and process age all current)"
 fi
 
 # Persist pending-restart flags when a required restart did not succeed.
@@ -199,8 +267,9 @@ PREV_LOCK=$LOCK_HASH
 PREV_MIG=$MIG_HASH
 PREV_SRC=$SRC_HASH
 PREV_PY_HASH=$PY_HASH
+PREV_ENV=$ENV_HASH
 LAST_RUN=$(date -Iseconds)
 EOF
 
 DUR=$(( $(date +%s) - STARTED ))
-log "done in ${DUR}s — (code:$PULLED deps:$NEED_DEPS mig:$NEED_MIG build:$NEED_BUILD pyRestart:$PY_CHANGED)"
+log "done in ${DUR}s — (code:$PULLED deps:$NEED_DEPS mig:$NEED_MIG build:$NEED_BUILD envRestart:$ENV_CHANGED pyRestart:$PY_CHANGED)"
