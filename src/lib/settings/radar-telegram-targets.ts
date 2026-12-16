@@ -76,20 +76,47 @@ export function normalizeRadarTelegramTargets(entries: unknown[]): RadarTelegram
   return targets;
 }
 
-/** Parse env (JSON array hoặc danh sách gọn). Rỗng/hỏng → [] như trước. */
-export function parseRadarTelegramTargets(
+export type RadarTelegramTargetsEnvStatus = "unset" | "valid" | "partial" | "invalid";
+
+export interface RadarTelegramTargetsInspection {
+  targets: RadarTelegramTarget[];
+  configured: boolean;
+  status: RadarTelegramTargetsEnvStatus;
+  validTargets: number;
+  invalidEntries: number;
+  warning: string | null;
+}
+
+export interface RadarTelegramTargetsConfigStatus
+  extends Omit<RadarTelegramTargetsInspection, "targets"> {
+  env: string;
+}
+
+/** Soi env (không log) để dùng chung cho parser và `/api/health`. */
+export function inspectRadarTelegramTargets(
   raw: string | null | undefined
-): RadarTelegramTarget[] {
+): RadarTelegramTargetsInspection {
   const value = raw?.trim();
-  if (!value) return [];
+  if (!value) {
+    return {
+      targets: [],
+      configured: false,
+      status: "unset",
+      validTargets: 0,
+      invalidEntries: 0,
+      warning: null,
+    };
+  }
 
   let entries: unknown[] = [];
+  let malformed = false;
   if (value.startsWith("[")) {
     try {
       const parsed: unknown = JSON.parse(value);
       if (Array.isArray(parsed)) entries = parsed;
+      else malformed = true;
     } catch {
-      // JSON hỏng → entries rỗng, cảnh báo bên dưới.
+      malformed = true;
     }
   } else {
     entries = value
@@ -98,14 +125,70 @@ export function parseRadarTelegramTargets(
       .filter(Boolean);
   }
 
-  const targets = normalizeRadarTelegramTargets(entries);
-  if (targets.length === 0) {
-    console.warn(
-      `[RADAR-TG] ${RADAR_TELEGRAM_TARGETS_ENV} có giá trị nhưng không có chatId hợp lệ; bỏ qua. ` +
-        `Dùng dạng [{"chatId":"-1001234567890"}] hoặc -1001234567890[:threadId].`
-    );
+  const seen = new Set<string>();
+  const targets: RadarTelegramTarget[] = [];
+  let invalid = 0;
+  for (const entry of entries) {
+    const target = parseTelegramTarget(entry);
+    if (!target) {
+      invalid += 1;
+      continue;
+    }
+    const key = `${target.chatId}:${target.threadId ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (targets.length < MAX_RADAR_TELEGRAM_TARGETS) targets.push(target);
   }
-  return targets;
+
+  const validTargets = targets.length;
+  if (validTargets === 0) invalid = Math.max(invalid + (malformed ? 1 : 0), 1);
+  const status: RadarTelegramTargetsEnvStatus =
+    validTargets === 0 ? "invalid" : invalid > 0 ? "partial" : "valid";
+
+  let warning: string | null = null;
+  if (status === "invalid") {
+    warning =
+      `[RADAR-TG] ${RADAR_TELEGRAM_TARGETS_ENV} có giá trị nhưng không có chatId hợp lệ; bỏ qua. ` +
+      `Dùng dạng [{"chatId":"-1001234567890"}] hoặc -1001234567890[:threadId].`;
+  } else if (status === "partial") {
+    warning =
+      `[RADAR-TG] ${RADAR_TELEGRAM_TARGETS_ENV} có cả target hợp lệ và target không hợp lệ; ` +
+      `bỏ qua ${invalid} target sai, vẫn dùng ${validTargets} target đúng. ` +
+      `Kiểm tra chatId (dạng số, ví dụ -1001234567890).`;
+  }
+
+  return {
+    targets,
+    configured: true,
+    status,
+    validTargets,
+    invalidEntries: invalid,
+    warning,
+  };
+}
+
+/** Trạng thái env cho `/api/health` (không log, không lộ chatId). */
+export function readRadarTelegramTargetsEnvStatus(
+  raw: string | null | undefined = process.env[RADAR_TELEGRAM_TARGETS_ENV]
+): RadarTelegramTargetsConfigStatus {
+  const report = inspectRadarTelegramTargets(raw);
+  return {
+    env: RADAR_TELEGRAM_TARGETS_ENV,
+    configured: report.configured,
+    status: report.status,
+    validTargets: report.validTargets,
+    invalidEntries: report.invalidEntries,
+    warning: report.warning,
+  };
+}
+
+/** Parse env (JSON array hoặc danh sách gọn). Rỗng/hỏng → [] như trước. */
+export function parseRadarTelegramTargets(
+  raw: string | null | undefined
+): RadarTelegramTarget[] {
+  const report = inspectRadarTelegramTargets(raw);
+  if (report.warning) console.warn(report.warning);
+  return report.targets;
 }
 
 /**

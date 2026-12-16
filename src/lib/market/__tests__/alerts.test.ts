@@ -424,10 +424,39 @@ describe("parseRadarTelegramTargets", () => {
   });
 
   it("nhận danh sách gọn chatId[:threadId] và bỏ entry hỏng", () => {
-    expect(parseRadarTelegramTargets("-1001, -1002:7 ; admin")).toEqual([
-      { chatId: "-1001" },
-      { chatId: "-1002", threadId: 7 },
-    ]);
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(parseRadarTelegramTargets("-1001, -1002:7 ; admin")).toEqual([
+        { chatId: "-1001" },
+        { chatId: "-1002", threadId: 7 },
+      ]);
+      // Có cả target đúng lẫn sai: vẫn dùng target đúng nhưng phải cảnh báo.
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0][0])).toContain("target hợp lệ và target không hợp lệ");
+      expect(String(warn.mock.calls[0][0])).toContain("1 target sai");
+      expect(String(warn.mock.calls[0][0])).toContain("2 target đúng");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("có cả target đúng lẫn sai trong JSON → giữ target đúng và cảnh báo partial", () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(
+        parseRadarTelegramTargets(
+          JSON.stringify([
+            { chatId: "-100111", label: "public" },
+            { chatId: "-100...", label: "bad" },
+          ])
+        )
+      ).toEqual([{ chatId: "-100111", label: "public" }]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0][0])).toContain("RADAR_TELEGRAM_TARGETS");
+      expect(String(warn.mock.calls[0][0])).toContain("vẫn dùng 1 target đúng");
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("gộp trùng chat+topic và bỏ minScore ngoài 0–100", () => {
@@ -459,11 +488,12 @@ describe("parseRadarTelegramTargets", () => {
 
       expect(parseRadarTelegramTargets("[not json")).toEqual([]);
       expect(parseRadarTelegramTargets("admin, -100...")).toEqual([]);
-      expect(warn).toHaveBeenCalledTimes(3);
+      expect(parseRadarTelegramTargets("[]")).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(4);
 
       parseRadarTelegramTargets("");
       parseRadarTelegramTargets(undefined);
-      expect(warn).toHaveBeenCalledTimes(3);
+      expect(warn).toHaveBeenCalledTimes(4);
     } finally {
       warn.mockRestore();
     }

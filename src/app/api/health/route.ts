@@ -13,6 +13,7 @@ import {
   readRadarAlertStats,
   type RadarAlertStats,
 } from "@/lib/market/alert-stats";
+import { readRadarTelegramTargetsEnvStatus } from "@/lib/settings/radar-telegram-targets";
 
 export const dynamic = "force-dynamic";
 
@@ -77,8 +78,12 @@ export async function GET() {
     );
   }
 
+  // Trạng thái env target Telegram Radar: phát hiện cấu hình thiếu/sai hoặc
+  // trộn target đúng và sai mà không cần đọc log hay lộ chatId.
+  const radarTelegramTargets = readRadarTelegramTargetsEnvStatus();
+
   return Response.json(
-    { ok: true, scheduler, radar },
+    { ok: true, scheduler, radar, radarTelegramTargets },
     { headers: { "cache-control": "no-store" } }
   );
 }
