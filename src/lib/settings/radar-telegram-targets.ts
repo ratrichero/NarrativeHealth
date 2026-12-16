@@ -83,13 +83,13 @@ export function parseRadarTelegramTargets(
   const value = raw?.trim();
   if (!value) return [];
 
-  let entries: unknown[];
+  let entries: unknown[] = [];
   if (value.startsWith("[")) {
     try {
       const parsed: unknown = JSON.parse(value);
-      entries = Array.isArray(parsed) ? parsed : [];
+      if (Array.isArray(parsed)) entries = parsed;
     } catch {
-      return [];
+      // JSON hỏng → entries rỗng, cảnh báo bên dưới.
     }
   } else {
     entries = value
@@ -98,7 +98,14 @@ export function parseRadarTelegramTargets(
       .filter(Boolean);
   }
 
-  return normalizeRadarTelegramTargets(entries);
+  const targets = normalizeRadarTelegramTargets(entries);
+  if (targets.length === 0) {
+    console.warn(
+      `[RADAR-TG] ${RADAR_TELEGRAM_TARGETS_ENV} có giá trị nhưng không có chatId hợp lệ; bỏ qua. ` +
+        `Dùng dạng [{"chatId":"-1001234567890"}] hoặc -1001234567890[:threadId].`
+    );
+  }
+  return targets;
 }
 
 /**

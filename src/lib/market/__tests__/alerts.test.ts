@@ -441,10 +441,32 @@ describe("parseRadarTelegramTargets", () => {
     ).toEqual([{ chatId: "-1", threadId: 3 }]);
   });
 
-  it("rỗng hoặc JSON hỏng → tắt Telegram, không throw", () => {
+  it("rỗng → tắt Telegram, không throw", () => {
     expect(parseRadarTelegramTargets("")).toEqual([]);
     expect(parseRadarTelegramTargets(undefined)).toEqual([]);
-    expect(parseRadarTelegramTargets("[not json")).toEqual([]);
+  });
+
+  it("có giá trị nhưng không có chatId hợp lệ → cảnh báo, không im lặng", () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // Đúng lỗi placeholder '-100...' trên VPS: không có chatId số hợp lệ.
+      expect(
+        parseRadarTelegramTargets(JSON.stringify([{ chatId: "-100...", label: "public" }]))
+      ).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0][0])).toContain("RADAR_TELEGRAM_TARGETS");
+      expect(String(warn.mock.calls[0][0])).toContain("chatId hợp lệ");
+
+      expect(parseRadarTelegramTargets("[not json")).toEqual([]);
+      expect(parseRadarTelegramTargets("admin, -100...")).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(3);
+
+      parseRadarTelegramTargets("");
+      parseRadarTelegramTargets(undefined);
+      expect(warn).toHaveBeenCalledTimes(3);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
