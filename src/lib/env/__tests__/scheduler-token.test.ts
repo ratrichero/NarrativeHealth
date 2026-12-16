@@ -4,10 +4,12 @@ import type { NextRequest } from "next/server";
 // session là đủ cho logic phân quyền ở đây.
 jest.mock("@/lib/auth/session", () => ({
   SESSION_COOKIE: "nhd_session",
-  verifySession: jest.fn(),
+}));
+jest.mock("@/lib/auth/guard", () => ({
+  verifySessionStrict: jest.fn(),
 }));
 
-import { verifySession } from "@/lib/auth/session";
+import { verifySessionStrict } from "@/lib/auth/guard";
 import {
   authorizeSchedulerRequest,
   SCHEDULER_CATALYST_TOKEN_VAR,
@@ -16,7 +18,7 @@ import {
   schedulerTokensMatch,
 } from "../scheduler-token";
 
-const verifySessionMock = verifySession as unknown as jest.Mock;
+const verifySessionStrictMock = verifySessionStrict as unknown as jest.Mock;
 
 function requestWith(headers: Record<string, string>, cookie?: string): NextRequest {
   return {
@@ -36,8 +38,8 @@ const ENV_KEYS = [
 const original = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
 
 beforeEach(() => {
-  verifySessionMock.mockReset();
-  verifySessionMock.mockResolvedValue(null);
+  verifySessionStrictMock.mockReset();
+  verifySessionStrictMock.mockResolvedValue(null);
 });
 
 afterEach(() => {
@@ -91,19 +93,39 @@ describe("authorizeSchedulerRequest", () => {
     if (!result.ok) expect(result.error).toContain(SCHEDULER_REFRESH_TOKEN_VAR);
   });
 
-  it("admin session được qua (nút Refresh Data của admin)", async () => {
+  it("admin session hợp lệ được qua (nút Refresh Data của admin)", async () => {
     delete process.env[SCHEDULER_REFRESH_TOKEN_VAR];
     process.env.APP_ENV = "production";
-    verifySessionMock.mockResolvedValue({ sub: "admin" });
+    verifySessionStrictMock.mockResolvedValue({ sub: "admin", username: "admin" });
 
     const result = await authorizeSchedulerRequest(requestWith({}, "cookie-value"));
     expect(result).toEqual({ ok: true, via: "admin-session" });
+    expect(verifySessionStrictMock).toHaveBeenCalledWith("cookie-value");
+  });
+
+  it("admin session đã bị thu hồi (verifySessionStrict trả null) → 401", async () => {
+    delete process.env[SCHEDULER_REFRESH_TOKEN_VAR];
+    process.env.APP_ENV = "production";
+    verifySessionStrictMock.mockResolvedValue(null);
+
+    const result = await authorizeSchedulerRequest(requestWith({}, "revoked-cookie"));
+    expect(result.ok).toBe(false);
+    expect(verifySessionStrictMock).toHaveBeenCalledWith("revoked-cookie");
+  });
+
+  it("lỗi DB khi kiểm phiên admin → 401 (fail-closed)", async () => {
+    delete process.env[SCHEDULER_REFRESH_TOKEN_VAR];
+    process.env.APP_ENV = "production";
+    verifySessionStrictMock.mockRejectedValue(new Error("db down"));
+
+    const result = await authorizeSchedulerRequest(requestWith({}, "cookie-value"));
+    expect(result.ok).toBe(false);
   });
 
   it("phiên user thường không được qua dù APP_ENV=production (chỉ admin)", async () => {
     process.env[SCHEDULER_REFRESH_TOKEN_VAR] = "secret-token";
     process.env.APP_ENV = "production";
-    verifySessionMock.mockResolvedValue({ sub: "user" });
+    verifySessionStrictMock.mockResolvedValue({ sub: "user", username: "user" });
 
     const result = await authorizeSchedulerRequest(requestWith({}, "user-cookie"));
     expect(result.ok).toBe(false);

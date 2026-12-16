@@ -693,7 +693,8 @@ export async function POST(
     await db
       .update(schedulerLogs)
       .set({
-        status: errors.length > 0 ? "COMPLETED" : "COMPLETED",
+        // Chạy xong pipeline là COMPLETED; lỗi từng coin nằm ở details.
+        status: "COMPLETED",
         completedAt: new Date(),
         duration,
         recordsProcessed: coinsProcessed,

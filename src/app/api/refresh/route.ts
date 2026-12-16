@@ -43,18 +43,28 @@ import { ruleEngineService } from "@/lib/services/rule-engine.service";
 import { snapshotService } from "@/lib/services/snapshot.service";
 import { evaluateKlineObservationQualityBatch } from "@/lib/p6/ingestion/kline-quality-batch-hook";
 import { processSingleCoin } from "@/lib/p6/refresh/coin-processor";
-import { pMap } from "@/lib/utils/p-map";
 import { calculateWeightedNarrativeHealth, type CoinHealthData } from "@/lib/scoring/narrative-health";
 import { KlineData } from "@/lib/technical-analysis/types";
 import { runSnapshotGeneration, type NarrativeMembershipData } from "@/lib/p6/snapshot/service";
 import { SNAPSHOT_V1_VERSION } from "@/lib/p6/snapshot/types";
-import type { CoinSnapshotInput } from "@/lib/p6/snapshot/types";
+import {
+  REFRESH_COIN_CONCURRENCY,
+  runCoinProcessingStep,
+} from "@/lib/refresh/steps/coin-processing";
+import {
+  buildGlobalSourceStatusRows,
+  buildRefreshCompletionDetails,
+} from "@/lib/refresh/steps/finalize";
+import {
+  runP3PostRefreshStep,
+  runP5PostRefreshStep,
+} from "@/lib/refresh/steps/post-refresh";
+import { buildCoinSnapshotInputs } from "@/lib/refresh/steps/snapshot";
 import { runtimeGuardResponse } from "@/lib/env/route-guard";
 import { evaluateRequestGuard } from "@/lib/env/runtime-guard";
 import { authorizeSchedulerRequest, schedulerUnauthorized } from "@/lib/env/scheduler-token";
 import {
   buildDerivativeDegradedMessage,
-  evaluateDerivativeCoverage,
   shouldSkipPublishing,
   summarizeCoverage,
 } from "@/lib/p6/ingestion/source-degradation";
@@ -262,9 +272,6 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    let coinsProcessed = 0;
-    let errors: string[] = [];
-
     // Collect CoinGecko data for FDV only
     const coingeckoIds = activeCoins
       .filter((c) => c.coingeckoId)
@@ -283,55 +290,24 @@ export async function POST(request: NextRequest) {
     }
 
     // P6-PERF-03: Process all coins in parallel with bounded concurrency.
-    // Each coin is fully independent — no cross-coin dependencies exist.
-    // Concurrency limit of 6 keeps Binance API calls well within rate limits
-    // (6 concurrent × 5 API calls = 30 requests, vs 1200/min limit).
-    const coinStartTime = Date.now();
-    const COIN_CONCURRENCY = 6;
-
-    const coinResults = await pMap(
-      activeCoins,
-      async (coin) => {
-        return processSingleCoin(coin, {
-          today,
-          yesterday,
-          healthWeights,
-          confidenceWeights,
-          activeVersion,
-          featureVersion,
-          p6FeatureVersion,
-          coingeckoData,
-        });
-      },
-      { concurrency: COIN_CONCURRENCY },
-    );
-
-    // Aggregate coin processing results
-    const coinProcessingDuration = Math.round((Date.now() - coinStartTime) / 1000);
-    for (const result of coinResults) {
-      if (result.success) {
-        coinsProcessed++;
-      } else {
-        errors.push(`${result.symbol}: ${result.error || "Unknown error"}`);
-      }
-    }
-    console.log(`[P6-PERF-03] Coin processing: ${coinsProcessed}/${activeCoins.length} succeeded in ${coinProcessingDuration}s (concurrency=${COIN_CONCURRENCY})`);
-
-    // DATA-QUALITY GATE (per run): nếu coin có futures symbol nhưng không
-    // coin nào lấy được OI/funding, derivative 50 chỉ là fallback của sự cố
-    // nguồn — không phải trạng thái trung tính thật. Ghi cờ degraded vào
-    // source_status + scheduler_logs và (khi nguồn chết hoàn toàn) bỏ Square
-    // pipeline thay vì đăng bài dựa trên dữ liệu suy giảm.
-    const derivativeCoverage = evaluateDerivativeCoverage(
-      coinResults.map((result) => ({
-        symbol: result.symbol,
-        futuresConfigured: result.futuresConfigured,
-        futuresOk: result.futuresOk,
-      }))
-    );
-    if (derivativeCoverage.degraded) {
-      console.warn(`[DATA-QUALITY] ${buildDerivativeDegradedMessage(derivativeCoverage)}`);
-    }
+    // Bước này được tách ra `steps/coin-processing.ts` để test riêng phần
+    // tổng hợp kết quả + data-quality gate.
+    const { coinsProcessed, errors, derivativeCoverage } =
+      await runCoinProcessingStep({
+        activeCoins,
+        concurrency: REFRESH_COIN_CONCURRENCY,
+        processCoin: (coin) =>
+          processSingleCoin(coin, {
+            today,
+            yesterday,
+            healthWeights,
+            confidenceWeights,
+            activeVersion,
+            featureVersion,
+            p6FeatureVersion,
+            coingeckoData,
+          }),
+      });
 
     // Calculate narrative health scores
     const activeNarratives = await db
@@ -480,86 +456,24 @@ export async function POST(request: NextRequest) {
     // -----------------------------------------------------------------------
     // P3-15: Post-Refresh P3 Execution Loop (additive — non-blocking)
     // -----------------------------------------------------------------------
-    // Refresh was previously the only recurring trigger for downstream layers
-    // (P6 snapshots, P5 decisions) but never ran P3 itself — P3 artifacts were
-    // only produced by the manual admin route, so P4/P5 progressively consumed
-    // stale intelligence. The execution loop is idempotent (a persisted window
-    // identity is skipped, never re-executed), 7D/observed, per-narrative
-    // error-isolated, and its failure never breaks the refresh.
-    try {
-      const { runP3ExecutionLoop } = await import("@/lib/p3/execution-loop");
-      const p3Result = await runP3ExecutionLoop();
-      console.log(
-        `[P3] Post-refresh execution loop: executed=${p3Result.executed} skipped=${p3Result.skipped} notEligible=${p3Result.notEligible} failed=${p3Result.failed} window=${p3Result.window}`
-      );
-      if (p3Result.failed > 0) {
-        const reasons = p3Result.outcomes
-          .filter((outcome) => outcome.action === "failed")
-          .map((outcome) => `narrative ${outcome.narrativeId}: ${outcome.error ?? "unknown"}`)
-          .join(" | ");
-        console.warn(`[P3] Post-refresh failed reasons: ${reasons}`);
-      }
-    } catch (error) {
-      // P3 execution failure must never break refresh
-      console.error("[P3] Post-refresh execution loop failed (non-blocking):", error);
-    }
+    await runP3PostRefreshStep({
+      runP3ExecutionLoop: async () =>
+        (await import("@/lib/p3/execution-loop")).runP3ExecutionLoop(),
+    });
 
     // -----------------------------------------------------------------------
     // P5-11: Post-Refresh Decision Pipeline (additive — non-blocking)
     // -----------------------------------------------------------------------
-    // After P3 artifacts were refreshed above, run the frozen P5 pipeline for
-    // each narrative. P5 consumes P4 → produces decision artifacts persisted to
-    // p5_decision_records. Each narrative is independently error-isolated; a
-    // failure in one narrative never prevents others from processing.
     try {
       const { P5RuntimeAdapter } = await import("@/lib/p5/integration");
       const { pgDecisionProducer } = await import("@/lib/p5/producer/production");
       const { getP4DecisionSupport } = await import("@/lib/p4/service");
 
-      const p5Adapter = new P5RuntimeAdapter(pgDecisionProducer);
-      let p5SuccessCount = 0;
-      let p5FailCount = 0;
-      let p5SkippedCount = 0;
-      let p5DegradedSkipCount = 0;
-
-      for (const narrative of activeNarratives) {
-        try {
-          // P4 is read-time derived from P3 — compute it now for P5
-          const p4Snapshot = await getP4DecisionSupport(narrative.id);
-          if (!p4Snapshot) {
-            p5SkippedCount++;
-            continue; // No P4 data available — P5 cannot evaluate
-          }
-
-          // P5-11 freshness gate (operational, caller-level): a NO_EVIDENCE /
-          // ERROR / DEGRADED P4 view means the narrative state could not be
-          // established from valid P3 evidence (stale artifact, insufficient
-          // history, unavailable inputs). Persisting a decision on top of it
-          // would freeze a decision made without current data. Skipping is
-          // explicit and counted — the ABSENT read model (NO_DECISION_RECORD)
-          // remains the visible outcome, which never conflates with NO_ACTION.
-          if (p4Snapshot.status !== "OK") {
-            p5DegradedSkipCount++;
-            console.log(
-              `[P5] Skipping narrative ${narrative.id}: P4 status=${p4Snapshot.status} (asOf ${p4Snapshot.asOf})`
-            );
-            continue;
-          }
-
-          const result = await p5Adapter.evaluate(narrative.id, p4Snapshot);
-          if (result.error) {
-            p5FailCount++;
-            console.error(`[P5] Decision pipeline failed for narrative ${narrative.id}: ${result.error.stage} — ${result.error.message}`);
-          } else {
-            p5SuccessCount++;
-          }
-        } catch (error) {
-          p5FailCount++;
-          console.error(`[P5] Unexpected error for narrative ${narrative.id}:`, error);
-        }
-      }
-
-      console.log(`[P5] Post-refresh pipeline: success=${p5SuccessCount} failed=${p5FailCount} skipped=${p5SkippedCount} degradedSkip=${p5DegradedSkipCount}`);
+      await runP5PostRefreshStep({
+        activeNarratives,
+        getP4DecisionSupport,
+        p5Adapter: new P5RuntimeAdapter(pgDecisionProducer),
+      });
     } catch (error) {
       // P5 pipeline failure must never break refresh
       console.error("[P5] Post-refresh pipeline initialization failed (non-blocking):", error);
@@ -570,107 +484,46 @@ export async function POST(request: NextRequest) {
     // Update global source status (coinId IS NULL for dashboard display)
     // NOTE: Only global refresh updates global source status
     // Coin/narrative refresh do NOT overwrite global status to avoid confusion
-    const globalBinanceSpotOk = activeCoins.some(c => c.binanceSpotSymbol);
-    const globalCoingeckoOk = activeCoins.some(c => c.coingeckoId);
+    const sourceStatusRows = buildGlobalSourceStatusRows({
+      activeCoins,
+      coinsProcessed,
+      derivativeCoverage,
+    });
 
     // UPSERT theo partial unique index (source WHERE coin_id IS NULL) — thay
     // cho delete-then-insert vốn tạo dòng trùng khi hai lượt chạy song song.
-    await db
-      .insert(sourceStatus)
-      .values({
-        source: "binance_spot",
-        coinId: null,
-        status: globalBinanceSpotOk ? "OK" : "FAILED",
-        lastAttempt: new Date(),
-        lastSuccess: globalBinanceSpotOk ? new Date() : null,
-        recordsCollected: coinsProcessed,
-      })
-      .onConflictDoUpdate({
-        target: [sourceStatus.source],
-        targetWhere: sql`${sourceStatus.coinId} IS NULL`,
-        set: {
-          status: globalBinanceSpotOk ? "OK" : "FAILED",
-          lastAttempt: new Date(),
-          lastSuccess: globalBinanceSpotOk ? new Date() : null,
-          recordsCollected: coinsProcessed,
-          errorMessage: null,
-        },
-      });
-
-    // Nguồn futures: trước đây status chỉ dựa việc coin *có cấu hình* symbol
-    // → luôn OK dù không lấy được OI/funding nào. Nay dùng coverage thật.
-    const futuresStatus = derivativeCoverage.blocked
-      ? "FAILED"
-      : derivativeCoverage.degraded
-        ? "PARTIAL"
-        : "OK";
-
-    const futuresErrorMessage = derivativeCoverage.degraded
-      ? buildDerivativeDegradedMessage(derivativeCoverage)
-      : null;
-
-    await db
-      .insert(sourceStatus)
-      .values({
-        source: "binance_futures",
-        coinId: null,
-        status: futuresStatus,
-        lastAttempt: new Date(),
-        lastSuccess: futuresStatus === "OK" ? new Date() : null,
-        recordsCollected: derivativeCoverage.ok,
-        errorMessage: futuresErrorMessage,
-      })
-      .onConflictDoUpdate({
-        target: [sourceStatus.source],
-        targetWhere: sql`${sourceStatus.coinId} IS NULL`,
-        set: {
-          status: futuresStatus,
-          lastAttempt: new Date(),
-          lastSuccess: futuresStatus === "OK" ? new Date() : null,
-          recordsCollected: derivativeCoverage.ok,
-          errorMessage: futuresErrorMessage,
-        },
-      });
-
-    await db
-      .insert(sourceStatus)
-      .values({
-        source: "coingecko",
-        coinId: null,
-        status: globalCoingeckoOk ? "OK" : "FAILED",
-        lastAttempt: new Date(),
-        lastSuccess: globalCoingeckoOk ? new Date() : null,
-        recordsCollected: coinsProcessed,
-      })
-      .onConflictDoUpdate({
-        target: [sourceStatus.source],
-        targetWhere: sql`${sourceStatus.coinId} IS NULL`,
-        set: {
-          status: globalCoingeckoOk ? "OK" : "FAILED",
-          lastAttempt: new Date(),
-          lastSuccess: globalCoingeckoOk ? new Date() : null,
-          recordsCollected: coinsProcessed,
-          errorMessage: null,
-        },
-      });
+    for (const row of sourceStatusRows) {
+      await db
+        .insert(sourceStatus)
+        .values({ coinId: null, ...row })
+        .onConflictDoUpdate({
+          target: [sourceStatus.source],
+          targetWhere: sql`${sourceStatus.coinId} IS NULL`,
+          set: {
+            status: row.status,
+            lastAttempt: row.lastAttempt,
+            lastSuccess: row.lastSuccess,
+            recordsCollected: row.recordsCollected,
+            errorMessage: row.errorMessage,
+          },
+        });
+    }
 
     // Update scheduler log — include INDICATOR diagnostic summary for production visibility
     await db
       .update(schedulerLogs)
       .set({
-        status: errors.length > 0 ? "COMPLETED" : "COMPLETED",
+        // Chạy xong pipeline là COMPLETED; lỗi từng coin nằm ở details.errors
+        // để heartbeat/ops không báo stalled giả khi có lỗi lẻ.
+        status: "COMPLETED",
         completedAt: new Date(),
         duration,
         recordsProcessed: coinsProcessed,
-        details: {
+        details: buildRefreshCompletionDetails({
           errors,
-          scope: "global",
-          indicator: {
-            businessDate: today,
-            note: "Indicator tracking moved into per-coin processor (P6-PERF-03)",
-          },
-          dataQuality: summarizeCoverage(derivativeCoverage),
-        },
+          businessDate: today,
+          derivativeCoverage,
+        }),
       })
       .where(eq(schedulerLogs.id, logEntry.id));
 
@@ -751,37 +604,7 @@ export async function POST(request: NextRequest) {
         .where(eq(features.date, today));
 
       // Build CoinSnapshotInput[] from persisted feature records
-      const coinSnapshotInputs: CoinSnapshotInput[] = todayFeatures.map((f) => ({
-        entity_id: f.coinId,
-        health_score: 0, // Will be computed from dimension scores below
-        trend_score: f.trendScore,
-        volume_score: f.volumeScore,
-        momentum_score: f.momentumScore,
-        derivative_score: f.derivativeScore,
-        confidence_score: f.confidenceScore,
-        data_completeness: f.dataCompleteness,
-        feature_record_id: f.id,
-        // feature_version_id references p6_feature_versions, not feature_versions
-        // p6_feature_versions may be empty; pass null to avoid FK violation (23503)
-        feature_version_id: null,
-        feature_algorithm_version: SNAPSHOT_V1_VERSION.algorithm_version,
-        feature_parameter_version: SNAPSHOT_V1_VERSION.parameter_version,
-        feature_schema_version: SNAPSHOT_V1_VERSION.schema_version,
-        feature_config_hash: SNAPSHOT_V1_VERSION.config_hash,
-        quality_metadata: null,
-        freshness_metadata: null,
-        feature_provenance: null,
-      }));
-
-      // Compute health_score from dimension scores (PD-03B-10: pass-through)
-      for (const input of coinSnapshotInputs) {
-        const scores = [input.trend_score, input.volume_score, input.momentum_score, input.derivative_score].filter(
-          (s): s is number => s !== null
-        );
-        input.health_score = scores.length > 0
-          ? Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 100) / 100
-          : 50; // SNAPSHOT_NEUTRAL_SCORE
-      }
+      const coinSnapshotInputs = buildCoinSnapshotInputs(todayFeatures, SNAPSHOT_V1_VERSION);
 
       // Build NarrativeMembershipData from live coin_narratives (PD-03B-14)
       const activeNarrativesForSnapshot = await db

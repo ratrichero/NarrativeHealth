@@ -14,7 +14,9 @@
  *   1. `X-Scheduler-Token` khớp token tương ứng — FastAPI scheduler
  *      (`SCHEDULER_REFRESH_TOKEN` / `SCHEDULER_MOVERS_TOKEN`, timing-safe,
  *      cùng pattern `SCHEDULER_CATALYST_TOKEN`).
- *   2. Admin session cookie — thao tác tay từ UI admin.
+ *   2. Admin session cookie — thao tác tay từ UI admin; kiểm thêm trạng thái
+ *      phiên trong DB (`verifySessionStrict`) để phiên đã bị thu hồi không dùng
+ *      được nữa.
  *   3. `APP_ENV=development` — workflow ở máy dev; ENV-GUARD đã bắt buộc
  *      `DATABASE_URL` là DB dev/test trên loopback nên không chạm production.
  *
@@ -25,7 +27,8 @@
 
 import { timingSafeEqual } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
-import { SESSION_COOKIE, verifySession } from "@/lib/auth/session";
+import { SESSION_COOKIE } from "@/lib/auth/session";
+import { verifySessionStrict } from "@/lib/auth/guard";
 import { isDevelopmentAppEnv } from "./runtime-guard";
 
 export const SCHEDULER_REFRESH_TOKEN_VAR = "SCHEDULER_REFRESH_TOKEN";
@@ -62,7 +65,11 @@ export async function authorizeSchedulerRequest(
     return { ok: true, via: "token" };
   }
 
-  const session = await verifySession(request.cookies.get(SESSION_COOKIE)?.value).catch(() => null);
+  // AUTH-REVOKE: JWT hợp lệ chưa đủ — admin session phải còn active và khớp
+  // session_version trong DB. Lỗi/không xác định → fail-closed (không cho qua).
+  const session = await verifySessionStrict(request.cookies.get(SESSION_COOKIE)?.value).catch(
+    () => null
+  );
   if (session?.sub === "admin") return { ok: true, via: "admin-session" };
 
   if (isDevelopmentAppEnv(process.env.APP_ENV)) {

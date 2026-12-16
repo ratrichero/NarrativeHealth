@@ -9,6 +9,10 @@
 
 import { validateTestDatabaseUrl } from './test-setup';
 
+// Lần đầu require('@/db') phải transform schema TS lớn + mở pool; trên CI
+// chậm hơn 5 giây mặc định của Jest.
+jest.setTimeout(30_000);
+
 describe('P3 Integration Smoke Test', () => {
   describe('Safety Guard Validation', () => {
     test('test database safety guard rejects production URLs', () => {
@@ -55,4 +59,14 @@ describe('P3 Integration Smoke Test', () => {
       expect(result.rows[0].connected).toBe(1);
     });
   });
+});
+
+afterAll(async () => {
+  if (!process.env.TEST_DATABASE_URL) return;
+  try {
+    const { pool } = require('@/db');
+    await pool?.end?.();
+  } catch {
+    // Không có pool (test dừng trước khi import @/db) → không cần dọn.
+  }
 });

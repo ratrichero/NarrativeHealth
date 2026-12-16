@@ -205,7 +205,7 @@ curl -s -w '\n%{http_code}\n' -X POST http://127.0.0.1:3000/api/auth/login \
 ```
 
 Kỳ vọng: `a` = `{"ok":true,"scheduler":{"stalled":false,...},"radar":{"checked":true,...},"radarTelegramTargets":{"status":"valid",...}}`;
-trong đó `radarTelegramTargets.status` là `unset` (chưa đặt env), `valid`, `partial` (có cả target đúng lẫn sai) hoặc `invalid` (có giá trị nhưng không có chatId hợp lệ), kèm `warning` tương ứng;
+trong đó `radarTelegramTargets.status` là `unset` (chưa đặt env), `valid`, `partial` (có cả target đúng lẫn sai) hoặc `invalid` (có giá trị nhưng không có chatId hợp lệ), kèm `warning` tương ứng; `radarConfig.source` cho biết cấu hình Radar thực tế đến từ `db` hay `env`, và `radarConfig.telegramTargets` cho biết riêng nguồn (`db`/`env`) cùng số target hiệu lực — khi Admin ghim `telegramTargets` trong DB thì `radarTelegramTargets` (env fallback) có thể khác `radarConfig.telegramTargets`;
 `b` = `403`; `c` = `401`; `d` = `401`;
 `e` = `401` kèm `{"success":false,"error":"Sai tên đăng nhập hoặc mật khẩu."}`.
 

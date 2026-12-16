@@ -292,6 +292,11 @@ Ngoài ra: 6 nhóm out-of-scope có chủ đích (§5) và 6 điểm lệch tài
   là mock/fixture drift, không cần DB/mạng. Trước lần này: 25 fail / 75 pass (11 fail thuộc
   `preparation`). Trả nợ còn lại = task riêng sửa fixture/mock, sau đó bỏ `continue-on-error` và
   đưa 5 suite về job `test`.
+- **Đo lại 2026-12-16 (8 suite từng bị loại khỏi job `test`):** 6 suite còn đỏ —
+  `canonicalization`, `config-loading`, `membership`, `p3-10e-29-remediation`, `persistence`,
+  `rotation` — **6 suite / 119 test: 15 fail / 104 pass**; `preparation` và `oi-source-filter`
+  đã xanh và chạy trong job `test`. Cả 6 suite đỏ nằm trong job `p3-debt`; không suite nào bị
+  bỏ sót khỏi CI.
 
 ### W12 · P6-08 Historical Comparison — ĐÓNG (đã FROZEN)
 

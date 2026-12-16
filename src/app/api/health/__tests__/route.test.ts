@@ -30,7 +30,17 @@ jest.mock("@/lib/market/alert-outbox", () => ({
 jest.mock("@/lib/market/alert-stats", () => ({
   readRadarAlertStats: jest.fn(async () => null),
 }));
+jest.mock("@/lib/settings/radar-config", () => ({
+  readRadarRuntimeConfig: jest.fn(async () => ({
+    config: { telegramTargets: [] },
+    applied: [],
+    stored: {},
+    updatedAt: null,
+    updatedBy: null,
+  })),
+}));
 
+import { readRadarRuntimeConfig } from "@/lib/settings/radar-config";
 import { GET } from "../route";
 
 type Body = {
@@ -43,13 +53,34 @@ type Body = {
     invalidEntries: number;
     warning: string | null;
   };
+  radarConfig: {
+    checked: boolean;
+    source?: string;
+    updatedAt?: string | null;
+    overriddenFields?: string[];
+    telegramTargets?: { source: string; count: number };
+  };
 };
+
+const readConfigMock = readRadarRuntimeConfig as jest.MockedFunction<
+  typeof readRadarRuntimeConfig
+>;
+const configSnapshot = (overrides: Record<string, unknown> = {}) =>
+  ({
+    config: { telegramTargets: [] },
+    applied: [],
+    stored: {},
+    updatedAt: null,
+    updatedBy: null,
+    ...overrides,
+  }) as unknown as Awaited<ReturnType<typeof readRadarRuntimeConfig>>;
 
 describe("GET /api/health — trạng thái RADAR_TELEGRAM_TARGETS", () => {
   const original = process.env.RADAR_TELEGRAM_TARGETS;
 
   beforeEach(() => {
     delete process.env.RADAR_TELEGRAM_TARGETS;
+    readConfigMock.mockResolvedValue(configSnapshot());
   });
 
   afterEach(() => {
@@ -120,5 +151,67 @@ describe("GET /api/health — trạng thái RADAR_TELEGRAM_TARGETS", () => {
       invalidEntries: 0,
       warning: null,
     });
+  });
+
+  it("không có DB override → radarConfig source env", async () => {
+    process.env.RADAR_TELEGRAM_TARGETS = "-1006038857248";
+    readConfigMock.mockResolvedValue(
+      configSnapshot({
+        config: { telegramTargets: [{ chatId: "-1006038857248" }] },
+      })
+    );
+    const response = await GET();
+    const body = (await response.json()) as Body;
+
+    expect(body.radarConfig).toEqual({
+      checked: true,
+      source: "env",
+      updatedAt: null,
+      overriddenFields: [],
+      telegramTargets: { source: "env", count: 1 },
+    });
+  });
+
+  it("Admin ghim telegramTargets trong DB → radarConfig source db dù env unset", async () => {
+    readConfigMock.mockResolvedValue(
+      configSnapshot({
+        config: { telegramTargets: [{ chatId: "-1006038857248", label: "db" }] },
+        applied: ["telegramTargets"],
+        updatedAt: "2026-12-16T06:00:00.000Z",
+      })
+    );
+    const response = await GET();
+    const body = (await response.json()) as Body;
+
+    expect(body.radarTelegramTargets.status).toBe("unset");
+    expect(body.radarConfig).toEqual({
+      checked: true,
+      source: "db",
+      updatedAt: "2026-12-16T06:00:00.000Z",
+      overriddenFields: ["telegramTargets"],
+      telegramTargets: { source: "db", count: 1 },
+    });
+  });
+
+  it("DB ghi đè telegramTargets bằng mảng rỗng → source db, count 0 dù env có target", async () => {
+    process.env.RADAR_TELEGRAM_TARGETS = "-1006038857248";
+    readConfigMock.mockResolvedValue(
+      configSnapshot({ applied: ["telegramTargets"], updatedAt: "2026-12-16T06:00:00.000Z" })
+    );
+    const response = await GET();
+    const body = (await response.json()) as Body;
+
+    expect(body.radarTelegramTargets.status).toBe("valid");
+    expect(body.radarConfig.telegramTargets).toEqual({ source: "db", count: 0 });
+  });
+
+  it("không đọc được runtime config → checked false, health vẫn 200", async () => {
+    readConfigMock.mockRejectedValue(new Error("db down"));
+    const response = await GET();
+    const body = (await response.json()) as Body;
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.radarConfig).toEqual({ checked: false });
   });
 });

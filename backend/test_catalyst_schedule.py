@@ -8,7 +8,7 @@ Chạy: python3 -m unittest backend.test_catalyst_schedule
 """
 import unittest
 
-from backend.scheduler import resolve_catalyst_schedule
+from backend.scheduler import resolve_scheduler_intervals
 
 
 def schedule(**overrides):
@@ -19,7 +19,7 @@ def schedule(**overrides):
         "schedulerUnlocksMinutes": 60,
     }
     values.update(overrides)
-    return resolve_catalyst_schedule(values)
+    return resolve_scheduler_intervals(values)
 
 
 class ResolveCatalystScheduleTest(unittest.TestCase):
@@ -41,7 +41,10 @@ class ResolveCatalystScheduleTest(unittest.TestCase):
     def test_scheduler_disabled_keeps_intervals_but_removes_all_jobs(self):
         enabled, intervals = schedule(schedulerEnabled=False)
         self.assertFalse(enabled)
-        self.assertEqual(intervals, {"announcements": 5, "news": 15, "unlocks": 60})
+        self.assertEqual(
+            {key: intervals[key] for key in ("announcements", "news", "unlocks")},
+            {"announcements": 5, "news": 15, "unlocks": 60},
+        )
 
     def test_missing_or_broken_value_falls_back_to_env_default(self):
         _, intervals = schedule(schedulerAnnouncementsMinutes=None)

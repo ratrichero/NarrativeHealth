@@ -43,6 +43,7 @@ async function main() {
     .sort();
 
   let ran = 0;
+  let failed = 0;
   for (const file of files) {
     const sql = readFileSync(join(dir, file), "utf8");
     const hash = createHash("sha256").update(sql).digest("hex");
@@ -61,6 +62,7 @@ async function main() {
       console.log(appliedMap.has(file) ? "re-applied (changed)" : "applied");
       ran++;
     } catch (e) {
+      failed++;
       console.log("ERROR");
       console.error(`    ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`);
       // Continue: one bad statement must not block the remaining files.
@@ -69,6 +71,9 @@ async function main() {
 
   if (ran === 0) console.log("  all migrations up to date");
   else console.log(`  ${ran} migration file(s) applied`);
+  if (failed > 0) {
+    throw new Error(`${failed} migration file(s) failed`);
+  }
 }
 
 main()

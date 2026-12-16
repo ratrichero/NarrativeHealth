@@ -1,19 +1,21 @@
 name: CI
 
-# CI toàn repo: typecheck + lint + jest. Không cần DB/network thật — mọi suite
-# phải mock `@/db`; DATABASE_URL chỉ để module `@/db` import được (không kết nối).
+# CI toàn repo: typecheck + lint + jest + Python backend + integration Postgres.
+# Các job unit không cần DB/network thật — mọi suite phải mock `@/db`;
+# DATABASE_URL chỉ để module `@/db` import được (không kết nối).
 #
-# NỢ KỸ THUẬT P3 (W11 — docs/OPEN-WORK-REGISTER.md): 6 suite từng đỏ, đo lại
-# 2026-11-24 (6 suite / 100 test): 14 fail, 86 pass.
-#   - preparation           : ĐÃ XANH — mock @/db bằng fixture (không cần Postgres)
-#   - membership           : mock @/db thiếu `select` ngoài transaction (mock drift)
-#   - oi-source-filter      : mock chain select trả non-iterable (mock drift)
-#   - p3-10e-29-remediation : fixture Regime kỳ vọng VALID, kernel trả AMBIGUOUS
-#   - persistence           : mock `tx.insert().values()` thiếu onConflictDoUpdate
-#   - rotation              : fixture RS normalization (kỳ vọng 0–100, kernel trả 49.5)
-# 5 suite còn đỏ đều là lệch fixture/mock, không cần DB/mạng và không phải hồi quy
-# production. Chúng được tách sang job `p3-debt` với continue-on-error để không chặn
-# merge, nhưng vẫn chạy và hiện log trên mọi push/PR. Không "sửa" bằng cách nới assert;
+# NỢ KỸ THUẬT P3 (W11 — docs/OPEN-WORK-REGISTER.md): đo lại 2026-12-16 trên
+# 6 suite còn đỏ: 119 test — 15 fail, 104 pass (lệch fixture/mock, không cần
+# DB/mạng). Danh sách suite đỏ:
+#   - canonicalization
+#   - config-loading
+#   - membership
+#   - p3-10e-29-remediation
+#   - persistence
+#   - rotation
+# Hai suite `preparation` và `oi-source-filter` đã xanh và chạy trong job `test`.
+# 6 suite còn đỏ chạy ở job `p3-debt` với continue-on-error để không chặn merge,
+# nhưng vẫn chạy và hiện log trên mọi push/PR. Không "sửa" bằng cách nới assert;
 # trả nợ = task riêng cập nhật fixture theo semantics kernel đã freeze.
 
 on:
@@ -78,6 +80,25 @@ jobs:
           node-version: 22
       - run: npm run check:env-drift
 
+  python:
+    name: Python backend (compile, import smoke, unittest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Compile backend
+        run: python -m compileall -q backend
+      - name: Import smoke
+        run: python -c "import backend.main, backend.scheduler, backend.config"
+      - name: Unit tests
+        run: python -m unittest backend.test_catalyst_schedule backend.test_snapshot_anchor
+
   test:
     name: Jest (toàn repo, trừ nợ P3)
     runs-on: ubuntu-latest
@@ -89,7 +110,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --no-audit --no-fund
-      # Loại đúng 6 suite nợ P3 (job riêng bên dưới); mọi suite khác phải xanh.
+      # Loại đúng 6 suite nợ P3 đỏ (job `p3-debt` bên dưới); mọi suite khác phải
+      # xanh. `preparation` và `oi-source-filter` đã xanh nên chạy tại đây.
       # Giữ cả `operate-02-reliability` (suite live DB/provider, chỉ chạy qua `test:live`)
       # vì CLI override thay thế testPathIgnorePatterns trong jest.config.js.
       - name: Jest
@@ -97,15 +119,15 @@ jobs:
           npx jest --silent --maxWorkers=2 \
             --testPathIgnorePatterns '/node_modules/' 'operate-02-reliability' \
             '/src/lib/p3/__tests__/integration' \
-            '/src/lib/p3/__tests__/(canonicalization|config-loading|membership|oi-source-filter|p3-10e-29-remediation|persistence|preparation|rotation)\.test\.ts$'
+            '/src/lib/p3/__tests__/(canonicalization|config-loading|membership|p3-10e-29-remediation|persistence|rotation)\.test\.ts$'
 
   p3-debt:
-    name: Nợ kỹ thuật P3 — 5 suite đỏ + preparation (không chặn CI)
+    name: Nợ kỹ thuật P3 — 6 suite đỏ (không chặn CI)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # W11: 14 fail/100 test, toàn bộ thuộc 5 suite fixture/mock drift; `preparation`
-    # đã xanh nhờ mock @/db (không cần Postgres). Mục tiêu là quan sát, không phải
-    # PASS. Khi trả nợ xong: bỏ continue-on-error và đưa các suite về job `test`.
+    # W11: đo 2026-12-16 — 6 suite / 119 test: 15 fail, 104 pass, toàn bộ thuộc
+    # fixture/mock drift. Mục tiêu là quan sát, không phải PASS. Khi trả nợ xong:
+    # bỏ continue-on-error và đưa các suite về job `test`.
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
@@ -114,12 +136,47 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - name: Jest — 5 suite nợ P3 (expected đỏ) + preparation (phải xanh)
+      - name: Jest — 6 suite nợ P3 (expected đỏ)
         run: |
           npx jest --runTestsByPath --silent --maxWorkers=1 \
+            src/lib/p3/__tests__/canonicalization.test.ts \
+            src/lib/p3/__tests__/config-loading.test.ts \
             src/lib/p3/__tests__/membership.test.ts \
-            src/lib/p3/__tests__/oi-source-filter.test.ts \
             src/lib/p3/__tests__/p3-10e-29-remediation.test.ts \
             src/lib/p3/__tests__/persistence.test.ts \
-            src/lib/p3/__tests__/preparation.test.ts \
             src/lib/p3/__tests__/rotation.test.ts
+
+  integration-db:
+    name: Integration (PostgreSQL 15)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: narrative_health_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/narrative_health_test
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/narrative_health_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Push schema to test DB
+        run: npm run test:db:push -- --force
+      - name: Apply raw SQL migrations to test DB
+        run: npx tsx scripts/migrate-raw.ts
+      - name: P3 integration smoke
+        run: npm run test:integration

@@ -14,6 +14,7 @@ import {
   type RadarAlertStats,
 } from "@/lib/market/alert-stats";
 import { readRadarTelegramTargetsEnvStatus } from "@/lib/settings/radar-telegram-targets";
+import { readRadarRuntimeConfig } from "@/lib/settings/radar-config";
 
 export const dynamic = "force-dynamic";
 
@@ -78,12 +79,43 @@ export async function GET() {
     );
   }
 
-  // Trạng thái env target Telegram Radar: phát hiện cấu hình thiếu/sai hoặc
-  // trộn target đúng và sai mà không cần đọc log hay lộ chatId.
+  // Trạng thái env target Telegram Radar: chỉ phản ánh env fallback, dùng để
+  // phát hiện cấu hình thiếu/sai mà không cần đọc log hay lộ chatId.
   const radarTelegramTargets = readRadarTelegramTargetsEnvStatus();
 
+  // Nguồn cấu hình Radar thực tế (DB > env > default). Field này giúp phân
+  // biệt env fallback với giá trị Admin đã ghi đè trong app_settings, đặc biệt
+  // khi telegramTargets trong DB ghi đè RADAR_TELEGRAM_TARGETS.
+  let radarConfig:
+    | {
+        checked: true;
+        source: "db" | "env";
+        updatedAt: string | null;
+        overriddenFields: string[];
+        telegramTargets: { source: "db" | "env"; count: number };
+      }
+    | { checked: false } = { checked: false };
+  try {
+    const snapshot = await readRadarRuntimeConfig();
+    radarConfig = {
+      checked: true,
+      source: snapshot.applied.length > 0 ? "db" : "env",
+      updatedAt: snapshot.updatedAt,
+      overriddenFields: snapshot.applied.map(String),
+      telegramTargets: {
+        source: snapshot.applied.includes("telegramTargets") ? "db" : "env",
+        count: snapshot.config.telegramTargets.length,
+      },
+    };
+  } catch (error) {
+    console.warn(
+      "[RADAR-CONFIG] không đọc được nguồn cấu hình Radar:",
+      error instanceof Error ? error.message : String(error)
+    );
+  }
+
   return Response.json(
-    { ok: true, scheduler, radar, radarTelegramTargets },
+    { ok: true, scheduler, radar, radarTelegramTargets, radarConfig },
     { headers: { "cache-control": "no-store" } }
   );
 }
