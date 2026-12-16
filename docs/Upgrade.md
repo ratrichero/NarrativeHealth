@@ -1,5 +1,20 @@
 # Tóm tắt Nâng cấp & Thay đổi
 
+## Scheduler stalled 28/11–14/12 — nguyên nhân và cảnh báo kéo dài (2026-12-16)
+
+- **Nguyên nhân:** PM2 restart `fastapi-backend` lúc 03:22 UTC ngày 27/11 sau deploy. Từ bản đó
+  `backend/main.py` đọc `PRODUCTION_ALLOWED_HOSTS` bằng `os.getenv`, trong khi pydantic Settings chỉ
+  nạp `.env` vào model nên `os.getenv` rỗng. Log FastAPI ghi
+  `[ENV-GUARD] Scheduler disabled — PRODUCTION_ALLOWED_HOSTS is empty`; scheduler không start,
+  nên `scheduler_logs` trống tới 10/12. Sửa ở `b475813f` (đọc qua Settings) + `feeaf8ab` (tìm `.env`
+  theo repo thay vì cwd). Từ 10/12 scheduler chạy lại nhưng các lượt refresh `FAILED` do 401 thiếu
+  token; token được set và lượt `COMPLETED` đầu tiên sau gap là 15/12.
+- **Cảnh báo stalled kéo dài:** `scheduler` trong `/api/health` thêm `prolongedStalled` và
+  `prolongedStallHours`. Khi vượt ngưỡng kéo dài (mặc định `max(48, 2× ngưỡng stalled)`), cảnh báo
+  escalation dùng key dedupe riêng (`ops.scheduler.stall.prolonged.alert`) và cooldown riêng
+  `SCHEDULER_PROLONGED_STALL_ALERT_COOLDOWN_HOURS` (mặc định 24h). Ghi đè ngưỡng bằng
+  `SCHEDULER_PROLONGED_STALL_HOURS` (1–720, luôn lớn hơn ngưỡng stalled).
+
 ## Ngày cập nhật: 2026-11-26
 
 ## ENV-AUDIT — 4 field cấu hình chết trong backend (2026-11-26)

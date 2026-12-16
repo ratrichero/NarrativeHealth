@@ -120,6 +120,10 @@ SCHEDULER_RADAR_FAST_TIMEOUT=120
 # nếu SCHEDULER_INTERVAL_HOURS > 0 thì mặc định = 1.5 nhịp + 1h).
 # SCHEDULER_STALL_HOURS=26
 # SCHEDULER_STALL_ALERT_COOLDOWN_HOURS=6
+# Cảnh báo riêng khi stalled kéo dài (mặc định vượt max(48, 2× ngưỡng stalled),
+# cooldown riêng mặc định 24h):
+# SCHEDULER_PROLONGED_STALL_HOURS=
+# SCHEDULER_PROLONGED_STALL_ALERT_COOLDOWN_HOURS=24
 # ENV_GUARD_ALERT_COOLDOWN_MINUTES=60
 ```
 
@@ -200,7 +204,8 @@ curl -s -w '\n%{http_code}\n' -X POST http://127.0.0.1:3000/api/auth/login \
   -d '{"username":"kiem-tra-auth","password":"sai-mat-khau"}'
 ```
 
-Kỳ vọng: `a` = `{"ok":true,"scheduler":{"stalled":false,...},"radar":{"checked":true,...}}`;
+Kỳ vọng: `a` = `{"ok":true,"scheduler":{"stalled":false,...},"radar":{"checked":true,...},"radarTelegramTargets":{"status":"valid",...}}`;
+trong đó `radarTelegramTargets.status` là `unset` (chưa đặt env), `valid`, `partial` (có cả target đúng lẫn sai) hoặc `invalid` (có giá trị nhưng không có chatId hợp lệ), kèm `warning` tương ứng;
 `b` = `403`; `c` = `401`; `d` = `401`;
 `e` = `401` kèm `{"success":false,"error":"Sai tên đăng nhập hoặc mật khẩu."}`.
 

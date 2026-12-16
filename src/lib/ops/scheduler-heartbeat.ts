@@ -11,14 +11,18 @@ import { db } from "@/db";
 import { appSettings, schedulerLogs } from "@/db/schema";
 import { dispatchCustomText } from "@/lib/services/alert-delivery.service";
 import {
+  buildSchedulerProlongedStallMessage,
   buildSchedulerStallMessage,
   evaluateSchedulerHeartbeat,
+  resolveProlongedStallAlertCooldownHours,
+  resolveProlongedStallHours,
   resolveStallAlertCooldownHours,
   resolveStallHours,
   type SchedulerHeartbeatStatus,
 } from "./heartbeat";
 
 const ALERTS_KEY = "ops.scheduler.stall.alert";
+const PROLONGED_ALERTS_KEY = "ops.scheduler.stall.prolonged.alert";
 
 export async function readSchedulerHeartbeatStatus(
   now: number = Date.now()
@@ -35,28 +39,37 @@ export async function readSchedulerHeartbeatStatus(
     .orderBy(desc(schedulerLogs.startedAt))
     .limit(50);
 
-  return evaluateSchedulerHeartbeat(rows, now, resolveStallHours());
+  const stallHours = resolveStallHours();
+  return evaluateSchedulerHeartbeat(
+    rows,
+    now,
+    stallHours,
+    resolveProlongedStallHours(process.env, stallHours)
+  );
 }
 
-async function readLastAlertAt(): Promise<number | null> {
-  const [row] = await db.select().from(appSettings).where(eq(appSettings.key, ALERTS_KEY)).limit(1);
+async function readLastAlertAt(key: string = ALERTS_KEY): Promise<number | null> {
+  const [row] = await db.select().from(appSettings).where(eq(appSettings.key, key)).limit(1);
   const value = row?.value as { sentAt?: unknown } | undefined;
   if (!value || typeof value.sentAt !== "string") return null;
   const at = Date.parse(value.sentAt);
   return Number.isFinite(at) ? at : null;
 }
 
-async function writeLastAlertAt(at: Date): Promise<void> {
+async function writeLastAlertAt(at: Date, key: string = ALERTS_KEY): Promise<void> {
   const value = { sentAt: at.toISOString() };
   await db
     .insert(appSettings)
-    .values({ key: ALERTS_KEY, value, updatedAt: at })
+    .values({ key, value, updatedAt: at })
     .onConflictDoUpdate({ target: appSettings.key, set: { value, updatedAt: at } });
 }
 
 /**
  * Gửi cảnh báo nếu đang stalled và đã qua cooldown.
- * Trả số kênh nhận được (0 = đang cooldown / chưa cấu hình kênh / test).
+ *
+ * Stalled kéo dài dùng key + cooldown riêng và nội dung escalation, để không
+ * bị cảnh báo thường vừa gửi che mất. Trả số kênh nhận được
+ * (0 = đang cooldown / chưa cấu hình kênh / test).
  */
 export async function dispatchSchedulerStallAlert(
   status: SchedulerHeartbeatStatus,
@@ -65,9 +78,14 @@ export async function dispatchSchedulerStallAlert(
   if (process.env.NODE_ENV === "test") return 0;
   if (!status.stalled) return 0;
 
-  const cooldownMs = resolveStallAlertCooldownHours() * 3_600_000;
+  const prolonged = status.prolongedStalled;
+  const key = prolonged ? PROLONGED_ALERTS_KEY : ALERTS_KEY;
+  const cooldownMs =
+    (prolonged
+      ? resolveProlongedStallAlertCooldownHours()
+      : resolveStallAlertCooldownHours()) * 3_600_000;
   try {
-    const last = await readLastAlertAt();
+    const last = await readLastAlertAt(key);
     if (last !== null && now - last < cooldownMs) return 0;
   } catch {
     // Không đọc được dedupe → không spam.
@@ -75,13 +93,15 @@ export async function dispatchSchedulerStallAlert(
   }
 
   const delivered = await dispatchCustomText(
-    "Scheduler heartbeat stale",
-    buildSchedulerStallMessage(status, new Date(now))
+    prolonged ? "Scheduler prolonged stall" : "Scheduler heartbeat stale",
+    prolonged
+      ? buildSchedulerProlongedStallMessage(status, new Date(now))
+      : buildSchedulerStallMessage(status, new Date(now))
   );
   if (delivered === 0) return 0;
 
   try {
-    await writeLastAlertAt(new Date(now));
+    await writeLastAlertAt(new Date(now), key);
   } catch (error) {
     console.warn(
       "[OPS-HEARTBEAT] không lưu được mốc cảnh báo:",

@@ -1,9 +1,14 @@
 import {
+  buildSchedulerProlongedStallMessage,
   buildSchedulerStallMessage,
   evaluateSchedulerHeartbeat,
   isScheduledRefreshJob,
+  resolveProlongedStallAlertCooldownHours,
+  resolveProlongedStallHours,
   resolveStallAlertCooldownHours,
   resolveStallHours,
+  SCHEDULER_PROLONGED_STALL_ALERT_COOLDOWN_VAR,
+  SCHEDULER_PROLONGED_STALL_HOURS_VAR,
   SCHEDULER_STALL_ALERT_COOLDOWN_VAR,
   SCHEDULER_STALL_HOURS_VAR,
   SCHEDULER_INTERVAL_HOURS_VAR,
@@ -69,6 +74,39 @@ describe("resolveStallAlertCooldownHours", () => {
   });
 });
 
+describe("resolveProlongedStallHours", () => {
+  it("mặc định max(48, 2× ngưỡng stalled)", () => {
+    expect(resolveProlongedStallHours({}, 26)).toBe(52);
+    expect(resolveProlongedStallHours({}, 7)).toBe(48);
+  });
+
+  it("env ghi đè nhưng luôn lớn hơn ngưỡng stalled", () => {
+    expect(
+      resolveProlongedStallHours({ [SCHEDULER_PROLONGED_STALL_HOURS_VAR]: "100" }, 26)
+    ).toBe(100);
+    expect(
+      resolveProlongedStallHours({ [SCHEDULER_PROLONGED_STALL_HOURS_VAR]: "10" }, 26)
+    ).toBe(27);
+    expect(
+      resolveProlongedStallHours({ [SCHEDULER_PROLONGED_STALL_HOURS_VAR]: "9999" }, 26)
+    ).toBe(720);
+  });
+
+  it("cooldown cảnh báo kéo dài mặc định 24h, kẹp 1–168", () => {
+    expect(resolveProlongedStallAlertCooldownHours({})).toBe(24);
+    expect(
+      resolveProlongedStallAlertCooldownHours({
+        [SCHEDULER_PROLONGED_STALL_ALERT_COOLDOWN_VAR]: "6",
+      })
+    ).toBe(6);
+    expect(
+      resolveProlongedStallAlertCooldownHours({
+        [SCHEDULER_PROLONGED_STALL_ALERT_COOLDOWN_VAR]: "999",
+      })
+    ).toBe(168);
+  });
+});
+
 describe("isScheduledRefreshJob", () => {
   it("chỉ nhận job do scheduler sinh", () => {
     expect(isScheduledRefreshJob("daily_refresh")).toBe(true);
@@ -94,6 +132,21 @@ describe("evaluateSchedulerHeartbeat", () => {
     const status = evaluateSchedulerHeartbeat([row("daily_refresh", hoursAgo(30))], NOW, 26);
     expect(status.stalled).toBe(true);
     expect(status.hoursSince).toBe(30);
+    expect(status.prolongedStalled).toBe(false);
+    expect(status.prolongedStallHours).toBe(52);
+  });
+
+  it("báo stalled kéo dài khi vượt ngưỡng prolonged", () => {
+    const status = evaluateSchedulerHeartbeat(
+      [row("interval_refresh", hoursAgo(60))],
+      NOW,
+      26,
+      52
+    );
+    expect(status.stalled).toBe(true);
+    expect(status.prolongedStalled).toBe(true);
+    expect(status.prolongedStallHours).toBe(52);
+    expect(status.hoursSince).toBe(60);
   });
 
   it("đúng bằng ngưỡng chưa coi là stalled", () => {
@@ -145,5 +198,21 @@ describe("buildSchedulerStallMessage", () => {
       new Date(NOW)
     );
     expect(text).toContain("chưa có lượt refresh/scheduler nào COMPLETED");
+  });
+
+  it("cảnh báo kéo dài nêu rõ trạng thái, ngưỡng và checklist xử lý", () => {
+    const status = evaluateSchedulerHeartbeat(
+      [row("interval_refresh", hoursAgo(72))],
+      NOW,
+      26,
+      52
+    );
+    const text = buildSchedulerProlongedStallMessage(status, new Date(NOW));
+    expect(text).toContain("stalled KÉO DÀI");
+    expect(text).toContain("72 giờ trước");
+    expect(text).toContain("Ngưỡng stalled kéo dài: 52 giờ");
+    expect(text).toContain("ENV-GUARD");
+    expect(text).toContain("SCHEDULER_*_TOKEN");
+    expect(text).toContain("docs/VPS_ENV_CHECKLIST.md");
   });
 });
