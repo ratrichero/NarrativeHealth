@@ -86,25 +86,25 @@ describe("P3-10A Component Normalization", () => {
 
   describe("Relative Strength normalization", () => {
     test("maps -10% RS to 0", () => {
-      expect(normalizeRelativeStrength(-0.10)).toBe(0);
+      expect(normalizeRelativeStrength(-10)).toBe(0);
     });
     test("maps -5% RS to 25", () => {
-      expect(normalizeRelativeStrength(-0.05)).toBe(25);
+      expect(normalizeRelativeStrength(-5)).toBe(25);
     });
     test("maps 0% RS to 50", () => {
       expect(normalizeRelativeStrength(0)).toBe(50);
     });
     test("maps +5% RS to 75", () => {
-      expect(normalizeRelativeStrength(0.05)).toBe(75);
+      expect(normalizeRelativeStrength(5)).toBe(75);
     });
     test("maps +10% RS to 100", () => {
-      expect(normalizeRelativeStrength(0.10)).toBe(100);
+      expect(normalizeRelativeStrength(10)).toBe(100);
     });
     test("clips below -10% to 0", () => {
-      expect(normalizeRelativeStrength(-0.15)).toBe(0);
+      expect(normalizeRelativeStrength(-15)).toBe(0);
     });
     test("clips above +10% to 100", () => {
-      expect(normalizeRelativeStrength(0.15)).toBe(100);
+      expect(normalizeRelativeStrength(15)).toBe(100);
     });
   });
 

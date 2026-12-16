@@ -267,7 +267,7 @@ Ngoài ra: 6 nhóm out-of-scope có chủ đích (§5) và 6 điểm lệch tài
 
 ### W11 · P3 UI backlog + nợ test kernel
 
-- **Trạng thái:** DONE (2026-11-21) — 7/7 mục backlog DEFERRED có trigger; số nợ test đã chốt
+- **Trạng thái:** DONE (2026-12-16) — 7/7 mục backlog DEFERRED có trigger; nợ test P3 đã trả xong
 - **Số đo thật** (`npx jest src/lib/p3`, HEAD 2026-11-21): **28 suite (22 pass / 6 fail) ·
   393 test (378 pass / 15 fail)**. Suite đỏ: `membership`, `oi-source-filter`,
   `p3-10e-29-remediation`, `persistence`, `preparation`, `rotation`.
@@ -297,6 +297,12 @@ Ngoài ra: 6 nhóm out-of-scope có chủ đích (§5) và 6 điểm lệch tài
   `rotation` — **6 suite / 119 test: 15 fail / 104 pass**; `preparation` và `oi-source-filter`
   đã xanh và chạy trong job `test`. Cả 6 suite đỏ nằm trong job `p3-debt`; không suite nào bị
   bỏ sót khỏi CI.
+- **Trả nợ 2026-12-16:** cập nhật fixture/mock của 6 suite theo semantics kernel đã freeze
+  (`rotation` dùng đơn vị phần trăm, `config-loading` mock `score_configs`, `canonicalization`
+  mock membership snapshot, `membership` mock `db.select`, `persistence` mock
+  `onConflictDoUpdate`, `p3-10e-29-remediation` dùng threshold v1 đã duyệt). Không nới assert và
+  không sửa kernel. Kết quả **6 suite / 95 test pass**; cả 6 đã đưa vào job `test`, job
+  `p3-debt` đã xoá khỏi CI.
 
 ### W12 · P6-08 Historical Comparison — ĐÓNG (đã FROZEN)
 

@@ -2,6 +2,83 @@
  * P3 Configuration Loading Tests
  */
 
+jest.mock("@/db", () => {
+  const schema = require("@/db/schema") as typeof import("@/db/schema");
+  const regimeConfig = {
+    id: 701,
+    configType: "P3",
+    configKey: "regime_thresholds",
+    version: 1,
+    configValue: {
+      healthHigh: 70,
+      healthLow: 35,
+      breadthHigh: 0.60,
+      breadthLow: 0.35,
+      momentumPositive: 0.05,
+      momentumNegative: -0.05,
+      accelerationDeclining: 0,
+      healthImproving: 0,
+      breadthIncreasing: 0,
+      relativeStrengthImproving: 0,
+      relativeStrengthPositive: 0.05,
+      relativeStrengthNegative: -0.05,
+      healthDeclining: 0,
+      breadthDeclining: 0,
+      momentumWeakening: -0.05,
+    },
+  };
+  const rotationConfig = {
+    id: 702,
+    configType: "P3",
+    configKey: "rotation_thresholds",
+    version: 1,
+    configValue: {
+      acceleratingMin: 70,
+      inflowMin: 55,
+      stableMin: 45,
+      deceleratingMin: 30,
+    },
+  };
+  const configs = [regimeConfig, rotationConfig];
+
+  function collectStrings(value: unknown, out: string[], seen: WeakSet<object>): void {
+    if (value == null) return;
+    if (typeof value === "string") {
+      out.push(value);
+      return;
+    }
+    if (typeof value !== "object") return;
+    if (seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) collectStrings(item, out, seen);
+      return;
+    }
+    if ((value as { constructor?: { name?: string } }).constructor?.name === "PgTable") return;
+    for (const key of Object.keys(value)) {
+      collectStrings((value as Record<string, unknown>)[key], out, seen);
+    }
+  }
+
+  return {
+    db: {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: (condition: unknown) => {
+            const values: string[] = [];
+            collectStrings(condition, values, new WeakSet<object>());
+            const matched = configs.filter((config) => values.includes(config.configKey));
+            return {
+              limit: async (count: number) =>
+                (table === schema.scoreConfigs ? matched : []).slice(0, count),
+            };
+          },
+        }),
+      }),
+    },
+  };
+});
+
 import { loadRegimeThresholds, loadRotationThresholds } from "../preparation";
 
 describe("P3 Configuration Loading", () => {

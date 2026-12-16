@@ -1,4 +1,4 @@
-jest.mock("@/db", () => ({ db: { transaction: jest.fn() } }));
+jest.mock("@/db", () => ({ db: { select: jest.fn() } }));
 
 import {
   resolveMembershipEventsAt,
@@ -50,25 +50,22 @@ describe("P3 historical membership resolution", () => {
   });
 
   test("missing coverage returns NO_SNAPSHOT and never reads current membership", async () => {
-    const responses: unknown[][] = [[], []];
-    const tx = {
-      select: jest.fn(() => {
-        const response = responses.shift() ?? [];
-        const builder: any = {
-          from: () => builder,
-          where: () => builder,
-          orderBy: () => builder,
-          limit: () => Promise.resolve(response),
-          then: (resolve: (value: unknown) => unknown) => Promise.resolve(response).then(resolve),
-        };
-        return builder;
-      }),
-    };
-    (db.transaction as jest.Mock).mockImplementation(async (callback: (value: typeof tx) => unknown) => callback(tx));
+    const select = db.select as jest.Mock;
+    select.mockReset();
+    select.mockImplementation(() => {
+      const builder: any = {
+        from: () => builder,
+        where: () => builder,
+        orderBy: () => builder,
+        limit: () => Promise.resolve([]),
+        then: (resolve: (value: unknown) => unknown) => Promise.resolve([]).then(resolve),
+      };
+      return builder;
+    });
 
     const result = await resolveP3Membership(1, new Date("2026-08-03T00:00:00Z"));
     expect(result.availability).toBe("NO_SNAPSHOT");
     expect(result.constituents).toEqual([]);
-    expect(tx.select).toHaveBeenCalledTimes(2);
+    expect(select).toHaveBeenCalledTimes(1);
   });
 });

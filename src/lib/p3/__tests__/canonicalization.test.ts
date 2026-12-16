@@ -6,7 +6,50 @@
  * 2. Python vs JavaScript JSON serialization for digest computation
  */
 
-import { resolveP3Window, utcDayStart } from "../windows";
+jest.mock("@/db", () => {
+  const schema = require("@/db/schema") as typeof import("@/db/schema");
+  const coverageStart = new Date("2026-08-09T00:00:00.000Z");
+  const members = [
+    { coinId: 101, isPrimary: true, sourceEventId: 11 },
+    { coinId: 102, isPrimary: false, sourceEventId: 12 },
+  ];
+  // sha256 of the canonical digest in membership.ts for the members above.
+  const memberDigest = "611cf50b6a2500b067e7d86dd610c97b4022c2c6c3ee188b68f12794ce1f9d8a";
+  const fixtures = new Map<unknown, unknown[]>([
+    [schema.narrativeMembershipCoverage, [{ historyCoverageStart: coverageStart }]],
+    [
+      schema.narrativeMembershipSnapshots,
+      [
+        {
+          id: 9001,
+          narrativeId: 1,
+          windowEnd: coverageStart,
+          membershipMode: "observed",
+          snapshotRevision: 1,
+          memberCount: members.length,
+          memberDigest,
+        },
+      ],
+    ],
+    [schema.narrativeMembershipSnapshotMembers, members],
+    [schema.narrativeMembershipEvents, []],
+  ]);
+  const rowsFor = (table: unknown) => fixtures.get(table) ?? [];
+  function chain(table: unknown) {
+    const self = {
+      from: (next: unknown) => chain(next),
+      where: () => self,
+      orderBy: () => self,
+      limit: async (count: number) => rowsFor(table).slice(0, count),
+      then: (resolve: (rows: unknown[]) => unknown, reject?: (error: unknown) => unknown) =>
+        Promise.resolve(rowsFor(table)).then(resolve, reject),
+    };
+    return self;
+  }
+  return { db: { select: () => chain(undefined) } };
+});
+
+import { resolveP3Window } from "../windows";
 
 describe("P3-10E.20 Cross-Language Canonicalization", () => {
   describe("Timestamp boundary: PostgreSQL microseconds vs JavaScript milliseconds", () => {
@@ -88,11 +131,10 @@ describe("P3-10E.20 Cross-Language Canonicalization", () => {
 
       const result = await resolveP3Membership(1, new Date("2026-08-11T00:00:00Z"));
 
-      if (result.availability === "AVAILABLE") {
-        expect(result.constituents.length).toBeGreaterThan(0);
-        for (const c of result.constituents) {
-          expect(c.membershipState).toBe("ELIGIBLE");
-        }
+      expect(result.availability).toBe("AVAILABLE");
+      expect(result.constituents.length).toBeGreaterThan(0);
+      for (const c of result.constituents) {
+        expect(c.membershipState).toBe("ELIGIBLE");
       }
     });
   });

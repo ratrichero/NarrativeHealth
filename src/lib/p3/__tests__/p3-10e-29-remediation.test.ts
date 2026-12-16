@@ -20,6 +20,25 @@ const member = (coinId: number, overrides: Partial<LeadershipConstituentInput> =
   ...overrides,
 });
 
+// Approved v1 thresholds from score_configs (drizzle/migrations/0018).
+const regimeThresholds = {
+  healthHigh: 70,
+  healthLow: 35,
+  breadthHigh: 0.60,
+  breadthLow: 0.35,
+  momentumPositive: 0.05,
+  momentumNegative: -0.05,
+  accelerationDeclining: 0,
+  healthImproving: 0,
+  breadthIncreasing: 0,
+  relativeStrengthImproving: 0,
+  relativeStrengthPositive: 0.05,
+  relativeStrengthNegative: -0.05,
+  healthDeclining: 0,
+  breadthDeclining: 0,
+  momentumWeakening: -0.05,
+};
+
 describe("P3-10E.29 Blocker Remediation", () => {
   describe("Blocker A: Leadership RS wiring", () => {
     test("P3-06 valid RS reaches P3-07 and prevents false missing_or_invalid_relative_strength", () => {
@@ -73,23 +92,7 @@ describe("P3-10E.29 Blocker Remediation", () => {
         confidence: 0.8,
         firstRun: true,
       };
-      const result = classifyRegime(regimeInputs, {
-        healthHigh: 60,
-        healthLow: 40,
-        breadthHigh: 0.6,
-        breadthLow: 0.4,
-        momentumPositive: 0,
-        momentumNegative: 0,
-        accelerationDeclining: 0,
-        healthImproving: 0,
-        breadthIncreasing: 0,
-        relativeStrengthImproving: -999999,
-        healthDeclining: 3,
-        breadthDeclining: 1,
-        momentumWeakening: 60,
-        relativeStrengthPositive: 0,
-        relativeStrengthNegative: 0,
-      });
+      const result = classifyRegime(regimeInputs, regimeThresholds);
       expect(result.availabilityState).toBe("VALID");
       expect(result.regime).not.toBeNull();
       expect(result.provenance).toMatchObject({ firstRun: true, historicalP3BaselineAvailable: false });
@@ -108,23 +111,7 @@ describe("P3-10E.29 Blocker Remediation", () => {
         confidence: 0.8,
         firstRun: true,
       };
-      const result = classifyRegime(regimeInputs, {
-        healthHigh: 60,
-        healthLow: 40,
-        breadthHigh: 0.6,
-        breadthLow: 0.4,
-        momentumPositive: 0,
-        momentumNegative: 0,
-        accelerationDeclining: 0,
-        healthImproving: 0,
-        breadthIncreasing: 0,
-        relativeStrengthImproving: -999999,
-        healthDeclining: 3,
-        breadthDeclining: 1,
-        momentumWeakening: 60,
-        relativeStrengthPositive: 0,
-        relativeStrengthNegative: 0,
-      });
+      const result = classifyRegime(regimeInputs, regimeThresholds);
       expect(result.provenance.breadthChange).toBeNull();
       expect(result.provenance.relativeStrengthChange).toBeNull();
     });
