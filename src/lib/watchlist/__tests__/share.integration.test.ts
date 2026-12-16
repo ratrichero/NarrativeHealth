@@ -1,6 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "@jest/globals";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { PGlite } from "@electric-sql/pglite";
+import { drizzle } from "drizzle-orm/pglite";
+import * as schema from "@/db/schema";
 import { db } from "@/db";
-import { watchlistShares } from "@/db/schema";
 import { hashShareToken } from "../share";
 import {
   createWatchlistShare,
@@ -8,12 +12,36 @@ import {
   revokeWatchlistShare,
 } from "../share";
 
+let mockDbInstance: unknown;
+
+jest.mock("@/db", () => ({
+  get db() {
+    return mockDbInstance;
+  },
+}));
+
+let client: PGlite;
+
+beforeAll(async () => {
+  client = new PGlite();
+  const migration = readFileSync(
+    join(process.cwd(), "drizzle/migrations/0046_product_events_and_watchlist_shares.sql"),
+    "utf8"
+  );
+  await client.exec(migration);
+  mockDbInstance = drizzle(client, { schema });
+});
+
+afterAll(async () => {
+  await client.close();
+});
+
 describe("watchlist share (integration)", () => {
   beforeEach(async () => {
-    await db.delete(watchlistShares);
+    await db.delete(schema.watchlistShares);
   });
   afterEach(async () => {
-    await db.delete(watchlistShares);
+    await db.delete(schema.watchlistShares);
   });
 
   it("creates, resolves and revokes a share link", async () => {
@@ -32,7 +60,7 @@ describe("watchlist share (integration)", () => {
 
   it("does not resolve an expired share", async () => {
     const token = "expired-token-1234567890123456";
-    await db.insert(watchlistShares).values({
+    await db.insert(schema.watchlistShares).values({
       tokenHash: hashShareToken(token),
       createdBy: null,
       expiresAt: new Date(Date.now() - 60_000),
