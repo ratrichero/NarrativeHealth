@@ -26,6 +26,8 @@ export const RADAR_ALERT_DAILY_CAP_ENV = "RADAR_ALERT_DAILY_CAP";
 export const RADAR_ALERTS_SENT_KEY = "radar.alerts.sent";
 /** Key app_settings chứa dedupe alert cấp cụm. */
 export const RADAR_CLUSTER_ALERTS_SENT_KEY = "radar.alerts.clusters.sent";
+/** Key app_settings chứa dedupe alert trạng thái (vô hiệu/vùng entry/bỏ lỡ). */
+export const RADAR_STATE_ALERTS_SENT_KEY = "radar.alerts.invalidations.sent";
 /** Số tin tối đa/kênh/ngày; 0 = không giới hạn. */
 export const DEFAULT_RADAR_ALERT_DAILY_CAP = 12;
 /** Số lần thử tối đa trước khi chuyển FAILED (lần đầu + 3 lần retry). */
@@ -80,6 +82,8 @@ export interface RadarOutboxRow {
   targetKey: string;
   payload: Record<string, unknown>;
   attempts: number;
+  /** URGENT | ACTIONABLE | WATCH | null — dùng ưu tiên claim và cap. */
+  tier?: string | null;
 }
 
 export interface RadarOutboxSendResult {
@@ -232,11 +236,16 @@ export function productionDeps(): RadarOutboxDeps {
         WHERE o.id IN (
           SELECT id FROM radar_alert_outbox
           WHERE status = 'PENDING' AND next_attempt_at <= ${new Date(now)}
-          ORDER BY next_attempt_at ASC
+          ORDER BY CASE tier
+            WHEN 'URGENT' THEN 0
+            WHEN 'ACTIONABLE' THEN 1
+            WHEN 'WATCH' THEN 2
+            ELSE 3
+          END, next_attempt_at ASC
           LIMIT ${limit}
           FOR UPDATE SKIP LOCKED
         )
-        RETURNING o.id, o.alert_key, o.channel, o.target_key, o.payload, o.attempts
+        RETURNING o.id, o.alert_key, o.channel, o.target_key, o.payload, o.attempts, o.tier
       `);
       return rowsOf(result).map((row) => ({
         id: Number(row.id),
@@ -245,6 +254,7 @@ export function productionDeps(): RadarOutboxDeps {
         targetKey: String(row.target_key),
         payload: (row.payload ?? {}) as Record<string, unknown>,
         attempts: Number(row.attempts ?? 0),
+        tier: row.tier === null || row.tier === undefined ? null : String(row.tier),
       }));
     },
 
@@ -345,8 +355,8 @@ export function productionDeps(): RadarOutboxDeps {
     // 7 ngày. Gỡ đúng entry `key = alertKey` để lượt cohort sau chọn lại; dòng
     // FAILED còn lại được enqueue hồi sinh thành PENDING.
     releaseDedupe: async (alertKey) => {
-      // Áp cho cả alert row và alert cụm: key của hai loại khác format nên
-      // filter theo `key` không ảnh hưởng entry của loại còn lại.
+      // Áp cho cả alert row, alert cụm và alert trạng thái: key của các loại
+      // khác format nên filter theo `key` không ảnh hưởng entry của loại còn lại.
       await db.execute(sql`
         UPDATE app_settings
         SET value = COALESCE((
@@ -355,7 +365,7 @@ export function productionDeps(): RadarOutboxDeps {
           WHERE entry->>'key' <> ${alertKey}
         ), '[]'::jsonb),
         updated_at = now()
-        WHERE key IN (${RADAR_ALERTS_SENT_KEY}, ${RADAR_CLUSTER_ALERTS_SENT_KEY})
+        WHERE key IN (${RADAR_ALERTS_SENT_KEY}, ${RADAR_CLUSTER_ALERTS_SENT_KEY}, ${RADAR_STATE_ALERTS_SENT_KEY})
           AND jsonb_typeof(value) = 'array'
       `);
     },
@@ -389,7 +399,12 @@ export async function drainRadarAlertOutbox(
 
   for (const row of rows) {
     // Cap theo kênh đích: kênh công khai và group trả phí có hạn mức riêng.
-    if (isOverDailyCap(await deps.countSentToday(row.targetKey, now), cap)) {
+    // URGENT được ưu tiên qua cap — WATCH/ACTIONABLE bị chặn trước để tin
+    // khẩn cấp không bị hết hạn mức ngày. Claim cũng xếp URGENT lên đầu batch.
+    if (
+      row.tier !== "URGENT" &&
+      isOverDailyCap(await deps.countSentToday(row.targetKey, now), cap)
+    ) {
       await deps.markSuppressed(row.id, `daily cap ${cap} reached for ${row.targetKey}`);
       result.suppressed += 1;
       continue;

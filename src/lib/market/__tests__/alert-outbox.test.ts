@@ -432,6 +432,30 @@ describe("cap áp khi drain", () => {
     expect(result.sent).toBe(1);
   });
 
+  it("cap đã chạm nhưng tier URGENT vẫn được gửi", async () => {
+    const { deps, events } = harness({ sentToday: 12, rows: [row({ tier: "URGENT" })] });
+
+    const result = await drainRadarAlertOutbox({ now: NOW, deps, cap: 12 });
+
+    expect(result).toEqual({ due: 1, sent: 1, retried: 0, failed: 0, suppressed: 0 });
+    expect(events).toEqual([{ type: "sent", id: 1, attempts: 1 }]);
+  });
+
+  it("cap đã chạm: WATCH/ACTIONABLE bị SUPPRESSED, chỉ URGENT đi tiếp", async () => {
+    const { deps, events } = harness({
+      sentToday: 12,
+      rows: [row({ id: 1, tier: "URGENT" }), row({ id: 2, tier: "WATCH" })],
+    });
+
+    const result = await drainRadarAlertOutbox({ now: NOW, deps, cap: 12 });
+
+    expect(result).toEqual({ due: 2, sent: 1, retried: 0, failed: 0, suppressed: 1 });
+    expect(events).toEqual([
+      { type: "sent", id: 1, attempts: 1 },
+      { type: "suppressed", id: 2, error: "daily cap 12 reached for telegram:-100:42" },
+    ]);
+  });
+
   it("không có dòng tới hạn → không làm gì", async () => {
     const { deps, events } = harness({ rows: [] });
 

@@ -9,11 +9,14 @@ import {
   buildRadarAlertHtml,
   buildRadarAlertText,
   buildRadarTelegramTargets,
+  buildStateAlertButtons,
+  buildStateAlertHtml,
   buildRadarWebhookPayload,
   catalystAlertKey,
   clusterAlertKey,
   dispatchClusterAlerts,
   dispatchRadarAlerts,
+  dispatchStateAlerts,
   parseRadarTelegramTargets,
   radarSetupLevels,
   entryZoneState,
@@ -30,6 +33,7 @@ import {
   type RadarSubscriberTargetSource,
   type RadarTelegramTarget,
   type SentAlert,
+  type StateAlertDeps,
   type StateAlertInput,
 } from "@/lib/market/alerts";
 import type { ClusterEvent } from "@/lib/market/cluster-history";
@@ -84,6 +88,7 @@ jest.mock("@/lib/radar/subscribers", () => ({
 jest.mock("@/lib/market/alert-outbox", () => ({
   RADAR_ALERTS_SENT_KEY: "radar.alerts.sent",
   RADAR_CLUSTER_ALERTS_SENT_KEY: "radar.alerts.clusters.sent",
+  RADAR_STATE_ALERTS_SENT_KEY: "radar.alerts.invalidations.sent",
   enqueueRadarOutbox: jest.fn(async (deliveries: unknown[]) => deliveries.length),
   drainRadarAlertOutbox: jest.fn(async () => ({ sent: 0, failed: 0, pending: 0 })),
 }));
@@ -458,6 +463,18 @@ describe("buildRadarAlertHtml", () => {
     invalidationNote: "mất EMA20",
     clusterLabel: "Meme",
     clusterSize: 6,
+    clusterLeader: true,
+    chaseRisk: true,
+    liquidityRisk: true,
+    setup: {
+      direction: "BULLISH",
+      entryLow: 98.5,
+      entryHigh: 99.5,
+      tp1: 103,
+      tp2: 107,
+      stopLoss: 97,
+      riskRewardRatio: 2,
+    },
   });
 
   it("đủ vùng entry + mức vô hiệu tham chiếu, fact có link, giờ ICT", () => {
@@ -468,12 +485,40 @@ describe("buildRadarAlertHtml", () => {
 
     expect(html).toContain("<b>$WIF</b>");
     expect(html).toContain("score <b>88</b>/100");
-    expect(html).toContain("• Entry: 99–101");
+    expect(html).toContain("tier <b>URGENT</b>");
+    expect(html).toContain("Cluster: Meme (6 coin) · leader");
+    expect(html).toContain("Không đuổi giá");
+    expect(html).toContain("Thanh khoản mỏng");
+    expect(html).toContain("• Entry: 98.5–99.5");
+    expect(html).toContain("• SL: 97");
+    expect(html).toContain("• TP1: 103 · TP2: 107 · R:R 2");
     expect(html).toContain("• Vô hiệu: 97 (-3.00%) · mất EMA20");
     expect(html).toContain("Vì sao lúc này");
     expect(html).toContain("https://www.binance.com/en/support/announcement/ann-1");
     expect(html).not.toContain("ann-4");
     expect(html).toContain("14:32 ICT");
+  });
+
+  it("hiển thị tier WATCH và vai trò laggard, không bật cờ khi không có", () => {
+    const html = buildRadarAlertHtml(
+      row({
+        symbol: "LAG",
+        score: 68,
+        entryQuality: 45,
+        impulseAgeHours: 10,
+        clusterLabel: "AI",
+        clusterSize: 2,
+        clusterLaggard: true,
+      }),
+      market,
+      [],
+      { tier: "WATCH" }
+    );
+
+    expect(html).toContain("tier <b>WATCH</b>");
+    expect(html).toContain("Cluster: AI (2 coin) · laggard");
+    expect(html).not.toContain("Không đuổi giá");
+    expect(html).not.toContain("Thanh khoản mỏng");
   });
 
   it("escape ticker/label và không bịa entry khi thiếu ATR", () => {
@@ -489,8 +534,11 @@ describe("buildRadarAlertHtml", () => {
     expect(html).not.toContain("• Vô hiệu:");
   });
 
-  it("setup chỉ tính khi ATR dương và bias có hướng", () => {
-    expect(radarSetupLevels(rich)?.entryLow).toBe(99);
+  it("setup ưu tiên row.setup swing4h; chỉ rơi về ATR khi row chưa có setup", () => {
+    expect(radarSetupLevels(rich)?.entryLow).toBe(98.5);
+    expect(radarSetupLevels(rich)?.tp1).toBe(103);
+    expect(radarSetupLevels(rich)?.riskRewardRatio).toBe(2);
+    expect(radarSetupLevels(row({ price: 100, atrPct: 2 }))?.entryLow).toBe(99);
     expect(radarSetupLevels(row({ atrPct: null }))).toBeNull();
     expect(radarSetupLevels(row({ bias: "neutral" }))).toBeNull();
   });
@@ -1030,7 +1078,15 @@ describe("cảnh báo trạng thái (vô hiệu / vùng entry)", () => {
       price: 100,
       invalidationPrice: 95,
       invalidationNote: "đóng 1h dưới EMA20",
-      setup: { entryLow: 99, entryHigh: 101 },
+      setup: {
+        direction: "BULLISH",
+        entryLow: 99,
+        entryHigh: 101,
+        tp1: 104,
+        tp2: 108,
+        stopLoss: 97,
+        riskRewardRatio: 2,
+      },
       prevAt: "2026-11-20T00:00:00.000Z",
       ...overrides,
     };
@@ -1062,5 +1118,174 @@ describe("cảnh báo trạng thái (vô hiệu / vùng entry)", () => {
     expect(selectStateAlerts([noLevel], new Set()).map((item) => item.kind)).toEqual([
       "entry-zone",
     ]);
+  });
+});
+
+describe("alert trạng thái qua outbox + Telegram Radar", () => {
+  function state(overrides: Partial<StateAlertInput> = {}): StateAlertInput {
+    return {
+      symbol: "BREV",
+      side: "gainer",
+      bias: "continuation",
+      price: 100,
+      invalidationPrice: 95,
+      invalidationNote: "đóng 1h dưới EMA20",
+      setup: {
+        direction: "BULLISH",
+        entryLow: 99,
+        entryHigh: 101,
+        tp1: 104,
+        tp2: 108,
+        stopLoss: 97,
+        riskRewardRatio: 2,
+      },
+      score: 80,
+      prevAt: "2026-11-20T00:00:00.000Z",
+      ...overrides,
+    };
+  }
+
+  const stateRuntime = {
+    alertWebhookUrl: null,
+    telegramTargets: [{ chatId: "-100999", label: "state-main" }],
+  } as unknown as RadarRuntimeConfig;
+
+  const envKeys = ["NODE_ENV", "RADAR_DEMO", "TELEGRAM_BOT_TOKEN", "RADAR_PUBLIC_URL"] as const;
+  let savedEnv: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    savedEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+    Object.assign(process.env, {
+      NODE_ENV: "production",
+      TELEGRAM_BOT_TOKEN: "test-token",
+      RADAR_PUBLIC_URL: "https://radar.test",
+    });
+    delete process.env.RADAR_DEMO;
+    delete process.env.RADAR_ALERT_QUIET_UTC;
+    jest.mocked(readRadarRuntimeConfig).mockResolvedValue(
+      {} as Awaited<ReturnType<typeof readRadarRuntimeConfig>>
+    );
+    jest.mocked(peekRadarRuntimeConfig).mockReturnValue(stateRuntime);
+    jest.mocked(readActiveRadarSubscribers).mockResolvedValue([]);
+    jest.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    for (const key of envKeys) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else Object.assign(process.env, { [key]: savedEnv[key] });
+    }
+    jest.restoreAllMocks();
+  });
+
+  function makeDeps() {
+    const order: string[] = [];
+    const readSent = jest.fn(async (key?: string) => {
+      order.push(`readSent:${key}`);
+      return [] as SentAlert[];
+    });
+    const enqueue = jest.fn(async (deliveries: RadarOutboxDelivery[]) => {
+      order.push("enqueue");
+      return deliveries.length;
+    });
+    const writeSent = jest.fn(async (rows: SentAlert[], key?: string) => {
+      order.push(`writeSent:${key}:${rows.length}`);
+    });
+    const drain = jest.fn(async () => {
+      order.push("drain");
+      return { sent: 2 } as Awaited<ReturnType<typeof drainRadarAlertOutbox>>;
+    });
+    const deps = { readSent, writeSent, enqueue, drain } as unknown as StateAlertDeps;
+    return { deps, order, readSent, writeSent, enqueue, drain };
+  }
+
+  it("HTML trạng thái có plan swing4h, nút chart + Mở Radar", () => {
+    const html = buildStateAlertHtml(state({ price: 100 }), "entry-zone", market, {
+      baseUrl: "https://radar.test",
+      now: new Date("2026-11-23T07:32:40.000Z"),
+    });
+
+    expect(html).toContain("RADAR STATE");
+    expect(html).toContain("Giá vào vùng entry");
+    expect(html).toContain("$BREV");
+    expect(html).toContain("Entry: 99–101");
+    expect(html).toContain("SL: 97");
+    expect(html).toContain("TP1: 104 · TP2: 108 · R:R 2");
+    expect(html).toContain("14:32 ICT");
+    expect(buildStateAlertButtons(state(), "https://radar.test")).toEqual([
+      { text: "Chart Binance", url: "https://www.binance.com/en/futures/BREVUSDT" },
+      { text: "Mở Radar", url: "https://radar.test/radar?symbol=BREV" },
+    ]);
+  });
+
+  it("webhook tắt vẫn enqueue Telegram, ghi dedupe sau enqueue, rồi drain", async () => {
+    const input = state({ price: 100 });
+    const mocks = makeDeps();
+
+    const sent = await dispatchStateAlerts([input], market, mocks.deps);
+
+    expect(sent).toBe(2);
+    expect(mocks.order).toEqual([
+      "readSent:radar.alerts.invalidations.sent",
+      "enqueue",
+      "writeSent:radar.alerts.invalidations.sent:1",
+      "drain",
+    ]);
+    const deliveries = mocks.enqueue.mock.calls[0][0] as RadarOutboxDelivery[];
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0]).toMatchObject({
+      alertKey: stateAlertKey(input, "entry-zone"),
+      channel: "telegram",
+      targetKey: "telegram:-100999:",
+      payload: { chatId: "-100999" },
+    });
+    const payload = deliveries[0].payload as {
+      html?: string;
+      buttons?: Array<{ text: string; url: string }>;
+    };
+    expect(payload.html).toContain("RADAR STATE");
+    expect(payload.html).toContain("SL: 97");
+    expect(payload.buttons?.map((button) => button.text)).toEqual(["Chart Binance", "Mở Radar"]);
+    expect(mocks.writeSent.mock.calls[0][0].map((row) => row.key)).toEqual([
+      stateAlertKey(input, "entry-zone"),
+    ]);
+  });
+
+  it("có webhook thì fan-out webhook (payload cũ) + Telegram cho cùng alert", async () => {
+    jest.mocked(peekRadarRuntimeConfig).mockReturnValue({
+      ...stateRuntime,
+      alertWebhookUrl: "https://hook.test/state",
+    } as RadarRuntimeConfig);
+    const input = state({ price: 94 });
+    const mocks = makeDeps();
+
+    await dispatchStateAlerts([input], market, mocks.deps);
+
+    const deliveries = mocks.enqueue.mock.calls[0][0] as RadarOutboxDelivery[];
+    expect(deliveries).toHaveLength(2);
+    expect(deliveries.map((delivery) => delivery.channel).sort()).toEqual([
+      "telegram",
+      "webhook",
+    ]);
+    const webhook = deliveries.find((delivery) => delivery.channel === "webhook")!;
+    expect(webhook.alertKey).toBe(stateAlertKey(input, "invalidation"));
+    expect(Object.keys(webhook.payload).sort()).toEqual(
+      ["at", "bias", "event", "price", "symbol", "text", "url"].sort()
+    );
+    expect(webhook.payload.text).toContain("Kế hoạch:");
+  });
+
+  it("target có minScore cao hơn score tín hiệu cũ thì không gửi Telegram", async () => {
+    jest.mocked(peekRadarRuntimeConfig).mockReturnValue({
+      alertWebhookUrl: null,
+      telegramTargets: [{ chatId: "-100999", minScore: 90 }],
+    } as unknown as RadarRuntimeConfig);
+    const mocks = makeDeps();
+
+    const sent = await dispatchStateAlerts([state({ score: 70 })], market, mocks.deps);
+
+    expect(sent).toBe(0);
+    expect(mocks.enqueue).not.toHaveBeenCalled();
+    expect(mocks.writeSent).not.toHaveBeenCalled();
   });
 });

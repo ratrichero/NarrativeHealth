@@ -146,6 +146,62 @@ export function coerceRadarTelegramTargets(
   return targets;
 }
 
+/** Gộp target tĩnh (DB/env) với subscriber, bỏ trùng theo chat+topic. */
+export function mergeRadarTelegramTargets(
+  ...groups: RadarTelegramTarget[][]
+): RadarTelegramTarget[] {
+  const seen = new Set<string>();
+  const merged: RadarTelegramTarget[] = [];
+  for (const group of groups) {
+    for (const target of group) {
+      const key = `${target.chatId}:${target.threadId ?? ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(target);
+    }
+  }
+  return merged;
+}
+
+/** Subscriber tối thiểu để dựng target — tách khỏi row DB cho dễ test. */
+export interface RadarSubscriberTargetSource {
+  id: number;
+  chatId: string;
+  threadId: number;
+  minScore: number | null;
+  status: string;
+}
+
+/**
+ * RADAR-TG P4: kênh đích = target tĩnh (DB/env) + subscriber ACTIVE. Dedupe
+ * theo chat+topic; target tĩnh đứng trước nên thắng khi trùng (giữ label/
+ * ngưỡng cấu hình tay). "ACTIVE" được lọc lại ở đây dù DB đã lọc.
+ */
+export function buildRadarTelegramTargets(
+  staticTargets: RadarTelegramTarget[],
+  subscribers: RadarSubscriberTargetSource[]
+): RadarTelegramTarget[] {
+  const subscriberTargets: RadarTelegramTarget[] = subscribers
+    .filter((subscriber) => subscriber.status === "ACTIVE")
+    .map((subscriber) => ({
+      chatId: subscriber.chatId,
+      ...(subscriber.threadId > 0 ? { threadId: subscriber.threadId } : {}),
+      label: `subscriber:${subscriber.id}`,
+      ...(subscriber.minScore !== null ? { minScore: subscriber.minScore } : {}),
+    }));
+  return mergeRadarTelegramTargets(staticTargets, subscriberTargets);
+}
+
+/** Ngưỡng riêng của từng target lọc theo score của row. */
+export function selectRadarTelegramTargets(
+  targets: RadarTelegramTarget[],
+  score: number
+): RadarTelegramTarget[] {
+  return targets.filter(
+    (target) => target.minScore === undefined || score >= target.minScore
+  );
+}
+
 /**
  * So sánh không phụ thuộc thứ tự field/thứ tự kênh — dùng cho UI biết giá
  * trị có trùng env hay không (trùng thì bỏ ghim thay vì ghi DB).

@@ -512,6 +512,7 @@ export async function recordAllRadarCohorts(
       invalidationPrice: prev.invalidationPrice ?? null,
       invalidationNote: prev.invalidationNote ?? null,
       setup: prev.setup ?? null,
+      score: prev.score,
       prevAt: prev.at,
     });
   }

@@ -13,6 +13,7 @@
  */
 
 import { safeFetch } from "@/lib/net/safe-fetch";
+import { buildRadarTelegramTargets, type RadarTelegramTarget } from "@/lib/settings/radar-telegram-targets";
 
 export interface AlertDeliveryRule {
   id: number;
@@ -246,16 +247,68 @@ export async function dispatchAlert(
  * Dùng cho daily backtest digest. Trả về số kênh nhận được — 0 nghĩa là chưa
  * cấu hình kênh nào (caller không nên đánh dấu "đã gửi").
  */
+/**
+ * Gửi text tới các kênh Telegram của Radar (target DB/env + subscriber /start)
+ * để alert vận hành/catalyst cũng tới kênh người dùng đang theo dõi. Lỗi đọc
+ * config/DB được nuốt — kênh alert cũ vẫn chạy bình thường.
+ *
+ * Nếu `TELEGRAM_CHAT_ID` trùng một target không có topic thì bỏ qua target đó
+ * để không gửi hai lần cùng một chat.
+ */
+async function sendRadarTelegram(text: string): Promise<number> {
+  const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  if (!token) return 0;
+
+  let targets: RadarTelegramTarget[] = [];
+  try {
+    const [config, subscribers] = await Promise.all([
+      import("@/lib/settings/radar-config"),
+      import("@/lib/radar/subscribers"),
+    ]);
+    await config.readRadarRuntimeConfig();
+    const runtime = config.peekRadarRuntimeConfig();
+    const active = await subscribers.readActiveRadarSubscribers().catch((error: unknown) => {
+      console.warn(
+        "[alert-delivery] Không đọc được radar_subscribers:",
+        error instanceof Error ? error.message : String(error)
+      );
+      return [];
+    });
+    targets = buildRadarTelegramTargets(runtime.telegramTargets ?? [], active);
+  } catch (error) {
+    console.warn(
+      "[alert-delivery] Không đọc được kênh Telegram Radar:",
+      error instanceof Error ? error.message : String(error)
+    );
+    return 0;
+  }
+
+  const legacyChatId = process.env.TELEGRAM_CHAT_ID?.trim();
+  let delivered = 0;
+  for (const target of targets) {
+    if (legacyChatId && !target.threadId && target.chatId === legacyChatId) continue;
+    const ok = await sendTelegramMessage({
+      token,
+      chatId: target.chatId,
+      threadId: target.threadId ?? null,
+      text,
+    });
+    if (ok) delivered += 1;
+  }
+  return delivered;
+}
+
 export async function dispatchCustomText(label: string, text: string): Promise<number> {
   const payload: AlertDeliveryPayload = {
     ruleId: 0,
     ruleName: label,
     triggerType: "DAILY_DIGEST",
   };
-  const results = await Promise.all([
+  const [telegram, webhook, email, radarTelegram] = await Promise.all([
     sendTelegram(text),
     sendWebhook(payload, text),
     sendEmail(payload, text),
+    sendRadarTelegram(text),
   ]);
-  return results.filter(Boolean).length;
+  return (telegram ? 1 : 0) + (webhook ? 1 : 0) + (email ? 1 : 0) + radarTelegram;
 }

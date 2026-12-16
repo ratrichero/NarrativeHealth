@@ -23,6 +23,7 @@ import {
 import {
   RADAR_ALERTS_SENT_KEY,
   RADAR_CLUSTER_ALERTS_SENT_KEY,
+  RADAR_STATE_ALERTS_SENT_KEY,
   drainRadarAlertOutbox,
   enqueueRadarOutbox,
   type RadarOutboxDelivery,
@@ -32,16 +33,24 @@ import { alertDeliveryPolicy, type CohortMode } from "@/lib/market/fast-lane";
 import {
   RADAR_TELEGRAM_TARGETS_ENV,
   parseRadarTelegramTargets,
+  buildRadarTelegramTargets,
+  selectRadarTelegramTargets,
+  type RadarSubscriberTargetSource,
   type RadarTelegramTarget,
 } from "@/lib/settings/radar-telegram-targets";
 
 // Re-export để code/test cũ vẫn import từ `@/lib/market/alerts` như trước.
-export { RADAR_TELEGRAM_TARGETS_ENV, parseRadarTelegramTargets };
-export type { RadarTelegramTarget };
+export {
+  RADAR_TELEGRAM_TARGETS_ENV,
+  parseRadarTelegramTargets,
+  buildRadarTelegramTargets,
+  selectRadarTelegramTargets,
+};
+export type { RadarSubscriberTargetSource, RadarTelegramTarget };
 
 const KEY = RADAR_ALERTS_SENT_KEY;
 const CLUSTER_KEY = RADAR_CLUSTER_ALERTS_SENT_KEY;
-const INVALIDATION_KEY = "radar.alerts.invalidations.sent";
+const INVALIDATION_KEY = RADAR_STATE_ALERTS_SENT_KEY;
 const MAX_SENT = 200;
 const KEEP_DAYS = 7;
 /** Số fact tối đa kèm một alert catalyst (1–3, đủ để đọc, không thành bài báo). */
@@ -210,62 +219,6 @@ export function radarTelegramTargets(): RadarTelegramTarget[] {
   return parseRadarTelegramTargets(process.env[RADAR_TELEGRAM_TARGETS_ENV]);
 }
 
-/** Gộp target tĩnh (DB/env) với subscriber, bỏ trùng theo chat+topic. */
-export function mergeRadarTelegramTargets(
-  ...groups: RadarTelegramTarget[][]
-): RadarTelegramTarget[] {
-  const seen = new Set<string>();
-  const merged: RadarTelegramTarget[] = [];
-  for (const group of groups) {
-    for (const target of group) {
-      const key = `${target.chatId}:${target.threadId ?? ""}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      merged.push(target);
-    }
-  }
-  return merged;
-}
-
-/** Subscriber tối thiểu để dựng target — tách khỏi row DB cho dễ test. */
-export interface RadarSubscriberTargetSource {
-  id: number;
-  chatId: string;
-  threadId: number;
-  minScore: number | null;
-  status: string;
-}
-
-/**
- * RADAR-TG P4: kênh đích = target tĩnh (DB/env) + subscriber ACTIVE. Dedupe
- * theo chat+topic; target tĩnh đứng trước nên thắng khi trùng (giữ label/
- * ngưỡng cấu hình tay). "ACTIVE" được lọc lại ở đây dù DB đã lọc.
- */
-export function buildRadarTelegramTargets(
-  staticTargets: RadarTelegramTarget[],
-  subscribers: RadarSubscriberTargetSource[]
-): RadarTelegramTarget[] {
-  const subscriberTargets: RadarTelegramTarget[] = subscribers
-    .filter((subscriber) => subscriber.status === "ACTIVE")
-    .map((subscriber) => ({
-      chatId: subscriber.chatId,
-      ...(subscriber.threadId > 0 ? { threadId: subscriber.threadId } : {}),
-      label: `subscriber:${subscriber.id}`,
-      ...(subscriber.minScore !== null ? { minScore: subscriber.minScore } : {}),
-    }));
-  return mergeRadarTelegramTargets(staticTargets, subscriberTargets);
-}
-
-/** Ngưỡng riêng của từng target lọc theo score của row. */
-export function selectRadarTelegramTargets(
-  targets: RadarTelegramTarget[],
-  score: number
-): RadarTelegramTarget[] {
-  return targets.filter(
-    (target) => target.minScore === undefined || score >= target.minScore
-  );
-}
-
 /** Gốc URL công khai (http/https), bỏ dấu `/` cuối; thiếu/hỏng → null. */
 export function radarPublicBaseUrl(): string | null {
   const raw = process.env[RADAR_PUBLIC_URL_ENV]?.trim();
@@ -291,8 +244,14 @@ function signedPct(value: number): string {
   return `${value > 0 ? "+" : ""}${value.toFixed(2)}%`;
 }
 
-/** Entry/SL tham chiếu từ ATR, cùng công thức với trang chi tiết radar. */
+/**
+ * Setup của row: ưu tiên `row.setup` đã chấm bằng ATR 4h + preset `swing4h`
+ * (cùng công thức với trang Radar/track-record). Chỉ rơi về ATR ngày khi row
+ * cũ chưa có `setup`. Không dựng lại vùng entry căn giữa giá bằng preset legacy
+ * nữa — vùng đó khác vùng hồi mà ledger/alert trạng thái thực sự theo dõi.
+ */
 export function radarSetupLevels(row: RadarRow): SetupLevels | null {
+  if (row.setup) return row.setup;
   if (!row.atrPct || row.atrPct <= 0) return null;
   const atr = (row.price * row.atrPct) / 100;
   if (isBullishBias(row.bias)) return buildSetup("BULLISH", row.price, atr);
@@ -331,7 +290,7 @@ export function buildRadarAlertHtml(
   row: RadarRow,
   market: RadarMarketContext,
   facts: CatalystFact[] = [],
-  options: { baseUrl?: string | null; now?: Date } = {}
+  options: { baseUrl?: string | null; now?: Date; tier?: RadarAlertTier | null } = {}
 ): string {
   const esc = escapeTelegramHtml;
   const bullish = isBullishBias(row.bias);
@@ -339,10 +298,11 @@ export function buildRadarAlertHtml(
   const shown = facts.slice(0, CATALYST_ALERT_FACT_LIMIT);
   const setup = radarSetupLevels(row);
   const invalidation = row.invalidationPrice;
+  const tier = options.tier !== undefined ? options.tier : classifyAlertTier(row);
 
   const lines: string[] = [
     `${bullish ? "🟢" : "🔴"} <b>RADAR</b> · <b>$${esc(row.symbol)}</b> · ${direction}`,
-    `${esc(row.label)} · score <b>${row.score}</b>/100 · entry ${row.entryQuality}/100`,
+    `${esc(row.label)} · score <b>${row.score}</b>/100 · entry ${row.entryQuality}/100 · tier <b>${tier ?? "—"}</b>`,
     `Giá <b>${fmtPrice(row.price)}</b> · 24h ${signedPct(row.changePct)}${
       row.impulseAgeHours !== null && row.impulseAgeHours !== undefined
         ? ` · impulse ${row.impulseAgeHours.toFixed(1)}h`
@@ -351,7 +311,14 @@ export function buildRadarAlertHtml(
   ];
 
   if (row.clusterLabel) {
-    lines.push(`Cluster: ${esc(row.clusterLabel)} (${row.clusterSize ?? 1} coin)`);
+    const role = row.clusterLeader ? " · leader" : row.clusterLaggard ? " · laggard" : "";
+    lines.push(`Cluster: ${esc(row.clusterLabel)} (${row.clusterSize ?? 1} coin)${role}`);
+  }
+  if (row.chaseRisk) {
+    lines.push("⚠️ <b>Không đuổi giá</b> — move đã quá xa điểm nổ.");
+  }
+  if (row.liquidityRisk) {
+    lines.push("⚠️ <b>Thanh khoản mỏng</b> — setup khó khớp giá tốt.");
   }
   lines.push(
     `Regime: ${esc(market.regime)} · BTC ${market.btcChangePct !== null ? signedPct(market.btcChangePct) : "—"}`
@@ -368,6 +335,12 @@ export function buildRadarAlertHtml(
     lines.push("", "<b>Kế hoạch tham chiếu</b>");
     if (setup) {
       lines.push(`• Entry: ${fmtPrice(setup.entryLow)}–${fmtPrice(setup.entryHigh)}`);
+      lines.push(`• SL: ${fmtPrice(setup.stopLoss)}`);
+      const rr =
+        setup.riskRewardRatio !== null && setup.riskRewardRatio !== undefined
+          ? ` · R:R ${setup.riskRewardRatio}`
+          : "";
+      lines.push(`• TP1: ${fmtPrice(setup.tp1)} · TP2: ${fmtPrice(setup.tp2)}${rr}`);
     }
     if (invalidation !== null && invalidation !== undefined && Number.isFinite(invalidation)) {
       const distancePct = ((invalidation - row.price) / row.price) * 100;
@@ -654,7 +627,7 @@ export async function dispatchRadarAlerts(
     if (canTelegram && policy.telegram) {
       const eligible = selectRadarTelegramTargets(targets, row.score);
       if (eligible.length > 0) {
-        const html = buildRadarAlertHtml(row, market, facts, { baseUrl, now: queuedAt });
+        const html = buildRadarAlertHtml(row, market, facts, { baseUrl, now: queuedAt, tier });
         const buttons = buildRadarAlertButtons(row, baseUrl);
         for (const target of eligible) {
           forCandidate.push({
@@ -724,6 +697,11 @@ export async function dispatchRadarAlerts(
   return drained?.sent ?? 0;
 }
 
+/** Setup đã ghi cùng tín hiệu cũ; ledger cũ không lưu R:R nên field đó tuỳ chọn. */
+export type StateAlertSetup = Omit<SetupLevels, "riskRewardRatio"> & {
+  riskRewardRatio?: number | null;
+};
+
 export interface StateAlertInput {
   symbol: string;
   side: string;
@@ -733,7 +711,10 @@ export interface StateAlertInput {
   price: number;
   invalidationPrice: number | null;
   invalidationNote?: string | null;
-  setup?: { entryLow: number; entryHigh: number } | null;
+  /** Setup đã ghi cùng tín hiệu cũ (swing4h: entry hồi + SL/TP1/TP2/R:R). */
+  setup?: StateAlertSetup | null;
+  /** Score của tín hiệu cũ — dùng siết target Telegram có `minScore` riêng. */
+  score?: number | null;
   /** Thời điểm ghi của tín hiệu — một phần của khoá dedupe. */
   prevAt: string;
 }
@@ -800,6 +781,50 @@ export function selectStateAlerts(
   return selected;
 }
 
+function setupPlanParts(setup: StateAlertSetup | null | undefined): string[] {
+  if (!setup) return [];
+  const parts: string[] = [];
+  if (Number.isFinite(setup.entryLow) && Number.isFinite(setup.entryHigh)) {
+    parts.push(`Entry ${fmtPrice(setup.entryLow)}–${fmtPrice(setup.entryHigh)}`);
+  }
+  if (Number.isFinite(setup.stopLoss)) parts.push(`SL ${fmtPrice(setup.stopLoss)}`);
+  if (Number.isFinite(setup.tp1)) parts.push(`TP1 ${fmtPrice(setup.tp1)}`);
+  if (Number.isFinite(setup.tp2)) parts.push(`TP2 ${fmtPrice(setup.tp2)}`);
+  if (
+    setup.riskRewardRatio !== null &&
+    setup.riskRewardRatio !== undefined &&
+    Number.isFinite(setup.riskRewardRatio)
+  ) {
+    parts.push(`R:R ${setup.riskRewardRatio}`);
+  }
+  return parts;
+}
+
+function setupPlanHtmlLines(setup: StateAlertSetup | null | undefined): string[] {
+  if (!setup) return [];
+  const lines: string[] = [];
+  if (Number.isFinite(setup.entryLow) && Number.isFinite(setup.entryHigh)) {
+    lines.push(`• Entry: ${fmtPrice(setup.entryLow)}–${fmtPrice(setup.entryHigh)}`);
+  }
+  if (Number.isFinite(setup.stopLoss)) {
+    lines.push(`• SL: ${fmtPrice(setup.stopLoss)}`);
+  }
+  const tp1 = Number.isFinite(setup.tp1) ? fmtPrice(setup.tp1) : "—";
+  const tp2 = Number.isFinite(setup.tp2) ? fmtPrice(setup.tp2) : "—";
+  const rr =
+    setup.riskRewardRatio !== null &&
+    setup.riskRewardRatio !== undefined &&
+    Number.isFinite(setup.riskRewardRatio)
+      ? ` · R:R ${setup.riskRewardRatio}`
+      : "";
+  if (Number.isFinite(setup.tp1) || Number.isFinite(setup.tp2)) {
+    lines.push(`• TP1: ${tp1} · TP2: ${tp2}${rr}`);
+  } else if (rr) {
+    lines.push(`• R:R ${setup.riskRewardRatio}`);
+  }
+  return lines;
+}
+
 function stateAlertText(
   input: StateAlertInput,
   kind: StateAlertKind,
@@ -813,19 +838,81 @@ function stateAlertText(
         : `[Radar] Bỏ lỡ vùng entry: $${input.symbol} (${input.side})`;
   const detail =
     kind === "invalidation"
-      ? `Nhãn ${input.bias} không còn đúng — giá ${pct(input.price)} đã vượt mốc vô hiệu ${input.invalidationPrice}.`
+      ? `Nhãn ${input.bias} không còn đúng — giá ${fmtPrice(input.price)} đã vượt mốc vô hiệu ${input.invalidationPrice === null ? "—" : fmtPrice(input.invalidationPrice)}.`
       : kind === "entry-zone"
-        ? `Giá ${pct(input.price)} đã vào vùng ${input.setup?.entryLow}–${input.setup?.entryHigh} của tín hiệu ${input.bias}.`
-        : `Giá ${pct(input.price)} đã đi quá vùng entry ${input.setup?.entryLow}–${input.setup?.entryHigh} — đừng đuổi.`;
+        ? `Giá ${fmtPrice(input.price)} đã vào vùng ${input.setup ? fmtPrice(input.setup.entryLow) : "—"}–${input.setup ? fmtPrice(input.setup.entryHigh) : "—"} của tín hiệu ${input.bias}.`
+        : `Giá ${fmtPrice(input.price)} đã đi quá vùng entry ${input.setup ? fmtPrice(input.setup.entryLow) : "—"}–${input.setup ? fmtPrice(input.setup.entryHigh) : "—"} — đừng đuổi.`;
+  const plan = setupPlanParts(input.setup);
   return [
     headline,
     detail,
+    plan.length > 0 ? `Kế hoạch: ${plan.join(" · ")}` : null,
     input.invalidationNote ? `Điều kiện vô hiệu: ${input.invalidationNote}.` : null,
     `Regime: ${market.regime} · BTC ${market.btcChangePct?.toFixed(2) ?? "—"}%`,
     "Không phải khuyến nghị đầu tư.",
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+/** Nút cho alert trạng thái: chart Binance + deep link Radar của đúng symbol. */
+export function buildStateAlertButtons(
+  input: StateAlertInput,
+  baseUrl: string | null = radarPublicBaseUrl()
+): TelegramInlineButton[] {
+  const pair = `${input.symbol.toUpperCase()}USDT`;
+  const buttons: TelegramInlineButton[] = [
+    { text: "Chart Binance", url: `https://www.binance.com/en/futures/${encodeURIComponent(pair)}` },
+  ];
+  if (baseUrl) {
+    buttons.push({ text: "Mở Radar", url: `${baseUrl}/radar?symbol=${encodeURIComponent(input.symbol)}` });
+  }
+  return buttons;
+}
+
+/** Tin Telegram HTML cho alert trạng thái — đủ để quyết định, gồm plan swing4h. */
+export function buildStateAlertHtml(
+  input: StateAlertInput,
+  kind: StateAlertKind,
+  market: RadarMarketContext,
+  options: { baseUrl?: string | null; now?: Date } = {}
+): string {
+  const esc = escapeTelegramHtml;
+  const headline =
+    kind === "invalidation"
+      ? "⚠️ <b>RADAR STATE</b> · Nhãn vô hiệu"
+      : kind === "entry-zone"
+        ? "🎯 <b>RADAR STATE</b> · Giá vào vùng entry"
+        : "⏭️ <b>RADAR STATE</b> · Bỏ lỡ vùng entry";
+  const price = fmtPrice(input.price);
+  const setup = input.setup ?? null;
+  const entryLow = setup ? fmtPrice(setup.entryLow) : "—";
+  const entryHigh = setup ? fmtPrice(setup.entryHigh) : "—";
+  const detail =
+    kind === "invalidation"
+      ? `Nhãn <b>${esc(input.bias)}</b> không còn đúng — giá <b>${price}</b> đã vượt mốc vô hiệu <b>${input.invalidationPrice === null ? "—" : fmtPrice(input.invalidationPrice)}</b>.`
+      : kind === "entry-zone"
+        ? `Giá <b>${price}</b> đã vào vùng <b>${entryLow}–${entryHigh}</b> của tín hiệu <b>${esc(input.bias)}</b>.`
+        : `Giá <b>${price}</b> đã đi quá vùng entry <b>${entryLow}–${entryHigh}</b> — đừng đuổi.`;
+
+  const lines: string[] = [
+    headline,
+    `<b>$${esc(input.symbol)}</b> · ${esc(input.side)} · tín hiệu ${esc(input.bias)}`,
+    detail,
+  ];
+  if (input.invalidationNote) {
+    lines.push(`Điều kiện vô hiệu: ${esc(input.invalidationNote)}`);
+  }
+  const planLines = setupPlanHtmlLines(setup);
+  if (planLines.length > 0) {
+    lines.push("", "<b>Kế hoạch tham chiếu</b>", ...planLines);
+  }
+  lines.push(
+    `Regime: ${esc(market.regime)} · BTC ${market.btcChangePct !== null ? signedPct(market.btcChangePct) : "—"}`,
+    "",
+    `Cập nhật ${ictClock(options.now ?? new Date())} ICT · không phải khuyến nghị đầu tư.`
+  );
+  return lines.join("\n");
 }
 
 /** Muted symbols qua `RADAR_ALERT_MUTED=BTC,ETH` — tắt alert cho coin ồn. */
@@ -849,17 +936,57 @@ function inQuietHours(now = new Date()): boolean {
   return start <= end ? hour >= start && hour < end : hour >= start || hour < end;
 }
 
-/** Gửi cảnh báo trạng thái (vô hiệu / vào vùng entry / bỏ lỡ entry). */
+/** I/O của `dispatchStateAlerts` — inject để test không cần DB/outbox thật. */
+export interface StateAlertDeps {
+  readSent: (key?: string) => Promise<SentAlert[]>;
+  writeSent: (sent: SentAlert[], key?: string) => Promise<void>;
+  enqueue: typeof enqueueRadarOutbox;
+  drain: typeof drainRadarAlertOutbox;
+}
+
+/**
+ * Gửi cảnh báo trạng thái (vô hiệu / vào vùng entry / bỏ lỡ entry) qua outbox
+ * chung: webhook (payload cũ) + Telegram Radar (target tĩnh + subscriber) HTML
+ * kèm plan swing4h. Dedupe ghi sau khi enqueue thành công; retry/backoff do
+ * outbox lo, không còn gửi webhook trực tiếp một lần rồi mất.
+ */
 export async function dispatchStateAlerts(
   inputs: StateAlertInput[],
-  market: RadarMarketContext
+  market: RadarMarketContext,
+  deps: Partial<StateAlertDeps> = {}
 ): Promise<number> {
   if (process.env.NODE_ENV === "test" || process.env.RADAR_DEMO === "1") return 0;
   if (inputs.length === 0 || inQuietHours()) return 0;
-  const url = peekRadarRuntimeConfig().alertWebhookUrl;
-  if (!url) return 0;
 
-  const sent = await readSent(INVALIDATION_KEY);
+  const io: StateAlertDeps = {
+    readSent,
+    writeSent,
+    enqueue: enqueueRadarOutbox,
+    drain: drainRadarAlertOutbox,
+    ...deps,
+  };
+
+  await readRadarRuntimeConfig();
+  const runtime = peekRadarRuntimeConfig();
+  const url = runtime.alertWebhookUrl;
+  const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  let subscribers: RadarSubscriber[] = [];
+  if (botToken) {
+    try {
+      subscribers = await readActiveRadarSubscribers();
+    } catch (error) {
+      console.warn(
+        "[RADAR-ALERT] Không đọc được radar_subscribers cho state:",
+        error instanceof Error ? error.message : String(error)
+      );
+    }
+  }
+  const targets = botToken ? buildRadarTelegramTargets(runtime.telegramTargets, subscribers) : [];
+  const canTelegram = Boolean(botToken) && targets.length > 0;
+  if (!url && !canTelegram) return 0;
+
+  const baseUrl = radarPublicBaseUrl();
+  const sent = await io.readSent(INVALIDATION_KEY);
   const cutoff = Date.now() - KEEP_DAYS * 86_400_000;
   const kept = sent.filter((item) => {
     const at = new Date(item.at).getTime();
@@ -872,50 +999,101 @@ export async function dispatchStateAlerts(
   );
   if (candidates.length === 0) return 0;
 
-  let delivered = 0;
+  const queuedAt = new Date();
+  const deliveries: RadarOutboxDelivery[] = [];
+  const queuedKeys = new Set<string>();
+
   for (const candidate of candidates) {
     const { input, kind } = candidate;
-    try {
-      const response = await fetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
+    const alertKey = stateAlertKey(input, kind);
+    const forCandidate: RadarOutboxDelivery[] = [];
+
+    if (url) {
+      forCandidate.push({
+        alertKey,
+        channel: "webhook",
+        targetKey: "webhook",
+        tier: null,
+        biasLogId: null,
+        payload: {
           text: stateAlertText(input, kind, market),
           symbol: input.symbol,
           bias: input.bias,
           price: input.price,
           event: kind,
-          at: new Date().toISOString(),
+          at: queuedAt.toISOString(),
           url: `/radar?symbol=${input.symbol}`,
-        }),
-        signal: AbortSignal.timeout(8_000),
+        },
       });
-      if (!response.ok) continue;
-      kept.push({
-        key: stateAlertKey(input, kind),
-        at: new Date().toISOString(),
-        symbol: input.symbol,
-      });
-      delivered += 1;
-    } catch (error) {
-      console.warn(
-        "[RADAR-ALERT] Webhook state lỗi:",
-        error instanceof Error ? error.message : String(error)
-      );
     }
+
+    if (canTelegram) {
+      const eligible =
+        input.score !== null && input.score !== undefined
+          ? selectRadarTelegramTargets(targets, input.score)
+          : targets;
+      if (eligible.length > 0) {
+        const html = buildStateAlertHtml(input, kind, market, { baseUrl, now: queuedAt });
+        const buttons = buildStateAlertButtons(input, baseUrl);
+        for (const target of eligible) {
+          forCandidate.push({
+            alertKey,
+            channel: "telegram",
+            targetKey: `telegram:${target.chatId}:${target.threadId ?? ""}`,
+            tier: null,
+            biasLogId: null,
+            payload: {
+              html,
+              buttons,
+              chatId: target.chatId,
+              ...(target.threadId ? { threadId: target.threadId } : {}),
+            },
+          });
+        }
+      }
+    }
+
+    if (forCandidate.length === 0) continue;
+    deliveries.push(...forCandidate);
+    queuedKeys.add(alertKey);
   }
 
-  if (delivered > 0) {
-    try {
-      await writeSent(kept.slice(-MAX_SENT), INVALIDATION_KEY);
-    } catch (error) {
-      console.warn(
-        "[RADAR-ALERT] Không lưu được state sent:",
-        error instanceof Error ? error.message : String(error)
-      );
-    }
+  if (deliveries.length === 0) return 0;
+
+  try {
+    const inserted = await io.enqueue(deliveries, queuedAt.getTime());
+    if (inserted === 0) return 0;
+  } catch (error) {
+    console.warn(
+      "[RADAR-ALERT] Không ghi được outbox state:",
+      error instanceof Error ? error.message : String(error)
+    );
+    return 0;
   }
-  return delivered;
+
+  for (const candidate of candidates) {
+    const { input, kind } = candidate;
+    const alertKey = stateAlertKey(input, kind);
+    if (!queuedKeys.has(alertKey)) continue;
+    kept.push({ key: alertKey, at: queuedAt.toISOString(), symbol: input.symbol });
+  }
+  try {
+    await io.writeSent(kept.slice(-MAX_SENT), INVALIDATION_KEY);
+  } catch (error) {
+    console.warn(
+      "[RADAR-ALERT] Không lưu được state sent:",
+      error instanceof Error ? error.message : String(error)
+    );
+  }
+
+  const drained = await io.drain().catch((error) => {
+    console.warn(
+      "[RADAR-ALERT] Drain outbox state lỗi:",
+      error instanceof Error ? error.message : String(error)
+    );
+    return null;
+  });
+  return drained?.sent ?? 0;
 }
 
 function pct(value: number): string {

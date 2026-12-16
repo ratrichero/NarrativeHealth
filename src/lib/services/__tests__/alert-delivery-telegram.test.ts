@@ -1,8 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import {
+  dispatchCustomText,
   escapeTelegramHtml,
   sendTelegramMessage,
 } from "@/lib/services/alert-delivery.service";
+import { peekRadarRuntimeConfig } from "@/lib/settings/radar-config";
+import { readActiveRadarSubscribers } from "@/lib/radar/subscribers";
+
+jest.mock("@/lib/settings/radar-config", () => ({
+  readRadarRuntimeConfig: jest.fn(async () => ({})),
+  peekRadarRuntimeConfig: jest.fn(() => ({ telegramTargets: [] })),
+}));
+
+jest.mock("@/lib/radar/subscribers", () => ({
+  readActiveRadarSubscribers: jest.fn(async () => []),
+}));
 
 const realFetch = globalThis.fetch;
 
@@ -78,5 +90,71 @@ describe("escapeTelegramHtml", () => {
     expect(escapeTelegramHtml('<b>&"it\'s"</b>')).toBe(
       "&lt;b&gt;&amp;&quot;it&#39;s&quot;&lt;/b&gt;"
     );
+  });
+});
+
+describe("dispatchCustomText — nối alert vận hành/catalyst vào Telegram Radar", () => {
+  const envKeys = [
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_CHAT_ID",
+    "ALERT_WEBHOOK_URL",
+    "RESEND_API_KEY",
+    "ALERT_EMAIL_FROM",
+    "ALERT_EMAIL_TO",
+  ] as const;
+  let savedEnv: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    savedEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+    for (const key of envKeys) delete process.env[key];
+    process.env.TELEGRAM_BOT_TOKEN = "123:abc";
+    jest.mocked(readActiveRadarSubscribers).mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    for (const key of envKeys) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else Object.assign(process.env, { [key]: savedEnv[key] });
+    }
+  });
+
+  it("gửi tới target Radar khi không có TELEGRAM_CHAT_ID và không có webhook/email", async () => {
+    jest.mocked(peekRadarRuntimeConfig).mockReturnValue({
+      telegramTargets: [
+        { chatId: "-100777", threadId: 5 },
+        { chatId: "-100888" },
+      ],
+    } as never);
+
+    const delivered = await dispatchCustomText("Catalyst feed stale", "⚠️ test alert");
+
+    expect(delivered).toBe(2);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const bodies = fetchMock.mock.calls.map(([, init]) =>
+      JSON.parse(String((init as RequestInit).body))
+    );
+    expect(bodies[0]).toMatchObject({
+      chat_id: "-100777",
+      text: "⚠️ test alert",
+      message_thread_id: 5,
+    });
+    expect(bodies[1]).toMatchObject({ chat_id: "-100888", text: "⚠️ test alert" });
+  });
+
+  it("không gửi trùng chat khi TELEGRAM_CHAT_ID trùng target không có topic", async () => {
+    process.env.TELEGRAM_CHAT_ID = "-100888";
+    jest.mocked(peekRadarRuntimeConfig).mockReturnValue({
+      telegramTargets: [{ chatId: "-100888" }, { chatId: "-100777" }],
+    } as never);
+
+    const delivered = await dispatchCustomText("Catalyst feed stale", "hello");
+
+    expect(delivered).toBe(2);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const chatIds = fetchMock.mock.calls.map(([, init]) =>
+      JSON.parse(String((init as RequestInit).body)).chat_id
+    );
+    expect(chatIds.filter((id: string) => id === "-100888")).toHaveLength(1);
+    expect(chatIds.filter((id: string) => id === "-100777")).toHaveLength(1);
   });
 });
