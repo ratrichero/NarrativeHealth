@@ -1133,15 +1133,28 @@ class DataRefreshScheduler:
         completed_at = datetime.now(self.vietnam_tz)
 
         logger.info(
-            "P3 execution loop fired at %s; endpoint=http://localhost:3000/api/admin/p3/execute",
+            "P3 execution loop fired at %s; endpoint=http://localhost:3000/api/scheduler/p3/execute",
             started_at.isoformat(),
         )
 
         try:
             async with httpx.AsyncClient() as client:
+                # SCHEDULER-AUTH: đường riêng ngoài /api/admin/*, route Node
+                # kiểm X-Scheduler-Token (SCHEDULER_CATALYST_TOKEN) lúc chạy.
+                headers = {}
+                token = (settings.scheduler_catalyst_token or "").strip()
+                if token:
+                    headers["X-Scheduler-Token"] = token
+                else:
+                    logger.warning(
+                        "SCHEDULER_CATALYST_TOKEN chưa set — POST "
+                        "/api/scheduler/p3/execute sẽ bị Next từ chối 401; "
+                        "set cùng token cho Next và FastAPI rồi restart."
+                    )
                 response = await client.post(
-                    "http://localhost:3000/api/admin/p3/execute",
+                    "http://localhost:3000/api/scheduler/p3/execute",
                     json={},
+                    headers=headers,
                     timeout=timeout,
                 )
                 if response.status_code == 200:

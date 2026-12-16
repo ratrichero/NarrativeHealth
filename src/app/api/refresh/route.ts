@@ -492,6 +492,13 @@ export async function POST(request: NextRequest) {
       console.log(
         `[P3] Post-refresh execution loop: executed=${p3Result.executed} skipped=${p3Result.skipped} notEligible=${p3Result.notEligible} failed=${p3Result.failed} window=${p3Result.window}`
       );
+      if (p3Result.failed > 0) {
+        const reasons = p3Result.outcomes
+          .filter((outcome) => outcome.action === "failed")
+          .map((outcome) => `narrative ${outcome.narrativeId}: ${outcome.error ?? "unknown"}`)
+          .join(" | ");
+        console.warn(`[P3] Post-refresh failed reasons: ${reasons}`);
+      }
     } catch (error) {
       // P3 execution failure must never break refresh
       console.error("[P3] Post-refresh execution loop failed (non-blocking):", error);

@@ -52,6 +52,11 @@ jest.mock("@/lib/market/alert-outbox", () => ({
   drainRadarAlertOutbox: jest.fn(),
 }));
 
+jest.mock("@/lib/p3/execution-loop", () => ({
+  P3_EXECUTION_JOB_NAME: "p3_execution_loop",
+  runP3ExecutionLoop: jest.fn(),
+}));
+
 import { db } from "@/db";
 import { runtimeGuardResponse } from "@/lib/env/route-guard";
 import {
@@ -66,6 +71,8 @@ import { POST as catalystSyncPOST } from "../catalyst/sync/route";
 import { POST as biasOutcomesPOST } from "../market/radar/bias-outcomes/route";
 import { POST as cohortPOST } from "../market/radar/cohort/route";
 import { POST as outboxPOST } from "../market/radar/outbox/route";
+import { POST as p3ExecutePOST } from "../admin/p3/execute/route";
+import { POST as schedulerP3ExecutePOST } from "../scheduler/p3/execute/route";
 
 const guardMock = runtimeGuardResponse as unknown as jest.Mock;
 const dbMock = db as unknown as Record<string, jest.Mock>;
@@ -122,6 +129,18 @@ const ROUTES: Array<{
     tokenVar: SCHEDULER_CATALYST_TOKEN_VAR,
     url: "http://production.example.com/api/market/radar/outbox",
     post: (request) => outboxPOST(request),
+  },
+  {
+    name: "POST /api/admin/p3/execute",
+    tokenVar: SCHEDULER_CATALYST_TOKEN_VAR,
+    url: "http://production.example.com/api/admin/p3/execute",
+    post: (request) => p3ExecutePOST(request),
+  },
+  {
+    name: "POST /api/scheduler/p3/execute",
+    tokenVar: SCHEDULER_CATALYST_TOKEN_VAR,
+    url: "http://production.example.com/api/scheduler/p3/execute",
+    post: (request) => schedulerP3ExecutePOST(request),
   },
 ];
 

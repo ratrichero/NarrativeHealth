@@ -15,7 +15,7 @@
  * - Reuse existing P3CalculationContext
  */
 
-import { and, eq, gte, lte, desc, inArray, count } from "drizzle-orm";
+import { and, eq, gte, lte, desc, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import {
   coins,
@@ -108,7 +108,7 @@ export interface PreparedRotationInputs {
   volumeExpansion: number | null;
   oiConfirmation: number | null;
   firstRun: boolean;
-  /** P3-16 bootstrap phase derived from the narrative's persisted VALID artifact count. */
+  /** P3-16 bootstrap phase derived from VALID artifacts inside the active window. */
   bootstrapPhase: P3RotationBootstrapPhase;
 }
 
@@ -770,18 +770,14 @@ export async function prepareRotationInputs(
 
   const rotationFirstRun = historicalBreadthData.length === 0;
 
-  // P3-16: derive the rotation bootstrap phase from the narrative's total persisted
-  // VALID artifact count. 0 → FIRST_RUN, 1 → SECOND_RUN (bounded second bootstrap),
-  // ≥2 → NORMAL (breadthMomentum mandatory, no further bootstrap exceptions).
-  const [validArtifactRow] = await db
-    .select({ artifactCount: count() })
-    .from(p3NarrativeIntelligence)
-    .where(and(
-      eq(p3NarrativeIntelligence.narrativeId, narrativeId),
-      eq(p3NarrativeIntelligence.availabilityState, "VALID"),
-    ));
+  // P3-16: derive the rotation bootstrap phase from VALID artifacts inside the
+  // active 7D window (the same rows used to compute breadthMomentum).
+  // 0 → FIRST_RUN, 1 → SECOND_RUN, ≥2 → NORMAL. Counting the whole history
+  // would leave narratives with old artifacts stuck in NORMAL after a data gap
+  // (no in-window artifacts to derive breadthMomentum, so it can never
+  // succeed and create new ones).
   const bootstrapPhase: P3RotationBootstrapPhase = rotationBootstrapPhase(
-    Number(validArtifactRow?.artifactCount ?? 0)
+    historicalBreadthData.length
   );
 
   if (historicalBreadthData.length >= 2) {
