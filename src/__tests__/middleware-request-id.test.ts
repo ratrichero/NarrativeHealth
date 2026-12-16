@@ -28,13 +28,16 @@ const logMock = logEvent as jest.MockedFunction<typeof logEvent>;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const fetchMock = jest.fn(async () => new Response("{}", { status: 200 }));
+const fetchMock = jest.fn<(...args: unknown[]) => Promise<Response>>(
+  async () => new Response("{}", { status: 200 })
+);
 
 beforeEach(() => {
   verifyMock.mockReset();
   verifyMock.mockResolvedValue({ sub: "admin", username: "ops" } as never);
   logMock.mockReset();
   fetchMock.mockClear();
+  fetchMock.mockImplementation(async () => new Response("{}", { status: 200 }));
   (globalThis as { fetch: unknown }).fetch = fetchMock;
 });
 
@@ -167,5 +170,67 @@ describe("middleware request id on pass-through responses", () => {
 
     expect(res.status).toBe(403);
     expect(res.headers.get("x-request-id")).toBe("req-csrf-1");
+  });
+});
+
+describe("middleware user-auth layer and scheduler token routes", () => {
+  function enableUserAuth() {
+    verifyMock.mockResolvedValue(null as never);
+    fetchMock.mockImplementation(async (input: unknown) => {
+      const url = String(input);
+      if (url.endsWith("/api/auth/mode")) {
+        return new Response(JSON.stringify({ success: true, data: { authEnabled: true } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200 });
+    });
+  }
+
+  const schedulerPaths = [
+    "/api/refresh",
+    "/api/refresh/cleanup",
+    "/api/refresh/coin/30",
+    "/api/refresh/narrative/7",
+    "/api/catalyst/sync",
+    "/api/track-record/snapshots",
+    "/api/square/movers",
+    "/api/market/radar/cohort",
+    "/api/market/radar/bias-outcomes",
+    "/api/market/radar/outbox",
+    "/api/scheduler/p3/execute",
+  ];
+
+  it("blocks a normal API when global auth is on and there is no session", async () => {
+    enableUserAuth();
+    const res = await middleware(new NextRequest("http://localhost/api/coins", { method: "POST" }));
+
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({
+      success: false,
+      error: "Unauthorized — login required.",
+    });
+  });
+
+  it.each(schedulerPaths)("lets scheduler route %s reach the route auth instead of login wall", async (path) => {
+    enableUserAuth();
+    const res = await middleware(new NextRequest(`http://localhost${path}`, { method: "POST" }));
+
+    expect(res.status).not.toBe(401);
+    expect(res.headers.get("x-middleware-next")).toBe("1");
+    // Không gọi probe user-auth cho đường scheduler.
+    const authModeCalls = fetchMock.mock.calls.filter(([input]) =>
+      String(input).endsWith("/api/auth/mode")
+    );
+    expect(authModeCalls).toHaveLength(0);
+  });
+
+  it("does not open other /api/scheduler or /api/refresh paths", async () => {
+    enableUserAuth();
+    for (const path of ["/api/scheduler/other", "/api/refresh/other", "/api/refresh/coin/30/extra"]) {
+      const res = await middleware(new NextRequest(`http://localhost${path}`, { method: "POST" }));
+      expect(res.status).toBe(401);
+    }
   });
 });
