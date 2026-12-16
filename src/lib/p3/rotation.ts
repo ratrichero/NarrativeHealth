@@ -11,15 +11,19 @@ export type P3RotationState = (typeof P3_ROTATION_STATES)[number];
 /**
  * P3-16 — Bounded rotation bootstrap phases.
  *
- * - FIRST_RUN:  zero persisted VALID artifacts → original bootstrap (breadthMomentum may be missing).
- * - SECOND_RUN: exactly one persisted VALID artifact → bounded second bootstrap (breadthMomentum may
- *               be missing; the other 4 mandatory inputs remain required). Explicitly authorized by P3-16.
- * - NORMAL:     ≥2 persisted VALID artifacts → no bootstrap exceptions; breadthMomentum is mandatory.
+ * - FIRST_RUN:  zero VALID artifacts in the active 7D window → original bootstrap
+ *               (breadthMomentum may be missing).
+ * - SECOND_RUN: exactly one VALID artifact in the active 7D window → bounded second bootstrap
+ *               (breadthMomentum may be missing; the other 4 mandatory inputs remain required).
+ *               Explicitly authorized by P3-16.
+ * - NORMAL:     ≥2 VALID artifacts in the active 7D window → no bootstrap exceptions;
+ *               breadthMomentum is mandatory.
  */
 export type P3RotationBootstrapPhase = "FIRST_RUN" | "SECOND_RUN" | "NORMAL";
 
 /**
- * Derives the bootstrap phase from the narrative's persisted VALID artifact count.
+ * Derives the bootstrap phase from the count of VALID artifacts inside the active
+ * 7D window (preparation.ts counts those rows, not the whole history).
  * 0 → FIRST_RUN, 1 → SECOND_RUN, ≥2 → NORMAL (no further bootstrap exceptions).
  */
 export function rotationBootstrapPhase(validArtifactCount: number): P3RotationBootstrapPhase {
