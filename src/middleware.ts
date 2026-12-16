@@ -3,6 +3,7 @@ import { verifySession, SESSION_COOKIE } from "@/lib/auth/session";
 import { isCrossSiteMutation, parseTrustedOrigins } from "@/lib/http/same-origin";
 import { logEvent } from "@/lib/obs/event-log";
 import { requestIdFromHeaders } from "@/lib/obs/request-id";
+import { isSchedulerTokenRoute } from "@/lib/env/scheduler-routes";
 
 /**
  * AUTH-01 — Access control (Edge middleware):
@@ -57,26 +58,6 @@ const INTERNAL_ORIGIN =
 const TRUSTED_CSRF_ORIGINS = parseTrustedOrigins(process.env.CSRF_TRUSTED_ORIGINS);
 
 const SESSION_CHECK_PATH = "/api/auth/check";
-
-// SCHEDULER-AUTH: các đường FastAPI gọi bằng X-Scheduler-Token. Route Node tự
-// kiểm token (env đọc lúc chạy) nên lớp user-auth toàn cục không được chặn;
-// thiếu/sai token vẫn bị route trả 401 fail-closed.
-const SCHEDULER_TOKEN_ROUTES = new Set([
-  "/api/refresh",
-  "/api/refresh/cleanup",
-  "/api/catalyst/sync",
-  "/api/track-record/snapshots",
-  "/api/square/movers",
-  "/api/market/radar/cohort",
-  "/api/market/radar/bias-outcomes",
-  "/api/market/radar/outbox",
-  "/api/scheduler/p3/execute",
-]);
-
-function isSchedulerTokenRoute(pathname: string): boolean {
-  if (SCHEDULER_TOKEN_ROUTES.has(pathname)) return true;
-  return /^\/api\/refresh\/(coin|narrative)\/[^/]+$/.test(pathname);
-}
 
 type Resolved = { id: number; slug: string } | null;
 
@@ -260,7 +241,8 @@ async function handleRequest(request: NextRequest, requestId: string) {
   // Telegram webhook tự xác thực bằng secret token riêng (RADAR-TG P4), nên
   // không được chặn bởi lớp user-auth toàn cục.
   const isTelegramWebhook = pathname === "/api/telegram/webhook";
-  // Scheduler tự xác thực bằng X-Scheduler-Token trong route Node.
+  // SCHEDULER-AUTH: route Node tự kiểm X-Scheduler-Token (env đọc lúc chạy),
+  // nên lớp user-auth toàn cục không chặn các đường trong danh sách dùng chung.
   const isSchedulerRoute = isSchedulerTokenRoute(pathname);
   const isStatic =
     pathname.startsWith("/_next") ||

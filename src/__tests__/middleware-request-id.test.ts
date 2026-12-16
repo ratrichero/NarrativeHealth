@@ -21,6 +21,7 @@ import { verifySession } from "@/lib/auth/session";
 import { isCrossSiteMutation } from "@/lib/http/same-origin";
 import { logEvent } from "@/lib/obs/event-log";
 import { middleware } from "@/middleware";
+import { SCHEDULER_TOKEN_ROUTES } from "@/lib/env/scheduler-routes";
 
 const verifyMock = verifySession as jest.MockedFunction<typeof verifySession>;
 const crossSiteMock = isCrossSiteMutation as jest.MockedFunction<typeof isCrossSiteMutation>;
@@ -188,19 +189,11 @@ describe("middleware user-auth layer and scheduler token routes", () => {
     });
   }
 
-  const schedulerPaths = [
-    "/api/refresh",
-    "/api/refresh/cleanup",
-    "/api/refresh/coin/30",
-    "/api/refresh/narrative/7",
-    "/api/catalyst/sync",
-    "/api/track-record/snapshots",
-    "/api/square/movers",
-    "/api/market/radar/cohort",
-    "/api/market/radar/bias-outcomes",
-    "/api/market/radar/outbox",
-    "/api/scheduler/p3/execute",
-  ];
+  // Sinh từ danh sách dùng chung với middleware: thêm route mới vào
+  // SCHEDULER_TOKEN_ROUTES là test này tự kiểm miễn trừ user-auth cho route đó.
+  const schedulerPaths = SCHEDULER_TOKEN_ROUTES.map((route) =>
+    route.replace(/:[^/]+/g, "30")
+  );
 
   it("blocks a normal API when global auth is on and there is no session", async () => {
     enableUserAuth();
