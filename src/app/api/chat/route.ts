@@ -9,32 +9,33 @@ import {
   sessionBelongsTo,
 } from "@/lib/chat/orchestrator";
 import { clientIpFromHeaders } from "@/lib/market/rate-limit";
+import { consumeRateLimit } from "@/lib/auth/rate-limit";
+import { CHAT_ID_COOKIE, resolveChatClientId } from "@/lib/chat/client-id";
 
 export const dynamic = "force-dynamic";
 
-// Simple in-memory rate limiter: 20 messages / minute per fingerprint
-const rateBuckets = new Map<string, number[]>();
+// CHAT-RATE-DB: 20 messages / minute per client, stored in Postgres
+// (`rate_limits`) so a restart or a second instance does not reset it.
 const RATE_LIMIT = 20;
 const RATE_WINDOW_MS = 60_000;
 
-function isRateLimited(fingerprint: string): boolean {
-  const now = Date.now();
-  const bucket = (rateBuckets.get(fingerprint) ?? []).filter((t) => now - t < RATE_WINDOW_MS);
-  if (bucket.length >= RATE_LIMIT) {
-    rateBuckets.set(fingerprint, bucket);
-    return true;
-  }
-  bucket.push(now);
-  rateBuckets.set(fingerprint, bucket);
-  return false;
-}
-
 export async function POST(req: NextRequest) {
+  // CHAT-ID: signed cookie identifies anonymous clients when there is no
+  // trusted IP (TRUST_PROXY unset). Attach it to every response when new.
+  const clientId = resolveChatClientId(
+    req.cookies.get(CHAT_ID_COOKIE)?.value,
+    req.nextUrl.protocol === "https:"
+  );
+  const withCookie = (res: Response): Response => {
+    if (clientId.setCookie) res.headers.append("set-cookie", clientId.setCookie);
+    return res;
+  };
+
   let body: { sessionId?: string; message?: string; fingerprint?: string };
   try {
     body = await req.json();
   } catch {
-    return NextResponse.json({ success: false, error: "Invalid JSON body" }, { status: 400 });
+    return withCookie(NextResponse.json({ success: false, error: "Invalid JSON body" }, { status: 400 }));
   }
 
   const sessionId = body.sessionId?.slice(0, 64);
@@ -42,34 +43,36 @@ export async function POST(req: NextRequest) {
   const fingerprint = (body.fingerprint ?? "anon").slice(0, 128);
 
   if (!sessionId || !message) {
-    return NextResponse.json({ success: false, error: "sessionId and message are required" }, { status: 400 });
+    return withCookie(NextResponse.json({ success: false, error: "sessionId and message are required" }, { status: 400 }));
   }
 
-  // CHAT-RATE: khoá theo IP thật + fingerprint. Trước đây chỉ theo fingerprint
-  // do client gửi nên đổi chuỗi mỗi request là bypass hoàn toàn.
+  // CHAT-RATE: Postgres counter keyed by trusted IP when available, otherwise
+  // the signed cookie id — client-controlled fingerprint/sessionId no longer
+  // reset the limit.
   const clientIp = clientIpFromHeaders(req.headers);
-  if (isRateLimited(`${clientIp}|${fingerprint}`)) {
-    return NextResponse.json(
+  const clientKey = clientIp !== "unknown" ? `ip:${clientIp}` : `cookie:${clientId.id}`;
+  const rate = await consumeRateLimit(`chat:rate:${clientKey}`, RATE_LIMIT, RATE_WINDOW_MS);
+  if (!rate.allowed) {
+    const res = NextResponse.json(
       { success: false, error: "Bạn đang gửi tin nhắn quá nhanh. Vui lòng chờ một lát." },
-      { status: 429 }
+      { status: 429, headers: { "retry-after": String(rate.retryAfterSec) } }
     );
+    return withCookie(res);
   }
 
-  // CHAT-QUOTA-BYPASS: hạn mức ngày từng key theo sessionId do client sinh, nên
-  // cứ đổi sessionId là có thêm 80 lượt/ngày. Khi biết IP thật (TRUST_PROXY=1
-  // sau proxy) dùng IP làm khoá; không biết IP thì giữ khoá theo phiên, vì gộp
-  // tất cả khách ẩn danh vào bucket "unknown" sẽ thành một hạn mức chung toàn site.
-  const quotaKey = clientIp === "unknown" ? `${clientIp}|${sessionId}` : `ip:${clientIp}`;
+  // CHAT-QUOTA: cùng khoá clientKey, lưu trong Postgres (`chat_quota_usage`)
+  // nên đổi sessionId/restart không reset hạn mức ngày.
+  const quotaKey = clientKey;
 
   // CHAT-IDOR-POST: GET đối chiếu fingerprint chủ phiên, POST thì không — nếu
   // bỏ qua bước này, ai biết sessionId là ghi được vào hội thoại người khác và
   // nhận câu trả lời dựng từ lịch sử của họ. Kiểm tra TRƯỚC ensureSession để
   // không tạo/ghi đè phiên lạ.
   if (!(await sessionBelongsTo(sessionId, fingerprint))) {
-    return NextResponse.json(
+    return withCookie(NextResponse.json(
       { success: false, error: "Không có quyền dùng phiên chat này." },
       { status: 403 }
-    );
+    ));
   }
 
   await ensureSession(sessionId, fingerprint);
@@ -132,13 +135,13 @@ export async function POST(req: NextRequest) {
     },
   });
 
-  return new Response(stream, {
+  return withCookie(new Response(stream, {
     headers: {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
     },
-  });
+  }));
 }
 
 // GET: load history for a session (used on widget reopen)

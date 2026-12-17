@@ -1,31 +1,36 @@
-// CHAT-QUOTA-01 — per-session daily budget with graceful degradation.
+// CHAT-QUOTA-01 — per-client daily budget, backed by Postgres.
 //
 // The only cost control on public chat was 20 messages/minute per fingerprint.
 // A single session could therefore run hundreds of tool-heavy turns a day, and
 // every turn can cost four provider attempts. This adds a rolling DAILY budget
-// per session:
+// per client key:
 //
 //  - soft (>= CHAT_QUOTA_SOFT_PCT of either budget): shorter answers, tools off;
 //  - hard (turns or tokens exhausted): the turn is refused with a clear message
 //    before any provider is called.
 //
-// Counters are in-memory (a chat session is ephemeral and single-instance), so
-// there is no DB write on the hot path and no migration. Tokens are estimated
-// from the messages actually sent plus the answer, which is the same measure
-// the context trimmer uses.
+// Counters live in `chat_quota_usage` (migration 0049) so a pm2 restart or a
+// second instance does not reset the budget. DB errors fail open (log warn)
+// so a database blip cannot take chat down entirely.
+//
+// Tokens are estimated from the messages actually sent plus the answer, which
+// is the same measure the context trimmer uses.
 
 const DAY_MS = 86_400_000;
 
 export type QuotaState = "ok" | "soft" | "hard";
 
 interface DayUsage {
-  day: string;
   turns: number;
   tokens: number;
   toolCalls: number;
 }
 
-const usage = new Map<string, DayUsage>();
+export interface ChatQuotaStore {
+  get(key: string, day: string): Promise<DayUsage | null>;
+  add(key: string, day: string, delta: { turns: number; tokens: number; toolCalls: number }): Promise<void>;
+  clear(key?: string): Promise<void>;
+}
 
 function numberEnv(name: string, fallback: number): number {
   const value = Number(process.env[name]);
@@ -44,13 +49,68 @@ function dayKey(now = Date.now()): string {
   return new Date(now).toISOString().slice(0, 10);
 }
 
-function current(sessionId: string, now = Date.now()): DayUsage {
-  const key = dayKey(now);
-  const existing = usage.get(sessionId);
-  if (existing && existing.day === key) return existing;
-  const fresh: DayUsage = { day: key, turns: 0, tokens: 0, toolCalls: 0 };
-  usage.set(sessionId, fresh);
-  return fresh;
+interface QuotaRow {
+  turns?: number | string;
+  tokens?: number | string;
+  tool_calls?: number | string;
+}
+
+function postgresStore(): ChatQuotaStore {
+  return {
+    async get(key, day) {
+      // Import lazily so pure helpers/tests do not need the DB module.
+      const [{ db }, { sql }] = await Promise.all([import("@/db"), import("drizzle-orm")]);
+      const result = (await db.execute(sql`
+        SELECT turns, tokens, tool_calls
+        FROM chat_quota_usage
+        WHERE quota_key = ${key} AND day = ${day}::date
+        LIMIT 1
+      `)) as unknown as { rows?: QuotaRow[] };
+      const row = result.rows?.[0];
+      if (!row) return null;
+      return {
+        turns: Number(row.turns ?? 0),
+        tokens: Number(row.tokens ?? 0),
+        toolCalls: Number(row.tool_calls ?? 0),
+      };
+    },
+    async add(key, day, delta) {
+      const [{ db }, { sql }] = await Promise.all([import("@/db"), import("drizzle-orm")]);
+      await db.execute(sql`
+        INSERT INTO chat_quota_usage (quota_key, day, turns, tokens, tool_calls, updated_at)
+        VALUES (${key}, ${day}::date, ${delta.turns}, ${delta.tokens}, ${delta.toolCalls}, now())
+        ON CONFLICT (quota_key, day) DO UPDATE SET
+          turns = chat_quota_usage.turns + EXCLUDED.turns,
+          tokens = chat_quota_usage.tokens + EXCLUDED.tokens,
+          tool_calls = chat_quota_usage.tool_calls + EXCLUDED.tool_calls,
+          updated_at = now()
+      `);
+    },
+    async clear(key) {
+      const [{ db }, { sql }] = await Promise.all([import("@/db"), import("drizzle-orm")]);
+      if (key) {
+        await db.execute(sql`DELETE FROM chat_quota_usage WHERE quota_key = ${key}`);
+      } else {
+        await db.execute(sql`DELETE FROM chat_quota_usage`);
+      }
+    },
+  };
+}
+
+let store: ChatQuotaStore = postgresStore();
+
+/** Test-only: swap the store; pass null to restore the Postgres store. */
+export function _setChatQuotaStoreForTests(replacement: ChatQuotaStore | null): void {
+  store = replacement ?? postgresStore();
+}
+
+/** Test-only convenience: clear usage via the active store. */
+export async function _resetChatQuota(key?: string): Promise<void> {
+  try {
+    await store.clear(key);
+  } catch {
+    // table may not exist in a unit-test environment
+  }
 }
 
 export interface ChatQuota {
@@ -65,9 +125,21 @@ export interface ChatQuota {
   limits: { turnsPerDay: number; tokensPerDay: number };
 }
 
-export function chatQuotaFor(sessionId: string, now = Date.now()): ChatQuota {
+async function readUsage(key: string, day: string): Promise<DayUsage> {
+  try {
+    return (await store.get(key, day)) ?? { turns: 0, tokens: 0, toolCalls: 0 };
+  } catch (error) {
+    console.warn(
+      "[CHAT-QUOTA] store unavailable, failing open:",
+      error instanceof Error ? error.message : error
+    );
+    return { turns: 0, tokens: 0, toolCalls: 0 };
+  }
+}
+
+export async function chatQuotaFor(key: string, now = Date.now()): Promise<ChatQuota> {
   const limits = chatQuotaLimits();
-  const day = current(sessionId, now);
+  const day = await readUsage(key, dayKey(now));
   const turnPct = (day.turns / limits.turnsPerDay) * 100;
   const tokenPct = (day.tokens / limits.tokensPerDay) * 100;
 
@@ -103,19 +175,23 @@ export function chatQuotaFor(sessionId: string, now = Date.now()): ChatQuota {
   };
 }
 
-export function recordChatQuota(
-  sessionId: string,
+export async function recordChatQuota(
+  key: string,
   input: { tokens?: number; toolCalls?: number; at?: number }
-): void {
-  const day = current(sessionId, input.at ?? Date.now());
-  day.turns += 1;
-  day.tokens += Math.max(0, Math.round(input.tokens ?? 0));
-  day.toolCalls += Math.max(0, input.toolCalls ?? 0);
-}
-
-/** Test-only. */
-export function _resetChatQuota(): void {
-  usage.clear();
+): Promise<void> {
+  const day = dayKey(input.at ?? Date.now());
+  try {
+    await store.add(key, day, {
+      turns: 1,
+      tokens: Math.max(0, Math.round(input.tokens ?? 0)),
+      toolCalls: Math.max(0, input.toolCalls ?? 0),
+    });
+  } catch (error) {
+    console.warn(
+      "[CHAT-QUOTA] failed to record usage:",
+      error instanceof Error ? error.message : error
+    );
+  }
 }
 
 export const CHAT_QUOTA_DAY_MS = DAY_MS;

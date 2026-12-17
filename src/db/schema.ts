@@ -2033,3 +2033,20 @@ export const adminAuditLog = pgTable("admin_audit_log", {
 
 export type AdminAuditLogRow = typeof adminAuditLog.$inferSelect;
 export type NewAdminAuditLog = typeof adminAuditLog.$inferInsert;
+
+/**
+ * CHAT-QUOTA: daily LLM budget per client key (`ip:...` or `cookie:<signed id>`).
+ * Backs `src/lib/chat/quota.ts` so restarts/multiple instances keep counters.
+ */
+export const chatQuotaUsage = pgTable(
+  "chat_quota_usage",
+  {
+    quotaKey: varchar("quota_key", { length: 200 }).notNull(),
+    day: date("day").notNull(),
+    turns: integer("turns").notNull().default(0),
+    tokens: integer("tokens").notNull().default(0),
+    toolCalls: integer("tool_calls").notNull().default(0),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.quotaKey, table.day] })]
+);

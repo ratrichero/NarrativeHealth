@@ -295,7 +295,7 @@ export async function runChatTurn(
     return { reply: cached.text, provider: `cache:${cached.provider}`, toolCalls: [] };
   }
 
-  const quota = chatQuotaFor(quotaKey);
+  const quota = await chatQuotaFor(quotaKey);
   if (quota.state === "hard") return { error: quotaRefusalMessage(quota.reason) };
 
   const trace = startLlmTrace("chat", { sessionId });
@@ -332,7 +332,7 @@ export async function runChatTurn(
         messages
       );
       trace.finish({ ok: true, provider });
-      recordChatQuota(quotaKey, {
+      await recordChatQuota(quotaKey, {
         tokens: estimateTokens(messages.map((m) => m.content).join(" ")) + estimateTokens(reply),
         toolCalls: executedTools.length,
       });
@@ -374,7 +374,7 @@ export async function runChatTurn(
   }
   const reply = await applyGrounding(final.message.content ?? "", toolOutputs, messages);
   trace.finish({ ok: true, provider: final.provider });
-  recordChatQuota(quotaKey, {
+  await recordChatQuota(quotaKey, {
     tokens: estimateTokens(messages.map((m) => m.content).join(" ")) + estimateTokens(reply),
     toolCalls: executedTools.length,
   });
@@ -429,7 +429,7 @@ export async function runChatTurnStream(
   }
 
   // CHAT-QUOTA-01: refuse before spending a single provider attempt.
-  const quota = chatQuotaFor(quotaKey);
+  const quota = await chatQuotaFor(quotaKey);
   if (quota.state === "hard") {
     events.onError(quotaRefusalMessage(quota.reason));
     return;
@@ -511,7 +511,7 @@ export async function runChatTurnStream(
           events.onDelta(text);
         });
         trace.finish({ ok: true, provider: lastProvider });
-        recordChatQuota(quotaKey, {
+        await recordChatQuota(quotaKey, {
           tokens:
             estimateTokens(messages.map((m) => m.content).join(" ")) + estimateTokens(finalText),
           toolCalls: executedTools.length,
@@ -574,7 +574,7 @@ export async function runChatTurnStream(
       events.onDelta(text);
     });
     trace.finish({ ok: true, provider: final.provider });
-    recordChatQuota(quotaKey, {
+    await recordChatQuota(quotaKey, {
       tokens:
         estimateTokens(messages.map((m) => m.content).join(" ")) + estimateTokens(finalText),
       toolCalls: executedTools.length,
