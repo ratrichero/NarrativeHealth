@@ -290,13 +290,26 @@ export async function resolveP3Membership(
   }
 
   // Apply events chronologically to baseline membership (in-memory, no persistence).
-  const eventInputs: P3MembershipEventForResolution[] = events.map((event) => ({
-    id: event.id,
-    coinId: event.coinId,
-    eventType: event.eventType,
-    isPrimary: event.isPrimary,
-    effectiveAt: event.effectiveAt,
+  // P3-GAP-FIX: baseline members phải được nạp trước khi áp event; nếu không,
+  // nhánh Case C (có event sau baseline) sẽ bỏ mất toàn bộ thành viên gốc và
+  // chỉ còn các coin được ADD sau baseline (RESTAKING chỉ còn 2 coin → RS thiếu).
+  const baselineEventInputs: P3MembershipEventForResolution[] = baselineMembers.map((member, index) => ({
+    id: -(index + 1),
+    coinId: member.coinId,
+    eventType: "ADDED",
+    isPrimary: member.isPrimary,
+    effectiveAt: baselineSnapshot.windowEnd,
   }));
+  const eventInputs: P3MembershipEventForResolution[] = [
+    ...baselineEventInputs,
+    ...events.map((event) => ({
+      id: event.id,
+      coinId: event.coinId,
+      eventType: event.eventType,
+      isPrimary: event.isPrimary,
+      effectiveAt: event.effectiveAt,
+    })),
+  ];
   const resolved = resolveMembershipEventsAt(eventInputs, windowEnd);
   if (resolved.availability !== "AVAILABLE") {
     return baseResolution(narrativeId, windowEnd, resolved.availability, resolved.reason ?? "Invalid membership history");

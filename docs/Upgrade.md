@@ -1,5 +1,22 @@
 # Tóm tắt Nâng cấp & Thay đổi
 
+## P3 data gap 28/11–14/12 — backfill + membership baseline (2026-12-17)
+
+- **Nguyên nhân:** scheduler sập 27/11–14/12 làm thiếu `coin_metrics`, `features`, `health_scores`,
+  `narrative_health` 17 ngày; 4 narrative thêm sau baseline 10/8 chưa có coverage membership.
+- **Backfill:** `scripts/backfill-p3-gap.ts --from=2026-11-28 --to=2026-12-14` tính lại các bảng
+  trên bằng đúng công thức pipeline (`runFeatureEngine`, `calculateHealthScore`,
+  `calculateWeightedNarrativeHealth`) từ `market_price_daily` + Binance OI/funding history
+  (`/futures/data/openInterestHist`, `/fapi/v1/fundingRate`); market cap dùng supply proxy từ dòng
+  `coin_metrics` gần nhất trước gap × close ngày đó (đánh dấu `sourceProvenance.backfill`). Kết quả
+  trên VPS: 1.615 features, 1.615 health_scores, 153 narrative_health (17 ngày × 95 coin/9 narrative).
+- **Membership baseline:** `scripts/ensure-p3-membership-baselines.ts` tạo coverage + baseline
+  snapshot cho narrative 7 LAYER 2, 8 DEFI/DEX, 9 PAYFI & STABLE, 10 STOCKs (window_end
+  2026-12-17, chụp từ `coin_narratives` hiện tại; `captured_at` thật trong provenance).
+- **Bug resolver Case C:** `resolveP3Membership` khi có event sau baseline bỏ mất baseline members
+  nên narrative chỉ còn coin được ADD sau đó (RESTAKING còn 2 coin → RS INSUFFICIENT_HISTORY).
+  Sửa `src/lib/p3/membership.ts`: nạp baseline members dưới dạng event ADDED trước khi áp event.
+
 ## P3 loop không chạy + A2 Daily Brief + A3 Catalyst Calendar (2026-12-17)
 
 - **`p3_execution_loop`:** VPS không set `SCHEDULER_P3_ENABLED` (mặc định bật), log FastAPI có job

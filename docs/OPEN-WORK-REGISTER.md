@@ -408,3 +408,6 @@ Ngoài bảng: on-chain/whale alert ngoài phạm vi V1 (`docs/RADAR-06_CATALYST
   bị restart reset; thêm Daily Intelligence Brief (`src/lib/brief/daily-brief.ts`, hook cuối
   `/api/refresh`, gửi qua kênh alert sẵn có) và Catalyst Calendar (`/catalyst`,
   `GET /api/catalyst/calendar`, `src/lib/catalyst/calendar.ts`).
+- **2026-12-17 (P3 data gap)** — backfill 28/11–14/12 (`scripts/backfill-p3-gap.ts`: 1.615 features,
+  1.615 health_scores, 153 narrative_health) + baseline membership cho 4 narrative mới
+  (`scripts/ensure-p3-membership-baselines.ts`); sửa resolver Case C bỏ baseline members.
