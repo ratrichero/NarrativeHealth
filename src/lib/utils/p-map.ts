@@ -50,7 +50,29 @@ export async function pMap<T, R>(
   let activeCount = 0;
   let hasError = false;
 
-  return new Promise<R[]>((resolve) => {
+  return new Promise<R[]>((resolve, reject) => {
+    function finish() {
+      if (!hasError) {
+        resolve(results);
+        return;
+      }
+      const failed = errors.filter((e): e is { index: number; error: unknown } => Boolean(e));
+      for (const err of failed) {
+        console.error(
+          `[pMap] Task at index ${err.index} failed:`,
+          err.error instanceof Error ? err.error.message : err.error,
+        );
+      }
+      // PMAP-AGGREGATE: every task still runs to completion, then the call
+      // rejects so no caller can mistake an error slot for a valid result.
+      reject(
+        new AggregateError(
+          failed.map((e) => e.error),
+          `pMap: ${failed.length} task(s) failed at indexes ${failed.map((e) => e.index).join(", ")}`,
+        ),
+      );
+    }
+
     function scheduleNext() {
       while (activeCount < concurrency && nextIndex < items.length) {
         const currentIndex = nextIndex++;
@@ -68,19 +90,7 @@ export async function pMap<T, R>(
           .finally(() => {
             activeCount--;
             if (nextIndex >= items.length && activeCount === 0) {
-              // All tasks complete
-              if (hasError) {
-                // Log errors but still resolve with partial results
-                for (const err of errors) {
-                  if (err) {
-                    console.error(
-                      `[pMap] Task at index ${err.index} failed:`,
-                      err.error instanceof Error ? err.error.message : err.error,
-                    );
-                  }
-                }
-              }
-              resolve(results);
+              finish();
             } else {
               scheduleNext();
             }

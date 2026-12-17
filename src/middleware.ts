@@ -59,12 +59,48 @@ const TRUSTED_CSRF_ORIGINS = parseTrustedOrigins(process.env.CSRF_TRUSTED_ORIGIN
 
 const SESSION_CHECK_PATH = "/api/auth/check";
 
+// MW-CACHE: short in-isolate TTL caches so crawler hits on SEO URLs and
+// session-bearing page loads do not trigger an internal HTTP round trip every
+// time. IDs/slugs are immutable; session/mode caches stay very short.
+const RESOLVE_TTL_MS = 10 * 60 * 1000;
+const MODE_TTL_MS = 15 * 1000;
+const SESSION_TTL_MS = 10 * 1000;
+const CACHE_MAX = 2000;
+
+function cacheSet<V>(map: Map<string, { value: V; expires: number }>, key: string, value: V, ttlMs: number) {
+  if (map.size >= CACHE_MAX) {
+    const now = Date.now();
+    for (const [k, entry] of map) if (entry.expires <= now) map.delete(k);
+    if (map.size >= CACHE_MAX) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+  }
+  map.set(key, { value, expires: Date.now() + ttlMs });
+}
+
+function cacheGet<V>(map: Map<string, { value: V; expires: number }>, key: string): V | undefined {
+  const entry = map.get(key);
+  if (!entry) return undefined;
+  if (entry.expires <= Date.now()) {
+    map.delete(key);
+    return undefined;
+  }
+  return entry.value;
+}
+
 type Resolved = { id: number; slug: string } | null;
+const resolveCache = new Map<string, { value: Resolved; expires: number }>();
+const modeCache = new Map<string, { value: boolean; expires: number }>();
+const sessionCache = new Map<string, { value: "valid" | "invalid" | "unknown"; expires: number }>();
 
 async function resolve(
   kind: "coin" | "narrative",
   key: string
 ): Promise<Resolved> {
+  const cacheKey = `${kind}:${key}`;
+  const hit = cacheGet(resolveCache, cacheKey);
+  if (hit !== undefined) return hit;
   try {
     // Edge runtime không mang driver DB — resolve qua API nội bộ.
     const res = await fetch(
@@ -76,9 +112,13 @@ async function resolve(
       data?: { id?: number; slug?: string };
     };
     if (typeof body?.data?.id !== "number" || typeof body?.data?.slug !== "string") {
+      // Not found: cache briefly as null to avoid hammering the resolver.
+      cacheSet(resolveCache, cacheKey, null, 30_000);
       return null;
     }
-    return { id: body.data.id, slug: body.data.slug };
+    const found = { id: body.data.id, slug: body.data.slug };
+    cacheSet(resolveCache, cacheKey, found, RESOLVE_TTL_MS);
+    return found;
   } catch {
     // Resolve fail (app khởi động, timeout...) → để request đi tiếp như cũ.
     return null;
@@ -87,13 +127,17 @@ async function resolve(
 
 /** Probe the user-auth toggle through the Node runtime (no DB in Edge). */
 async function userAuthEnabled(): Promise<boolean> {
+  const hit = cacheGet(modeCache, "mode");
+  if (hit !== undefined) return hit;
   try {
     const res = await fetch(`${INTERNAL_ORIGIN}/api/auth/mode`, {
       signal: AbortSignal.timeout(1500),
       cache: "no-store",
     });
     const body = (await res.json()) as { success?: boolean; data?: { authEnabled?: boolean } };
-    return body?.data?.authEnabled === true;
+    const enabled = body?.data?.authEnabled === true;
+    cacheSet(modeCache, "mode", enabled, MODE_TTL_MS);
+    return enabled;
   } catch {
     // Probe fail → không chặn người dùng (fail-open cho lớp tùy chọn này).
     return false;
@@ -105,13 +149,17 @@ async function userAuthEnabled(): Promise<boolean> {
  * is_active). "unknown" khi transport lỗi để caller tự chọn fail-open/closed.
  */
 async function sessionState(token: string): Promise<"valid" | "invalid" | "unknown"> {
+  const hit = cacheGet(sessionCache, token);
+  if (hit !== undefined) return hit;
   try {
     const res = await fetch(`${INTERNAL_ORIGIN}${SESSION_CHECK_PATH}`, {
       headers: { cookie: `${SESSION_COOKIE}=${token}` },
       signal: AbortSignal.timeout(1500),
       cache: "no-store",
     });
-    return res.ok ? "valid" : "invalid";
+    const state = res.ok ? "valid" : "invalid";
+    cacheSet(sessionCache, token, state, SESSION_TTL_MS);
+    return state;
   } catch {
     return "unknown";
   }

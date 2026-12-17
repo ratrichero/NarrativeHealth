@@ -63,22 +63,22 @@ describe("pMap", () => {
     expect(order).toEqual([1, 2, 3]);
   });
 
-  test("task failure does not abort other tasks", async () => {
+  test("task failure does not abort other tasks, then rejects aggregated", async () => {
     const items = [1, 2, 3, 4, 5];
-    const results = await pMap(
-      items,
-      async (x) => {
-        if (x === 3) throw new Error("boom");
-        return x * 2;
-      },
-      { concurrency: 4 },
-    );
-    // All items complete; the failed one has undefined result
-    expect(results[0]).toBe(2);
-    expect(results[1]).toBe(4);
-    expect(results[2]).toBeUndefined(); // failed
-    expect(results[3]).toBe(8);
-    expect(results[4]).toBe(10);
+    const completed: number[] = [];
+    await expect(
+      pMap(
+        items,
+        async (x) => {
+          if (x === 3) throw new Error("boom");
+          completed.push(x);
+          return x * 2;
+        },
+        { concurrency: 4 },
+      ),
+    ).rejects.toThrow(/pMap: 1 task\(s\) failed at indexes 2/);
+    // Every other task still ran to completion.
+    expect(completed.sort()).toEqual([1, 2, 4, 5]);
   });
 
   test("concurrency=10 allows high parallelism", async () => {
