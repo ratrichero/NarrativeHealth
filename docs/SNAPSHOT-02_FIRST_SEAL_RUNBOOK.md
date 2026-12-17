@@ -71,9 +71,9 @@ Lưu ý:
   `[ ok ] migrations applied`. Luôn kiểm output có chữ `ERROR` (lệnh trên) trước
   khi tin là migration xong. `re-applied (changed)` cho 0041 là bình thường khi
   nội dung file đổi (sha256 khác).
-- **Không** dùng `npm run db:migrate` (drizzle-kit cần `meta/_journal.json` mà DB
-  này chưa từng có — schema dựng bằng `db:push`). `migrate-raw` là đường đúng và
-  được `scripts/deploy.sh` gọi tự động ở mọi lần deploy (idempotent).
+- `npm run db:migrate` giờ chạy đúng `scripts/migrate-raw.ts` (không còn drizzle-kit
+  migrate với `meta/_journal.json` cũ đã bị xoá). `scripts/deploy.sh` vẫn tự gọi
+  `migrate-raw` ở mọi lần deploy (idempotent).
 - Chạy lại vô hại: `migrate-raw` ghi sha256 vào `_raw_migrations` và bỏ qua file đã
   đúng hash. Nếu buộc phải chạy lại bằng `psql -f`, 0041 cũng không chết: phần
   `head_hash = hash` được bọc trong `DO` block chỉ chạy khi cột `hash` còn tồn tại.

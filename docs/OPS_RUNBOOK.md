@@ -73,6 +73,18 @@ VPS không có `psql` thì chạy cùng câu SQL bằng driver `pg`:
 node --input-type=module -e "import 'dotenv/config'; import {readFileSync} from 'node:fs'; import pg from 'pg'; const p=new pg.Pool({connectionString:process.env.DATABASE_URL}); await p.query(readFileSync('drizzle/rollback/0048_admin_audit_request_id_rollback.sql','utf8')); await p.end();"
 ```
 
+### 1.2. Một đường migration duy nhất
+
+Chỉ có một đường áp dụng migration: `scripts/migrate-raw.ts` chạy mọi file
+`drizzle/migrations/NNNN_*.sql` và ghi vào `_raw_migrations`.
+
+- `npm run db:migrate` = `npx tsx scripts/migrate-raw.ts`.
+- Không còn `db:generate` (drizzle-kit); 2 file mồ côi `drizzle/0000*`, `0001*`
+  và `drizzle/meta/` đã bị xoá. `drizzle.config.ts` chỉ dùng cho `db:push`/
+  `db:studio` (test DB), không dùng để áp migration production.
+- Tạo migration mới: viết tay file SQL idempotent trong `drizzle/migrations/`
+  theo số kế tiếp; `npm run check:migrations` kiểm dãy số liên tục.
+
 ## 2. Smoke test sau deploy
 
 ```bash
