@@ -266,12 +266,19 @@ class DataRefreshScheduler:
         # the main refresh when interval is 0. The endpoint is idempotent.
         if settings.scheduler_p3_enabled:
             if settings.scheduler_p3_interval_hours > 0:
+                # P3-LOOP-FIRST-RUN: trigger 'interval' có lượt đầu = start + 48h.
+                # Mỗi lần FastAPI restart, đồng hồ đếm lại; 22 lần restart tích luỹ
+                # khiến job chưa từng chạy. Hẹn lượt đầu 2 phút sau start (endpoint
+                # idempotent, đã có artifact thì skip) rồi mới theo chu kỳ 48h.
                 self.scheduler.add_job(
                     self._run_p3_execution,
                     trigger='interval',
                     hours=settings.scheduler_p3_interval_hours,
                     id='p3_execution_loop',
                     name=f'P3 Execution Loop (every {settings.scheduler_p3_interval_hours}h)',
+                    next_run_time=datetime.now(self.vietnam_tz) + timedelta(minutes=2),
+                    max_instances=1,
+                    coalesce=True,
                     replace_existing=True
                 )
                 print(f"P3 scheduler started - will run every {settings.scheduler_p3_interval_hours} hours")

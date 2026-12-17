@@ -388,7 +388,7 @@ Ngoài bảng: on-chain/whale alert ngoài phạm vi V1 (`docs/RADAR-06_CATALYST
 2. **`TRUST_PROXY`** — chưa bật vì app mở thẳng cổng 3000, không có reverse proxy. Rate limit theo IP của chat/movers dùng bucket chung `unknown`; bật `TRUST_PROXY=1` khi đặt sau proxy.
 3. **W9 (RADAR-04)** — dữ liệu 3d/7d đã đủ, chờ owner xem kết luận và quyết định `KEEP_DAYS` 8 → 10.
 4. **P3 bảo mật còn lại** — rate limit riêng cho kết nối SSE chat; dọn `chat_sessions`/`chat_messages` định kỳ (hiện 6 session).
-5. **`p3_execution_loop`** — lượt chạy cuối trong `scheduler_logs` là 2026-09-21; cần owner xác nhận job có chủ đích tắt hay thiếu lịch.
+5. ~~**`p3_execution_loop`**~~ — **ĐÃ XỬ LÝ 2026-12-17.** Kiểm VPS: `SCHEDULER_P3_ENABLED` không set (mặc định `True`), job có trong scheduler nhưng trigger `interval` đặt lượt đầu = start + 48h; FastAPI đã restart 22 lần nên đồng hồ reset liên tục và `scheduler_logs` không có dòng P3 nào. Sửa `backend/scheduler.py`: hẹn lượt đầu 2 phút sau start (endpoint idempotent), sau đó chu kỳ 48h.
 6. **RSS_COINDESK 429** — vẫn gặp nhưng đã có cooldown/backoff, không phải lỗi chặn deploy.
 
 ## 7. Lịch sử cập nhật
@@ -404,3 +404,7 @@ Ngoài bảng: on-chain/whale alert ngoài phạm vi V1 (`docs/RADAR-06_CATALYST
   P3-12, O3–O6 của P4-P5 open items. Kiểm: `npx tsc --noEmit` pass; 5 suite liên quan 52/52 pass.
 - **2026-12-17** — đóng W1 (track-record có `lastEvaluatedAt`); W9 giữ WAITING owner vì dữ liệu
   3d/7d đã sẵn từ 26/11. Ghi nhận việc vận hành đã xử lý trong §8.
+- **2026-12-17 (A2/A3 + P3 loop)** — sửa `p3_execution_loop` không bao giờ chạy do trigger interval
+  bị restart reset; thêm Daily Intelligence Brief (`src/lib/brief/daily-brief.ts`, hook cuối
+  `/api/refresh`, gửi qua kênh alert sẵn có) và Catalyst Calendar (`/catalyst`,
+  `GET /api/catalyst/calendar`, `src/lib/catalyst/calendar.ts`).

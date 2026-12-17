@@ -1,5 +1,22 @@
 # Tóm tắt Nâng cấp & Thay đổi
 
+## P3 loop không chạy + A2 Daily Brief + A3 Catalyst Calendar (2026-12-17)
+
+- **`p3_execution_loop`:** VPS không set `SCHEDULER_P3_ENABLED` (mặc định bật), log FastAPI có job
+  với `next_run_time` = start + 48h. `fastapi-backend` đã restart 22 lần nên mốc 48h bị đặt lại mỗi
+  lần, `scheduler_logs` không có dòng `p3_execution_loop` nào và artifact mới nhất dừng ở
+  `window_end` 2026-11-26. Sửa `backend/scheduler.py`: đặt `next_run_time` = 2 phút sau start cho
+  lượt đầu (endpoint idempotent), sau đó giữ chu kỳ 48h; thêm `max_instances=1`, `coalesce=True`.
+- **A2 Daily Intelligence Brief:** `src/lib/brief/daily-brief.ts` — mỗi business date gửi 1 lần qua
+  `dispatchCustomText` (Telegram/Webhook/Resend/Radar Telegram), dedupe bằng
+  `app_settings['daily_brief_last_sent']`; nội dung template facts-only (3 narrative đổi điểm nhiều
+  nhất, catalyst 7 ngày tới, cửa sổ P3 mới nhất). Hook cuối `POST /api/refresh` (non-blocking),
+  tắt bằng `DAILY_BRIEF_ENABLED=0`.
+- **A3 Catalyst Calendar:** `GET /api/catalyst/calendar?days=14` + trang `/catalyst` (thêm vào
+  Navigation). Nguồn: `event_risks` đang active và `catalyst_events` có `event_date` trong khoảng,
+  lọc trùng theo ngày + tiêu đề, map ticker → narrative, sắp theo ngày (risk trước). Chỉ đọc dữ
+  liệu đã thu; không gọi LLM/mạng.
+
 ## Scheduler stalled 28/11–14/12 — nguyên nhân và cảnh báo kéo dài (2026-12-16)
 
 - **Nguyên nhân:** PM2 restart `fastapi-backend` lúc 03:22 UTC ngày 27/11 sau deploy. Từ bản đó

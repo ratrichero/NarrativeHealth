@@ -765,6 +765,21 @@ export async function POST(request: NextRequest) {
     }
 
     // -----------------------------------------------------------------------
+    // A2: Daily Intelligence Brief (non-blocking)
+    // -----------------------------------------------------------------------
+    // Một bản tin/ngày qua kênh alert sẵn có: narrative đổi điểm nhiều nhất,
+    // catalyst 7 ngày tới, cửa sổ P3. Guard app_settings chống gửi trùng.
+    try {
+      const { maybeSendDailyBrief } = await import("@/lib/brief/daily-brief");
+      const brief = await maybeSendDailyBrief();
+      if (brief.sent) {
+        console.log(`[DAILY-BRIEF] sent via ${brief.channels} channel(s)`);
+      }
+    } catch (briefError) {
+      console.error("Daily brief error (non-blocking):", briefError);
+    }
+
+    // -----------------------------------------------------------------------
     // BT-HEALTH: cảnh báo chủ động khi settlement chết âm thầm (non-blocking)
     // -----------------------------------------------------------------------
     // Banner /track-record chỉ thấy khi mở web. Kiểm tra ngay sau khi chốt:
