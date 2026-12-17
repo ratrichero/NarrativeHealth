@@ -21,10 +21,13 @@ import {
 } from "@/db/schema";
 import { eq, and, desc, sql } from "drizzle-orm";
 import { resolveActiveP6Version } from "@/lib/p6/version-resolver";
+import { nonProductionBlocked } from "@/lib/env/non-production-route";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
+  const blocked = nonProductionBlocked();
+  if (blocked) return blocked;
   const evidenceLevel = "E1_AGENT_RUNTIME";
   const runtimeIdentity = {
     environment: "Agent Sandbox (Freebuff/Daytona)",

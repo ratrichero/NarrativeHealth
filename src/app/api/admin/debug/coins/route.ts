@@ -2,10 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { coins, coinMetrics, marketPriceDaily } from "@/db/schema";
 import { eq, and, desc } from "drizzle-orm";
+import { nonProductionBlocked } from "@/lib/env/non-production-route";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
+  const blocked = nonProductionBlocked();
+  if (blocked) return blocked;
   try {
     const searchParams = request.nextUrl.searchParams;
     const symbol = searchParams.get("symbol");

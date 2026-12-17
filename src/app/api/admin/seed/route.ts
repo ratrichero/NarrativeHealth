@@ -9,11 +9,14 @@ import {
   ruleVersions,
 } from "@/db/schema";
 import { eq, sql } from "drizzle-orm";
+import { nonProductionBlocked } from "@/lib/env/non-production-route";
 
 export const dynamic = "force-dynamic";
 
 // POST - Seed initial data
 export async function POST() {
+  const blocked = nonProductionBlocked();
+  if (blocked) return blocked;
   try {
     // Check if data already exists
     const existingNarratives = await db

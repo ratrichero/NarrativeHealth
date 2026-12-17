@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { runSquarePipeline, getLastPipelineSummary } from "@/lib/square/production";
 import { getQuotaStatus } from "@/lib/square/publisher";
 import { runtimeGuardResponse } from "@/lib/env/route-guard";
+import { nonProductionBlocked } from "@/lib/env/non-production-route";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -21,6 +22,8 @@ export const maxDuration = 120;
  * ⚠️ This creates REAL posts on Binance Square when not in dry-run mode
  */
 export async function POST(request: NextRequest) {
+  const gateBlocked = nonProductionBlocked();
+  if (gateBlocked) return gateBlocked;
   // ENV-GUARD-01: pipeline này đăng bài thật khi dryRun=false.
   const blocked = runtimeGuardResponse(request, "publish");
   if (blocked) return blocked;
@@ -103,6 +106,8 @@ export async function POST(request: NextRequest) {
  * Returns the last pipeline execution summary without triggering a new execution.
  */
 export async function GET() {
+  const blocked = nonProductionBlocked();
+  if (blocked) return blocked;
   const summary = getLastPipelineSummary();
   const quota = await getQuotaStatus();
 
