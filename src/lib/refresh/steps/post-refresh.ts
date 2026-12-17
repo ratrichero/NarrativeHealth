@@ -18,6 +18,8 @@ export interface P3LoopResultLike {
 export interface RunP3PostRefreshOptions {
   runP3ExecutionLoop: () => Promise<P3LoopResultLike>;
   logger?: Pick<Console, "log" | "warn" | "error">;
+  /** Override cho test; mặc định gọi OPS-HEALTH alertP3Failure. */
+  alertP3Failure?: (result: P3LoopResultLike) => Promise<unknown>;
 }
 
 export async function runP3PostRefreshStep(options: RunP3PostRefreshOptions): Promise<void> {
@@ -33,6 +35,20 @@ export async function runP3PostRefreshStep(options: RunP3PostRefreshOptions): Pr
         .map((outcome) => `narrative ${outcome.narrativeId}: ${outcome.error ?? "unknown"}`)
         .join(" | ");
       logger.warn(`[P3] Post-refresh failed reasons: ${reasons}`);
+      // OPS-HEALTH: cùng cảnh báo như đường scheduler (/api/scheduler/p3/execute).
+      try {
+        if (options.alertP3Failure) {
+          await options.alertP3Failure(p3Result);
+        } else {
+          const { alertP3Failure } = await import("@/lib/ops/data-health");
+          await alertP3Failure(p3Result);
+        }
+      } catch (alertError) {
+        logger.warn(
+          "[OPS-HEALTH] Không gửi được cảnh báo P3 fail (post-refresh):",
+          alertError instanceof Error ? alertError.message : String(alertError)
+        );
+      }
     }
   } catch (error) {
     // P3 execution failure must never break refresh.

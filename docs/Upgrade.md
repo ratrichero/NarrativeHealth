@@ -6,7 +6,9 @@
   - `data-gap`: báo khi `narrative_health` hoặc `features` thiếu 1 trong 2 ngày đã qua.
   - `p3-stale`: báo khi artifact P3 VALID mới nhất cũ hơn 3 ngày (hoặc chưa có).
   - `p3-failed`: báo ngay trong `handleP3ExecuteRequest` khi P3 loop có `failed > 0`
-    (trước đây log vẫn `COMPLETED` nên lỗi bị ẩn).
+    (trước đây log vẫn `COMPLETED` nên lỗi bị ẩn). Cùng cảnh báo được nối vào
+    `runP3PostRefreshStep` để lỗi P3 ở đường `/api/refresh` cũng gửi (vẫn non-blocking,
+    lỗi gửi cảnh báo không làm hỏng refresh).
   - Dedupe theo loại trong `app_settings['ops.data_health.state']`, cooldown 24h
     (`OPS_ALERT_COOLDOWN_HOURS`), gửi qua `dispatchCustomText` (Telegram Radar/kênh alert).
 - **Daily brief:** link `/catalyst`, `/radar`, `/track-record` dùng `RADAR_PUBLIC_URL` để bấm
