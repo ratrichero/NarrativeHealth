@@ -19,10 +19,14 @@ KEEP_DAYS="${KEEP_DAYS:-14}"
 command -v pg_dump >/dev/null || { echo "pg_dump not found" >&2; exit 1; }
 mkdir -p "$BACKUP_DIR"
 
+# FastAPI uses SQLAlchemy URLs (postgresql+asyncpg://); pg_dump only accepts
+# plain postgresql://. Strip the driver suffix so one .env works for both.
+PG_URL="${DATABASE_URL//+asyncpg/}"
+
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 file="$BACKUP_DIR/narrative-health-$stamp.dump"
 
-pg_dump --format=custom --no-owner --no-privileges --file="$file" "$DATABASE_URL"
+pg_dump --format=custom --no-owner --no-privileges --file="$file" "$PG_URL"
 pg_restore --list "$file" >/dev/null
 
 find "$BACKUP_DIR" -maxdepth 1 -name 'narrative-health-*.dump' -type f -mtime "+$KEEP_DAYS" -print -delete
