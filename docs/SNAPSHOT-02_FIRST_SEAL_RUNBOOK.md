@@ -73,7 +73,7 @@ Lưu ý:
   nội dung file đổi (sha256 khác).
 - **Không** dùng `npm run db:migrate` (drizzle-kit cần `meta/_journal.json` mà DB
   này chưa từng có — schema dựng bằng `db:push`). `migrate-raw` là đường đúng và
-  được `scripts/deploy.sh` gọi tự động khi `drizzle/migrations` thay đổi.
+  được `scripts/deploy.sh` gọi tự động ở mọi lần deploy (idempotent).
 - Chạy lại vô hại: `migrate-raw` ghi sha256 vào `_raw_migrations` và bỏ qua file đã
   đúng hash. Nếu buộc phải chạy lại bằng `psql -f`, 0041 cũng không chết: phần
   `head_hash = hash` được bọc trong `DO` block chỉ chạy khi cột `hash` còn tồn tại.

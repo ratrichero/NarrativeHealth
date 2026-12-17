@@ -22,10 +22,10 @@ thành bug, và (c) biết chính xác điều kiện nào thì được coi là
 **P1** = sai ngữ nghĩa/scoring · **P2** = capability đã hứa nhưng chưa có · **P3** = backlog,
 tài liệu, dọn dẹp.
 
-Tổng: **18 việc**. Trạng thái cuối đợt 2026-11-23: **16 DONE** (W2, W3, W4, W5, W6, W7,
-W8, W10, W11, W12, W13, W14, W15, W16, W17, W18) · **2 WAITING** (W1 → 2026-11-24; W9 → 2026-11-22 và
-2026-11-26). Riêng W15 và W16 còn bước owner trên VPS (env + restart) — xem
-`docs/VPS_ENV_CHECKLIST.md`.
+Tổng: **18 việc**. Trạng thái cập nhật 2026-12-17: **17 DONE** (W1, W2, W3, W4, W5, W6, W7,
+W8, W10, W11, W12, W13, W14, W15, W16, W17, W18) · **1 WAITING owner** (W9 — dữ liệu 3d/7d đã
+đủ từ 2026-11-22 và 2026-11-26, chờ owner xem kết luận và quyết định `KEEP_DAYS` 8 → 10).
+Riêng W15/W16 đã có đủ env + restart trên VPS — xem §8 và `docs/VPS_ENV_CHECKLIST.md`.
 Ngoài ra: 6 nhóm out-of-scope có chủ đích (§5) và 6 điểm lệch tài liệu (§6, D1–D4 đã sửa).
 
 ---
@@ -34,7 +34,11 @@ Ngoài ra: 6 nhóm out-of-scope có chủ đích (§5) và 6 điểm lệch tài
 
 ### W1 · Track-record chưa có stamp chốt cho pick công khai → banner “Dữ liệu cũ”
 
-- **Trạng thái:** WAITING → đóng tự động 2026-11-24 (cửa sổ 14 ngày của pick `2026-11-10`)
+- **Trạng thái:** DONE (2026-12-17) — production đã có stamp công khai
+- **Bằng chứng đóng (2026-12-17):** `GET /api/track-record` trả `summary.lastEvaluatedAt =
+  "2026-12-15T14:20:13.905Z"`, 121 pick (104 trade, winRate 56.7%); `/api/health` báo scheduler
+  `lastSuccessAt` mới. Banner “Dữ liệu cũ” không còn điều kiện hiển thị.
+- **Lịch sử:** ban đầu là WAITING tới 2026-11-24 (cửa sổ 14 ngày của pick `2026-11-10`).
 - **Bằng chứng:**
   - `src/lib/backtest/settlement.ts:232-241` — stamp `backtestHorizonDays/RunId/EvaluatedAt`
     (bug key cũ đã sửa; trước đó mọi write bị Drizzle từ chối).
@@ -236,7 +240,9 @@ Ngoài ra: 6 nhóm out-of-scope có chủ đích (§5) và 6 điểm lệch tài
 
 ### W9 · RADAR-04 — checklist verify live đầy đủ (V1–V7)
 
-- **Trạng thái:** WAITING — đã đủ mẫu để kết luận scoring có giới hạn; 3d mở 2026-11-22, 7d mở 2026-11-26
+- **Trạng thái:** WAITING owner (2026-12-17) — mốc chờ 3d (2026-11-22) và 7d (2026-11-26) đã qua;
+  dữ liệu đủ để chạy lại đánh giá, nhưng chưa có báo cáo 3d/7d mới trong repo và chưa có quyết
+  định `KEEP_DAYS` từ owner.
 - **Bằng chứng:** `docs/RADAR-04_LIVE_VERIFICATION.md` §8. Production DB có 2 149 tín hiệu
   (`radar_bias_log`, engine v2, 3 ngày 19–21/11) và 5 074 outcome. Mọi bias ≥30 tín hiệu đủ tuổi ở
   **1h/4h/24h** (24h: breakdown 229, continuation 396, neutral 334, accumulation 32, flush-bounce 48).
@@ -363,6 +369,28 @@ Ngoài bảng: on-chain/whale alert ngoài phạm vi V1 (`docs/RADAR-06_CATALYST
 
 ---
 
+## 7b. Vận hành production — trạng thái 2026-12-17
+
+**Đã xong trên VPS** (`168.138.179.192`, repo `/home/ubuntu/narrative-health-dashboard`):
+
+| Việc | Trạng thái | Bằng chứng |
+|---|---|---|
+| Log PM2 phình to | DONE | `pm2-logrotate` online: `max_size 20M`, `retain 14`, `compress true`, `rotateInterval 0 0 * * *`; `~/.pm2/logs` 15M |
+| Build đè `.next` khi deploy | DONE | `scripts/deploy.sh` build vào `.next-build`, kiểm `BUILD_ID`, đổi `.next` → `.next-prev` rồi mới đưa `.next-build` vào `.next`; build lỗi giữ `.next` cũ |
+| Script deploy giữ bản cũ sau pull | DONE (code) | `scripts/deploy.sh` so hash trước/sau pull và `exec` bản mới; **chưa thấy chạy thực tế** vì lần pull gần nhất bản đang chạy chưa có đoạn này |
+| Log lỗi RSS lặp lại | DONE | `rss.ts` tôn trọng `Retry-After`/429; `sync.ts` gộp lỗi giống nhau trong 60 phút |
+| Backup DB trên VPS | DONE | cron 02:00 hằng ngày (user `ubuntu`), `KEEP_DAYS=7`, log `/home/ubuntu/nh-backup.log`, file đầu tiên `/var/backups/narrative-health/narrative-health-20261217T090633Z.dump` (854M, ~14 phút) |
+| `backup-db.sh` với URL FastAPI | DONE | bỏ hậu tố `+asyncpg` trước khi gọi `pg_dump` (commit `dd5e340`) |
+
+**Còn mở / chờ owner:**
+
+1. **`BACKUP_REMOTE`** — chưa cấu hình: VPS chưa có `rclone`, chưa có bucket + key bên ngoài. Khi có, cài `rclone` và đặt `BACKUP_REMOTE` trong `.env`. Dump 854M/ngày → giữ 7 ngày ≈ 6G (còn ~16G trống).
+2. **`TRUST_PROXY`** — chưa bật vì app mở thẳng cổng 3000, không có reverse proxy. Rate limit theo IP của chat/movers dùng bucket chung `unknown`; bật `TRUST_PROXY=1` khi đặt sau proxy.
+3. **W9 (RADAR-04)** — dữ liệu 3d/7d đã đủ, chờ owner xem kết luận và quyết định `KEEP_DAYS` 8 → 10.
+4. **P3 bảo mật còn lại** — rate limit riêng cho kết nối SSE chat; dọn `chat_sessions`/`chat_messages` định kỳ (hiện 6 session).
+5. **`p3_execution_loop`** — lượt chạy cuối trong `scheduler_logs` là 2026-09-21; cần owner xác nhận job có chủ đích tắt hay thiếu lịch.
+6. **RSS_COINDESK 429** — vẫn gặp nhưng đã có cooldown/backoff, không phải lỗi chặn deploy.
+
 ## 7. Lịch sử cập nhật
 
 - **2026-11-21** — lập register từ đợt rà soát doc; ghi nhận lần chạy settlement (horizon 14,
@@ -374,3 +402,5 @@ Ngoài bảng: on-chain/whale alert ngoài phạm vi V1 (`docs/RADAR-06_CATALYST
   token LLM theo ngày (`catalyst.llm.tokens`), `settlement.nextSettlementAt`,
   O4–O6 trong presentation model. Doc: `P6-01-FINAL_PHASE_AUDIT.md` (mới), PART N + N.1 của
   P3-12, O3–O6 của P4-P5 open items. Kiểm: `npx tsc --noEmit` pass; 5 suite liên quan 52/52 pass.
+- **2026-12-17** — đóng W1 (track-record có `lastEvaluatedAt`); W9 giữ WAITING owner vì dữ liệu
+  3d/7d đã sẵn từ 26/11. Ghi nhận việc vận hành đã xử lý trong §8.

@@ -21,6 +21,15 @@ Trên VPS nên dùng `bash scripts/deploy.sh` thay cho chuỗi lệnh trên. Scr
 migration ở mọi lần deploy. Khi có code mới (pull, hoặc `HEAD` khác lần deploy
 trước) script luôn build lại và restart cả hai tiến trình pm2.
 
+- **Build an toàn:** build vào `.next-build`, kiểm `BUILD_ID`, đổi `.next` cũ
+  sang `.next-prev` rồi mới đưa `.next-build` vào `.next`. Build lỗi thì giữ
+  nguyên `.next` cũ và thoát `1`. `.next-prev` giữ bản build trước để rollback.
+- **Tự chạy lại sau pull:** nếu `git pull` làm `scripts/deploy.sh` thay đổi,
+  script so hash trước/sau và `exec` bản mới ngay (cờ `DEPLOY_REEXEC=1` chống
+  vòng lặp). Không cần chạy lại thủ công.
+- **Log lỗi RSS:** `src/lib/catalyst/rss.ts` tôn trọng 429/`Retry-After`;
+  `sync.ts` gộp lỗi RSS giống nhau trong 60 phút để log không phình.
+
 ### 1.1. Migration 0048 — `admin_audit_log.request_id`
 
 Code audit ghi và lọc theo cột `request_id`. **Migrate trước khi chạy code mới.**
@@ -85,7 +94,11 @@ thì không coi là deploy thành công.
   pm2 set pm2-logrotate:retain 14
   pm2 set pm2-logrotate:compress true
   pm2 set pm2-logrotate:rotateInterval "0 0 * * *"
+  pm2 set pm2-logrotate:workerInterval 30
   ```
+
+  Cấu hình này đã chạy trên VPS (module online, log tự xoay và nén `.gz`).
+  Nếu log đã phình to, xoá log cũ bằng `pm2 flush` trước khi bật xoay vòng.
 
 - Các sự kiện vận hành được ghi **một dòng JSON** (xem `src/lib/obs/event-log.ts`),
   ví dụ chặn CSRF:
@@ -148,22 +161,48 @@ trực tiếp `http://IP:3000` không cần cấu hình gì. Nếu vẫn 403:
 ## 5. Backup
 
 ```bash
-DATABASE_URL=... KEEP_DAYS=14 ./scripts/deploy/backup-db.sh
+DATABASE_URL=... KEEP_DAYS=7 ./scripts/deploy/backup-db.sh
 ```
 
-Cron gợi ý (2h sáng hằng ngày, log ra file riêng):
+Script dùng `pg_dump --format=custom`, kiểm lại dump bằng `pg_restore --list`,
+rồi xoá file cũ hơn `KEEP_DAYS`. Nếu `DATABASE_URL` dùng dạng SQLAlchemy
+(`postgresql+asyncpg://`, như FastAPI trên VPS), script tự bỏ hậu tố
+`+asyncpg` trước khi gọi `pg_dump`.
+
+Tạo thư mục trước một lần (cần quyền ghi `/var/backups`):
+
+```bash
+sudo mkdir -p /var/backups/narrative-health
+sudo chown ubuntu:ubuntu /var/backups/narrative-health
+```
+
+Cron thực tế trên VPS (2h sáng hằng ngày, user `ubuntu`, log ra file riêng):
 
 ```cron
-0 2 * * * cd /path/to/NarrativeHealth && set -a && . ./.env && set +a && ./scripts/deploy/backup-db.sh >> /var/log/nh-backup.log 2>&1
+0 2 * * * cd /home/ubuntu/narrative-health-dashboard && set -a && . ./.env && set +a && KEEP_DAYS=7 ./scripts/deploy/backup-db.sh >> /home/ubuntu/nh-backup.log 2>&1
 ```
 
-Backup nằm ở `BACKUP_DIR` (mặc định `/var/backups/narrative-health`). Đặt
-`BACKUP_REMOTE=r2:bucket-name` nếu có `rclone` để đẩy ra ngoài VPS — backup
-cùng máy không cứu được khi mất VPS. Mỗi quý diễn tập một lần:
+Lần chạy đầu (2026-12-17): file `narrative-health-20261217T090633Z.dump`,
+854M, mất khoảng 14 phút. Vì dump lớn và VPS còn ~16G trống, giữ 7 ngày
+(khoảng 6G); tăng `KEEP_DAYS` chỉ khi đã có backup ngoài VPS hoặc thêm đĩa.
+
+Backup nằm ở `BACKUP_DIR` (mặc định `/var/backups/narrative-health`).
+**Chưa cấu hình đẩy ra ngoài VPS:** VPS chưa có `rclone` và chưa có bucket/key.
+Khi có bucket, cài `rclone`, cấu hình remote rồi thêm `BACKUP_REMOTE=r2:bucket-name`
+vào `.env` — script tự `rclone copy` từng file. Backup cùng máy không cứu được
+khi mất VPS. Mỗi quý diễn tập một lần:
 
 ```bash
 createdb nh_restore_test
 pg_restore --no-owner --dbname nh_restore_test /var/backups/narrative-health/<file>.dump
+```
+
+Kiểm nhanh backup:
+
+```bash
+ls -lh /var/backups/narrative-health
+tail -5 ~/nh-backup.log
+pg_restore --list /var/backups/narrative-health/<file>.dump | head -3
 ```
 
 ## 6. Việc định kỳ nên xem trong admin

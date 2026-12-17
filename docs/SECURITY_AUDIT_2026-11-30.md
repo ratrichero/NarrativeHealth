@@ -130,7 +130,8 @@ Chạy toàn bộ suite trên working tree và trên `git worktree` tại HEAD `
 
 ### Việc cần làm khi deploy (bổ sung)
 
-1. Chạy migration 0045 (idempotent).
-2. Đặt `TRUST_PROXY=1` sau reverse proxy để quota/rate limit theo IP có hiệu lực.
-3. DB mới migrate (0 narrative) không còn làm dashboard 500.
-4. Dọn `chat_sessions`/`chat_messages` định kỳ (chưa có code dọn) — P3, không chặn deploy.
+1. Chạy migration 0045 (idempotent). — **Đã chạy trên VPS** (migration mới nhất 0048, 2026-12-17).
+2. Đặt `TRUST_PROXY=1` sau reverse proxy để quota/rate limit theo IP có hiệu lực. — **Chưa đặt**: VPS đang mở thẳng cổng 3000, không có proxy.
+3. DB mới migrate (0 narrative) không còn làm dashboard 500. — Đã có guard.
+4. Dọn `chat_sessions`/`chat_messages` định kỳ (chưa có code dọn) — P3, không chặn deploy. — **Còn mở**.
+5. Rate limit riêng cho kết nối SSE chat (P3) — **Còn mở**.

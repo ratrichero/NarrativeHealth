@@ -266,3 +266,18 @@ curl -s -X POST http://127.0.0.1:3000/api/refresh \
    `0043_source_status_global_unique.sql` (idempotent; chạy như các file trước).
 5. **Radar/brief rate limit** cần proxy ghi `cf-connecting-ip` hoặc `x-real-ip`;
    thiếu header thì bucket được tách theo symbol thay vì dùng chung một khoá.
+
+## Trạng thái VPS — 2026-12-17
+
+Đã kiểm tra `.env` trên VPS (chỉ tên key, không in giá trị) và `/api/health`:
+
+- **Đã có:** `APP_ENV=production`, `NODE_ENV=production`, `PRODUCTION_ALLOWED_HOSTS=168.138.179.192`,
+  `AUTH_SECRET`, `SCHEDULER_REFRESH_TOKEN`, `SCHEDULER_CATALYST_TOKEN`, `SCHEDULER_MOVERS_TOKEN`,
+  `ALERT_WEBHOOK_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `RADAR_TELEGRAM_TARGETS`.
+- **Chưa set:** `TRUST_PROXY` (app mở thẳng cổng 3000, không có reverse proxy) — giới hạn
+  đã biết; `SCHEDULER_RADAR_OUTBOX_MINUTES` dùng mặc định 1 phút.
+- **Trạng thái runtime:** scheduler `stalled=false`, Radar outbox chạy mỗi phút (0 pending,
+  0 failed), migration mới nhất `0048`, `pm2-logrotate` online.
+- **Backup:** cron 02:00 hằng ngày chạy `scripts/deploy/backup-db.sh` (user `ubuntu`,
+  `KEEP_DAYS=7`), log `/home/ubuntu/nh-backup.log`; chưa có `BACKUP_REMOTE`/`rclone`.
+- **Còn để lại:** 2 file `.env.bak-*` chưa track trong repo VPS (giữ nguyên).

@@ -4475,3 +4475,46 @@ Postgres) nên các query `radar_bias_log`/`bias_outcome` vẫn cần chạy tr�
   shadow (nửa cửa sổ) và bảng rollup nhiều kỳ;
   alert precision giờ là một ô `alertPrecision` trong từng cặp bias × horizon
   (cùng ngưỡng actionable score ≥ 55, entry ≥ 40). Không đổi công thức hit-rate.
+
+---
+
+## Ngày cập nhật: 2026-12-17
+
+### Vận hành — chống đầy đĩa và deploy an toàn
+
+- **Log PM2:** cài `pm2-logrotate` (`max_size 20M`, `retain 14`, `compress true`,
+  `rotateInterval "0 0 * * *"`, `workerInterval 30`). `~/.pm2/logs` giảm từ 4.2G
+  xuống còn 15M; đĩa từ 89% xuống 63% (còn ~17G).
+- **Deploy không ghi đè `.next` đang chạy:** `scripts/deploy.sh` build vào `.next-build`,
+  kiểm `BUILD_ID`, đổi `.next` cũ sang `.next-prev` rồi mới đưa `.next-build` vào `.next`.
+  Build lỗi thì giữ nguyên `.next` cũ và thoát `1`. `next.config.ts` đọc
+  `NEXT_DIST_DIR`; `.gitignore` bỏ qua `.next-build/` và `.next-prev/`;
+  `tsconfig.json` thêm glob type của `.next-build` để Next không tự sửa file tracked.
+- **Script deploy tự chạy lại sau pull:** sau `git pull`, nếu hash của
+  `scripts/deploy.sh` đổi, script `exec` bản mới (cờ `DEPLOY_REEXEC=1` chống
+  vòng lặp). Lần deploy 2026-12-17 vẫn dùng bản cũ đang chạy nên chưa thấy log
+  “re-running the new version”; sẽ có hiệu lực ở lần sau có sửa script.
+- **Log lỗi RSS:** `src/lib/catalyst/rss.ts` đọc `Retry-After` và tạm nghỉ khi
+  429; `src/lib/catalyst/sync.ts` gộp lỗi giống nhau trong 60 phút, chỉ log lại
+  khi lỗi đổi hoặc sau khi đã phục hồi rồi lỗi lại.
+
+### Backup DB trên VPS
+
+- `scripts/deploy/backup-db.sh` bỏ hậu tố `+asyncpg` khỏi `DATABASE_URL` trước
+  khi gọi `pg_dump` (commit `dd5e340`) — `.env` dùng chung cho Next và FastAPI.
+- VPS: tạo `/var/backups/narrative-health`, cron 02:00 hằng ngày (user `ubuntu`,
+  `KEEP_DAYS=7`), log `/home/ubuntu/nh-backup.log`.
+- Backup đầu tiên: `narrative-health-20261217T090633Z.dump` (854M, ~14 phút,
+  `pg_restore --list` đọc được). Giữ 7 ngày để không đầy đĩa; chưa có
+  `BACKUP_REMOTE` vì VPS chưa có `rclone` và chưa có bucket/key ngoài.
+
+### Tài liệu
+
+- `docs/OPEN-WORK-REGISTER.md`: đóng W1 (track-record đã có `lastEvaluatedAt`
+  2026-12-15), W9 giữ WAITING owner (dữ liệu 3d/7d đã đủ từ 26/11), thêm §7b
+  trạng thái vận hành và việc còn mở.
+- `docs/OPS_RUNBOOK.md`: cập nhật deploy (build-swap, tự chạy lại), logrotate,
+  backup (cron thực tế, `KEEP_DAYS=7`, chưa có `BACKUP_REMOTE`).
+- `docs/VPS_ENV_CHECKLIST.md`: thêm trạng thái VPS 2026-12-17 (env đã set,
+  `TRUST_PROXY` chưa set, backup đã chạy).
+- `docs/SECURITY_AUDIT_2026-11-30.md`: đánh dấu việc đã làm và còn mở.
