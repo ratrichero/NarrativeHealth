@@ -798,6 +798,25 @@ export async function POST(request: NextRequest) {
       console.error("Backtest health check error (non-blocking):", healthError);
     }
 
+    // -----------------------------------------------------------------------
+    // OPS-HEALTH: cảnh báo thiếu ngày dữ liệu + artifact P3 cũ (non-blocking)
+    // -----------------------------------------------------------------------
+    try {
+      const { runDataHealthChecks } = await import("@/lib/ops/data-health");
+      const opsHealth = await runDataHealthChecks();
+      if (
+        opsHealth.gap.missingNarrativeHealth.length > 0 ||
+        opsHealth.gap.missingFeatures.length > 0 ||
+        opsHealth.p3Stale.stale
+      ) {
+        console.log(
+          `[OPS-HEALTH] gapNH=${opsHealth.gap.missingNarrativeHealth.join(",") || "-"} gapFeatures=${opsHealth.gap.missingFeatures.join(",") || "-"} p3Stale=${opsHealth.p3Stale.stale} alerted=${opsHealth.gap.alerted + opsHealth.p3Stale.alerted}`
+        );
+      }
+    } catch (opsHealthError) {
+      console.error("Data health check error (non-blocking):", opsHealthError);
+    }
+
     return NextResponse.json({
       success: true,
       data: {

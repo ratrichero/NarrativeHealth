@@ -1,5 +1,19 @@
 # Tóm tắt Nâng cấp & Thay đổi
 
+## OPS-HEALTH + bản tin + dashboard catalyst (2026-12-17)
+
+- **Cảnh báo vận hành (`src/lib/ops/data-health.ts`, gọi cuối `/api/refresh`, non-blocking):**
+  - `data-gap`: báo khi `narrative_health` hoặc `features` thiếu 1 trong 2 ngày đã qua.
+  - `p3-stale`: báo khi artifact P3 VALID mới nhất cũ hơn 3 ngày (hoặc chưa có).
+  - `p3-failed`: báo ngay trong `handleP3ExecuteRequest` khi P3 loop có `failed > 0`
+    (trước đây log vẫn `COMPLETED` nên lỗi bị ẩn).
+  - Dedupe theo loại trong `app_settings['ops.data_health.state']`, cooldown 24h
+    (`OPS_ALERT_COOLDOWN_HOURS`), gửi qua `dispatchCustomText` (Telegram Radar/kênh alert).
+- **Daily brief:** link `/catalyst`, `/radar`, `/track-record` dùng `RADAR_PUBLIC_URL` để bấm
+  được trên Telegram; thêm dòng track record (ngày bản chụp + 12 ký tự `headHash`).
+- **Dashboard:** thêm thẻ “Catalyst sắp tới” (4 sự kiện tới + 2 tin gần đây) lấy từ
+  `/api/catalyst/calendar?days=14`, có link sang `/catalyst`.
+
 ## P3 data gap 28/11–14/12 — backfill + membership baseline (2026-12-17)
 
 - **Nguyên nhân:** scheduler sập 27/11–14/12 làm thiếu `coin_metrics`, `features`, `health_scores`,

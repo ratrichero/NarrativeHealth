@@ -10,7 +10,7 @@ import { HealthBadge } from "@/components/HealthBadge";
 import { ScoreChange } from "@/components/ScoreChange";
 import { formatDateTime, getHealthStatus } from "@/lib/utils";
 import { coinUrl } from "@/lib/seo-urls";
-import { TrendingUp, TrendingDown, AlertCircle, Activity } from "lucide-react";
+import { TrendingUp, TrendingDown, AlertCircle, Activity, CalendarDays } from "lucide-react";
 import Link from "next/link";
 import type { DashboardData } from "@/types";
 
@@ -19,6 +19,31 @@ async function fetchDashboard(): Promise<DashboardData> {
   const data = await response.json();
   if (!data.success) throw new Error(data.error);
   return data.data;
+}
+
+interface CatalystPreviewEvent {
+  date: string;
+  type: string;
+  title: string;
+  symbols: string[];
+  narrative: string | null;
+}
+
+interface CatalystPreviewData {
+  days: Array<{ date: string; events: CatalystPreviewEvent[] }>;
+  recent: CatalystPreviewEvent[];
+}
+
+async function fetchCatalystPreview(): Promise<CatalystPreviewData | null> {
+  const response = await fetch("/api/catalyst/calendar?days=14");
+  if (!response.ok) return null;
+  const data = await response.json();
+  return data.success ? (data.data as CatalystPreviewData) : null;
+}
+
+function formatShortDate(dateLabel: string): string {
+  const [y, m, d] = dateLabel.split("-");
+  return y && m && d ? `${d}/${m}` : dateLabel;
 }
 
 export default function DashboardPage() {
@@ -34,6 +59,12 @@ export default function DashboardPage() {
     // Khi scheduler 6h sáng ghi dữ liệu ngày mới, tab cũ phải tự bắt kịp thay
     // vì chờ người dùng F5 — poll nhẹ 5 phút/lần (2 request nhẹ, force-dynamic).
     refetchInterval: 5 * 60 * 1000,
+  });
+  const { data: catalystPreview } = useQuery({
+    queryKey: ["dashboard-catalyst-preview"],
+    queryFn: fetchCatalystPreview,
+    refetchInterval: 10 * 60 * 1000,
+    refetchOnWindowFocus: false,
   });
 
   // RefreshButton chạy pipeline đầy đủ → mọi section đổi dữ liệu. Invalidate
@@ -84,6 +115,63 @@ export default function DashboardPage() {
 
       {/* SQ-TOP-REC — Top 3 best-trend coins with actionable setups */}
       <TopRecommendations />
+
+      {/* A3 preview — vài catalyst sắp tới ngay trên dashboard */}
+      {catalystPreview && (
+        <Card>
+          <CardHeader>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CalendarDays className="h-5 w-5 text-cyan-400" />
+                <CardTitle>Catalyst sắp tới</CardTitle>
+              </div>
+              <Link href="/catalyst" className="text-sm text-cyan-400 hover:text-cyan-300 whitespace-nowrap">
+                Xem lịch →
+              </Link>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-2.5">
+            {(() => {
+              const upcoming = catalystPreview.days
+                .flatMap((day) => day.events.map((event) => ({ ...event, date: event.date || day.date })))
+                .slice(0, 4);
+              const recent = catalystPreview.recent.slice(0, 2);
+              if (upcoming.length === 0 && recent.length === 0) {
+                return <p className="text-sm text-slate-500">Chưa có sự kiện nào trong lịch 14 ngày tới.</p>;
+              }
+              return (
+                <>
+                  {upcoming.map((event, index) => (
+                    <div key={`upcoming-${index}`} className="flex items-start gap-2 text-sm">
+                      <span className="text-xs text-slate-500 w-11 shrink-0 pt-0.5">
+                        {formatShortDate(event.date)}
+                      </span>
+                      <span className="text-slate-200 leading-relaxed">
+                        <span className="text-cyan-300">{event.type}</span>
+                        {event.symbols.length > 0 ? ` ${event.symbols.map((s) => `$${s}`).join(", ")}` : ""}
+                        {event.narrative ? ` · ${event.narrative}` : ""} — {event.title}
+                      </span>
+                    </div>
+                  ))}
+                  {upcoming.length === 0 && (
+                    <p className="text-sm text-slate-500">Chưa có sự kiện sắp tới có ngày cụ thể.</p>
+                  )}
+                  {recent.map((event, index) => (
+                    <div key={`recent-${index}`} className="flex items-start gap-2 text-sm">
+                      <span className="text-xs text-slate-500 w-11 shrink-0 pt-0.5">
+                        {formatShortDate(event.date)}
+                      </span>
+                      <span className="text-slate-400 leading-relaxed">
+                        <span className="text-slate-300">{event.type}</span> — {event.title}
+                      </span>
+                    </div>
+                  ))}
+                </>
+              );
+            })()}
+          </CardContent>
+        </Card>
+      )}
 
       {/* TRACK-01 — public, verifiable track record */}
       <Link href="/track-record" className="group block">

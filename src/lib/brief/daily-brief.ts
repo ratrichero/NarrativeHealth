@@ -16,6 +16,7 @@ import {
   narrativeHealth,
   narratives,
   p3NarrativeIntelligence,
+  trackRecordSnapshots,
 } from "@/db/schema";
 import { getBusinessDate } from "@/lib/utils";
 import { dispatchCustomText } from "@/lib/services/alert-delivery.service";
@@ -41,6 +42,13 @@ export interface DailyBriefData {
   upcoming: CalendarEvent[];
   recent: CalendarEvent[];
   p3: { windowDate: string; count: number } | null;
+  trackRecord?: { day: string; headHash: string } | null;
+}
+
+/** URL công khai để link trong brief bấm được trên Telegram. */
+function publicLink(path: string): string {
+  const base = (process.env.RADAR_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
+  return base ? `${base}${path}` : path;
 }
 
 function formatDate(dateLabel: string): string {
@@ -81,7 +89,7 @@ export function buildDailyBriefText(data: DailyBriefData): string {
       lines.push(`• ${formatDate(event.date)} — ${event.type}${symbols}${narrative}: ${event.title}`);
     }
     if (data.upcoming.length > 8) {
-      lines.push(`… và ${data.upcoming.length - 8} sự kiện khác (xem /catalyst)`);
+      lines.push(`… và ${data.upcoming.length - 8} sự kiện khác (xem ${publicLink("/catalyst")})`);
     }
   } else {
     lines.push("📅 Catalyst sắp tới (7 ngày): chưa có sự kiện nào trong lịch.");
@@ -106,8 +114,15 @@ export function buildDailyBriefText(data: DailyBriefData): string {
     lines.push("🧠 P3: chưa có artifact.");
   }
 
+  if (data.trackRecord) {
+    lines.push("");
+    lines.push(
+      `🔒 Track record: bản chụp ${formatDate(data.trackRecord.day)} · head ${data.trackRecord.headHash.slice(0, 12)} · ${publicLink("/track-record")}`
+    );
+  }
+
   lines.push("");
-  lines.push("Xem thêm: /catalyst · /radar");
+  lines.push(`Xem thêm: ${publicLink("/catalyst")} · ${publicLink("/radar")}`);
   lines.push("Thông tin tham khảo từ dữ liệu hệ thống, không phải khuyến nghị đầu tư.");
   return lines.join("\n");
 }
@@ -218,7 +233,24 @@ async function readDailyBriefData(today: string): Promise<DailyBriefData> {
     );
   }
 
-  return { date: today, narratives: narrativeRows, upcoming, recent, p3 };
+  let trackRecord: DailyBriefData["trackRecord"] = null;
+  try {
+    const [snapshot] = await db
+      .select({ day: trackRecordSnapshots.day, headHash: trackRecordSnapshots.headHash })
+      .from(trackRecordSnapshots)
+      .orderBy(desc(trackRecordSnapshots.day))
+      .limit(1);
+    if (snapshot) {
+      trackRecord = { day: String(snapshot.day).slice(0, 10), headHash: snapshot.headHash };
+    }
+  } catch (error) {
+    console.warn(
+      "[DAILY-BRIEF] Không đọc được track record snapshot:",
+      error instanceof Error ? error.message : String(error)
+    );
+  }
+
+  return { date: today, narratives: narrativeRows, upcoming, recent, p3, trackRecord };
 }
 
 /**

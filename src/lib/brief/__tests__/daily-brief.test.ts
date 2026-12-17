@@ -40,6 +40,7 @@ describe("buildDailyBriefText", () => {
         },
       ],
       p3: { windowDate: "2026-12-17", count: 7 },
+      trackRecord: { day: "2026-12-16", headHash: "abcdef1234567890abcdef1234567890" },
     };
 
     const text = buildDailyBriefText(data);
@@ -50,6 +51,7 @@ describe("buildDailyBriefText", () => {
     expect(text).toContain("Catalyst gần đây (theo ngày đăng)");
     expect(text).toContain("17/12/2026 — LISTING $XYZ: Binance lists XYZ");
     expect(text).toContain("P3: cửa sổ 17/12/2026 · 7 narrative");
+    expect(text).toContain("Track record: bản chụp 16/12/2026 · head abcdef123456");
     expect(text).toContain("không phải khuyến nghị đầu tư");
   });
 
@@ -65,5 +67,6 @@ describe("buildDailyBriefText", () => {
     expect(text).toContain("chưa có sự kiện nào trong lịch");
     expect(text).toContain("chưa có tin mới trong 7 ngày");
     expect(text).toContain("P3: chưa có artifact");
+    expect(text).not.toContain("Track record:");
   });
 });

@@ -123,6 +123,19 @@ export async function handleP3ExecuteRequest(request: NextRequest) {
         .where(eq(schedulerLogs.id, logEntryId));
     }
 
+    // OPS-HEALTH: P3 loop vẫn ghi COMPLETED dù có narrative failed → cảnh báo ngay.
+    if (!dryRun && result.failed > 0) {
+      try {
+        const { alertP3Failure } = await import("@/lib/ops/data-health");
+        await alertP3Failure(result);
+      } catch (alertError) {
+        console.warn(
+          "[OPS-HEALTH] Không gửi được cảnh báo P3 fail:",
+          alertError instanceof Error ? alertError.message : String(alertError)
+        );
+      }
+    }
+
     return NextResponse.json({ success: true, data: result });
   } catch (error) {
     console.error("[POST /api/scheduler/p3/execute]", error);
