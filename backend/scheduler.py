@@ -2,10 +2,10 @@
 Scheduler for automated data refresh
 
 Architecture Note:
-- Primary API: Next.js (http://localhost:3000/api/refresh)
-- Fallback API: FastAPI (http://localhost:8000/api/refresh)
-- Current architecture uses Next.js API routes as the main data refresh endpoint
-- FastAPI serves as backup and for legacy compatibility
+- The refresh pipeline has ONE source of truth: Next.js POST /api/refresh
+  (lock, P3/P5/P6, settlement, snapshot, Square).
+- FastAPI only triggers that endpoint on schedule; there is no fallback to
+  backend/api/refresh.py (ADR-0002). FastAPI still serves other local jobs.
 """
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -570,7 +570,7 @@ class DataRefreshScheduler:
         log_entry = None
         
         logger.info(
-            "Scheduled refresh fired at %s; job_id=%s primary=http://localhost:3000/api/refresh fallback=http://localhost:8000/api/refresh",
+            "Scheduled refresh fired at %s; job_id=%s endpoint=http://localhost:3000/api/refresh",
             started_at.isoformat(),
             job_id,
         )
@@ -579,8 +579,7 @@ class DataRefreshScheduler:
             # Use a distinct job_name for the wrapper log. The Next.js refresh
             # route's lock check looks for an active SchedulerLog with the SAME
             # job_name that is not stale — pre-inserting 'daily_refresh'/'interval_refresh'
-            # here would make every scheduled run 409-lock itself and fall back
-            # to the FastAPI refresh, which has no Square pipeline.
+            # here would make every scheduled run 409-lock itself.
             log_entry = SchedulerLog(
                 job_name=f"{job_id}_trigger",
                 status="STARTED",
