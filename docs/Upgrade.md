@@ -4518,3 +4518,22 @@ Postgres) nên các query `radar_bias_log`/`bias_outcome` vẫn cần chạy tr�
 - `docs/VPS_ENV_CHECKLIST.md`: thêm trạng thái VPS 2026-12-17 (env đã set,
   `TRUST_PROXY` chưa set, backup đã chạy).
 - `docs/SECURITY_AUDIT_2026-11-30.md`: đánh dấu việc đã làm và còn mở.
+
+## Ngày cập nhật: 2026-12-17 (đợt 2 — rà soát sâu)
+
+- **Env drift:** thêm `NEXT_DIST_DIR` vào `.env.example` (commit `e234ea0`);
+  `npm run check:env-drift` xanh.
+- **Một đường migration:** `db:migrate` = `scripts/migrate-raw.ts`; bỏ
+  `db:generate`; xoá 2 file mồ côi `drizzle/0000*`/`0001*` và `drizzle/meta/`
+  (commit `809d7a3`). `drizzle.config.ts` chỉ còn cho `db:push`/`db:studio`.
+- **Refresh một nguồn:** bỏ fallback FastAPI trong `backend/scheduler.py`,
+  thêm `docs/adr/0002-refresh-pipeline-single-path.md` (commit `c5141ba`).
+- **Chat quota/rate limit:** chuyển sang Postgres (`rate_limits` +
+  `chat_quota_usage`, migration `0049`), khoá theo IP tin cậy hoặc cookie
+  `nh_chat_id` ký HMAC; đổi sessionId/restart không reset (commit `52d65e4`).
+- **Endpoint debug/seed/p6-data:** trả 404 khi `APP_ENV=production`
+  (`src/lib/env/non-production-route.ts`, commit `285125d`).
+- **pMap / observability / middleware:** `pMap` reject `AggregateError` sau khi
+  mọi task chạy xong; `instrumentation.ts` log JSON cho
+  `unhandledRejection`/`uncaughtException` rồi exit; middleware cache resolve
+  SEO 10 phút, auth mode 15 giây, session 10 giây (commit `e3d7cc3`).
