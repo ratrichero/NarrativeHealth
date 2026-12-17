@@ -19,7 +19,11 @@ import {
 } from "@/db/schema";
 import { getBusinessDate } from "@/lib/utils";
 import { dispatchCustomText } from "@/lib/services/alert-delivery.service";
-import { readUpcomingCatalystEvents, type CalendarEvent } from "@/lib/catalyst/calendar";
+import {
+  readRecentCatalystEvents,
+  readUpcomingCatalystEvents,
+  type CalendarEvent,
+} from "@/lib/catalyst/calendar";
 
 const DAILY_BRIEF_KEY = "daily_brief_last_sent";
 
@@ -35,6 +39,7 @@ export interface DailyBriefData {
   date: string;
   narratives: DailyBriefNarrative[];
   upcoming: CalendarEvent[];
+  recent: CalendarEvent[];
   p3: { windowDate: string; count: number } | null;
 }
 
@@ -80,6 +85,18 @@ export function buildDailyBriefText(data: DailyBriefData): string {
     }
   } else {
     lines.push("📅 Catalyst sắp tới (7 ngày): chưa có sự kiện nào trong lịch.");
+  }
+
+  lines.push("");
+  if (data.recent.length > 0) {
+    lines.push("🆕 Catalyst gần đây (theo ngày đăng):");
+    for (const event of data.recent.slice(0, 6)) {
+      const symbols = event.symbols.length > 0 ? ` ${event.symbols.map((s) => `$${s}`).join(", ")}` : "";
+      const narrative = event.narrative ? ` · ${event.narrative}` : "";
+      lines.push(`• ${formatDate(event.date)} — ${event.type}${symbols}${narrative}: ${event.title}`);
+    }
+  } else {
+    lines.push("🆕 Catalyst gần đây: chưa có tin mới trong 7 ngày.");
   }
 
   lines.push("");
@@ -167,6 +184,16 @@ async function readDailyBriefData(today: string): Promise<DailyBriefData> {
     );
   }
 
+  let recent: CalendarEvent[] = [];
+  try {
+    recent = await readRecentCatalystEvents({ days: 7, limit: 20 });
+  } catch (error) {
+    console.warn(
+      "[DAILY-BRIEF] Không đọc được catalyst gần đây:",
+      error instanceof Error ? error.message : String(error)
+    );
+  }
+
   let p3: DailyBriefData["p3"] = null;
   try {
     const [latestP3] = await db
@@ -191,7 +218,7 @@ async function readDailyBriefData(today: string): Promise<DailyBriefData> {
     );
   }
 
-  return { date: today, narratives: narrativeRows, upcoming, p3 };
+  return { date: today, narratives: narrativeRows, upcoming, recent, p3 };
 }
 
 /**

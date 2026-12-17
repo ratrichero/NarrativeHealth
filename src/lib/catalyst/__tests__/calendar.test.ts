@@ -1,4 +1,8 @@
-import { buildCatalystCalendar, type CalendarEvent } from "../calendar";
+import {
+  buildCatalystCalendar,
+  buildRecentCatalysts,
+  type CalendarEvent,
+} from "../calendar";
 
 function event(overrides: Partial<CalendarEvent> = {}): CalendarEvent {
   return {
@@ -12,6 +16,7 @@ function event(overrides: Partial<CalendarEvent> = {}): CalendarEvent {
     riskLevel: null,
     source: "RSS_COINDESK",
     sourceUrl: "https://example.com/a",
+    dateBasis: "event_date",
     ...overrides,
   };
 }
@@ -47,5 +52,32 @@ describe("buildCatalystCalendar", () => {
     expect(events).toHaveLength(2);
     expect(events[0].kind).toBe("risk");
     expect(events[0].title).toBe("ARB unlock");
+  });
+
+  it("keeps published_at events out of the upcoming days", () => {
+    const result = buildCatalystCalendar(
+      [
+        event({ date: "2026-12-17", title: "News without event date", dateBasis: "published_at", publishedAt: "2026-12-17T07:00:00.000Z" }),
+      ],
+      { from: "2026-12-17", to: "2026-12-24", now: 0 }
+    );
+    expect(result.total).toBe(0);
+    expect(result.days).toHaveLength(0);
+  });
+});
+
+describe("buildRecentCatalysts", () => {
+  it("filters by published window, dedupes titles and sorts newest first", () => {
+    const recent = buildRecentCatalysts(
+      [
+        event({ date: "2026-12-15", title: "Old news", dateBasis: "published_at", publishedAt: "2026-12-15T01:00:00.000Z" }),
+        event({ date: "2026-12-10", title: "Too old", dateBasis: "published_at", publishedAt: "2026-12-10T01:00:00.000Z" }),
+        event({ date: "2026-12-17", title: "Listing A", dateBasis: "published_at", publishedAt: "2026-12-17T01:00:00.000Z" }),
+        event({ date: "2026-12-16", title: "listing a", dateBasis: "published_at", publishedAt: "2026-12-16T01:00:00.000Z" }),
+        event({ date: "2026-12-17", title: "Upcoming A", dateBasis: "event_date" }),
+      ],
+      { since: "2026-12-11", to: "2026-12-17", limit: 10 }
+    );
+    expect(recent.map((e) => e.title)).toEqual(["Listing A", "Old news"]);
   });
 });

@@ -20,6 +20,23 @@ describe("buildDailyBriefText", () => {
           riskLevel: "HIGH",
           source: "event_risks",
           sourceUrl: null,
+          dateBasis: "event_date",
+        },
+      ],
+      recent: [
+        {
+          date: "2026-12-17",
+          kind: "catalyst",
+          type: "LISTING",
+          title: "Binance lists XYZ",
+          description: null,
+          symbols: ["XYZ"],
+          narrative: null,
+          riskLevel: null,
+          source: "BINANCE_ANNOUNCEMENT",
+          sourceUrl: "https://example.com/xyz",
+          dateBasis: "published_at",
+          publishedAt: "2026-12-17T07:00:00.000Z",
         },
       ],
       p3: { windowDate: "2026-12-17", count: 7 },
@@ -30,6 +47,8 @@ describe("buildDailyBriefText", () => {
     expect(text).toContain("AI: 62.5 → 68.5 (+6) · HEALTHY");
     expect(text).toContain("RWA: 48.0 → 44.0 (-4) · NEUTRAL");
     expect(text).toContain("18/12/2026 — UNLOCK $ARB · L2: ARB unlock");
+    expect(text).toContain("Catalyst gần đây (theo ngày đăng)");
+    expect(text).toContain("17/12/2026 — LISTING $XYZ: Binance lists XYZ");
     expect(text).toContain("P3: cửa sổ 17/12/2026 · 7 narrative");
     expect(text).toContain("không phải khuyến nghị đầu tư");
   });
@@ -39,10 +58,12 @@ describe("buildDailyBriefText", () => {
       date: "2026-12-17",
       narratives: [],
       upcoming: [],
+      recent: [],
       p3: null,
     });
     expect(text).toContain("Narrative: chưa có dữ liệu điểm");
     expect(text).toContain("chưa có sự kiện nào trong lịch");
+    expect(text).toContain("chưa có tin mới trong 7 ngày");
     expect(text).toContain("P3: chưa có artifact");
   });
 });

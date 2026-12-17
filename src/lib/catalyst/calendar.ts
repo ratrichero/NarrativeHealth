@@ -2,9 +2,13 @@
 //   • event_risks (unlock, hack, sự kiện hệ sinh thái — có narrative)
 //   • catalyst_events (announcement Binance / unlock có eventDate)
 //
+// Kèm nhóm "catalyst gần đây" theo published_at cho các fact không có eventDate
+// (news, listing, delisting, futures launch...), để lịch có nội dung ngay cả
+// khi nguồn không cung cấp ngày hiệu lực.
+//
 // Chỉ đọc dữ liệu đã thu; không gọi mạng, không gọi LLM. Không suy đoán.
 
-import { and, asc, eq, gt, gte, isNotNull, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, isNotNull, lte } from "drizzle-orm";
 import { db } from "@/db";
 import {
   catalystEvents,
@@ -26,6 +30,10 @@ export interface CalendarEvent {
   riskLevel: string | null;
   source: string;
   sourceUrl: string | null;
+  /** `published_at`: ngày đăng (dùng cho nhóm catalyst gần đây). */
+  dateBasis: "event_date" | "published_at";
+  /** ISO timestamp gốc khi date lấy từ published_at. */
+  publishedAt?: string | null;
 }
 
 export interface CatalystCalendarDay {
@@ -38,18 +46,27 @@ export interface CatalystCalendar {
   from: string;
   to: string;
   days: CatalystCalendarDay[];
+  /** Catalyst không có event_date, nhóm theo ngày đăng (mới nhất trước). */
+  recent: CalendarEvent[];
   total: number;
   note: string;
 }
 
 export const CATALYST_CALENDAR_NOTE =
-  "Lịch chỉ gom sự kiện có ngày trong nguồn (event_risks + catalyst_events). " +
+  "Lịch gom sự kiện có ngày trong nguồn (event_risks + catalyst_events) và nhóm " +
+  "catalyst gần đây theo ngày đăng cho fact không có ngày hiệu lực. " +
   "Đây là dữ kiện tham khảo, không phải dự báo hay khuyến nghị đầu tư.";
 
 function addDays(dateLabel: string, days: number): string {
   const d = new Date(`${dateLabel}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
+}
+
+function normalizeSymbols(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((s): s is string => typeof s === "string")
+    : [];
 }
 
 /** Pure: lọc theo khoảng ngày, bỏ trùng theo ngày + tiêu đề, gom theo ngày. */
@@ -59,6 +76,7 @@ export function buildCatalystCalendar(
 ): CatalystCalendar {
   const byKey = new Map<string, CalendarEvent>();
   for (const event of events) {
+    if (event.dateBasis !== "event_date") continue;
     if (!event.date || event.date < options.from || event.date > options.to) continue;
     const key = `${event.date}|${event.title.trim().toLowerCase()}`;
     const existing = byKey.get(key);
@@ -87,9 +105,56 @@ export function buildCatalystCalendar(
     from: options.from,
     to: options.to,
     days: Array.from(byDate.entries()).map(([date, dayEvents]) => ({ date, events: dayEvents })),
+    recent: [],
     total: kept.length,
     note: CATALYST_CALENDAR_NOTE,
   };
+}
+
+/** Pure: lọc + sắp catalyst gần đây theo ngày đăng, bỏ trùng tiêu đề. */
+export function buildRecentCatalysts(
+  events: CalendarEvent[],
+  options: { since: string; to: string; limit?: number }
+): CalendarEvent[] {
+  const seen = new Set<string>();
+  const kept = events
+    .filter((event) => event.dateBasis === "published_at")
+    .filter((event) => event.date >= options.since && event.date <= options.to)
+    .sort((a, b) => {
+      const at = Date.parse(b.publishedAt ?? b.date);
+      const bt = Date.parse(a.publishedAt ?? a.date);
+      return at - bt;
+    })
+    .filter((event) => {
+      const key = event.title.trim().toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  return kept.slice(0, Math.max(0, options.limit ?? 30));
+}
+
+async function loadSymbolNarrativeMap(): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  try {
+    const pairs = await db
+      .select({ symbol: coins.symbol, narrativeName: narratives.name })
+      .from(coins)
+      .innerJoin(coinNarratives, eq(coinNarratives.coinId, coins.id))
+      .innerJoin(narratives, eq(narratives.id, coinNarratives.narrativeId))
+      .where(eq(coins.isActive, true));
+    for (const pair of pairs) {
+      if (!map.has(pair.symbol.toUpperCase())) {
+        map.set(pair.symbol.toUpperCase(), pair.narrativeName);
+      }
+    }
+  } catch (error) {
+    console.warn(
+      "[CATALYST-CALENDAR] Không đọc được map coin→narrative:",
+      error instanceof Error ? error.message : String(error)
+    );
+  }
+  return map;
 }
 
 /** Đọc sự kiện sắp tới trong `days` ngày kể từ hôm nay (giờ ICT). */
@@ -137,6 +202,7 @@ export async function readUpcomingCatalystEvents(options: {
     riskLevel: row.riskLevel ?? null,
     source: "event_risks",
     sourceUrl: row.sourceUrl ?? null,
+    dateBasis: "event_date",
   }));
 
   const catRows = await db
@@ -160,33 +226,11 @@ export async function readUpcomingCatalystEvents(options: {
     .orderBy(asc(catalystEvents.eventDate))
     .limit(300);
 
-  // Map ticker → narrative (best-effort) để lịch catalyst cũng có nhóm narrative.
-  let symbolToNarrative = new Map<string, string>();
-  try {
-    const pairs = await db
-      .select({ symbol: coins.symbol, narrativeName: narratives.name })
-      .from(coins)
-      .innerJoin(coinNarratives, eq(coinNarratives.coinId, coins.id))
-      .innerJoin(narratives, eq(narratives.id, coinNarratives.narrativeId))
-      .where(eq(coins.isActive, true));
-    for (const pair of pairs) {
-      if (!symbolToNarrative.has(pair.symbol.toUpperCase())) {
-        symbolToNarrative.set(pair.symbol.toUpperCase(), pair.narrativeName);
-      }
-    }
-  } catch (error) {
-    console.warn(
-      "[CATALYST-CALENDAR] Không đọc được map coin→narrative:",
-      error instanceof Error ? error.message : String(error)
-    );
-    symbolToNarrative = new Map();
-  }
+  const symbolToNarrative = await loadSymbolNarrativeMap();
 
   for (const row of catRows) {
     if (!row.eventDate) continue;
-    const symbols = Array.isArray(row.symbols)
-      ? row.symbols.filter((s): s is string => typeof s === "string")
-      : [];
+    const symbols = normalizeSymbols(row.symbols);
     const narrative =
       symbols.map((s) => symbolToNarrative.get(s.toUpperCase())).find(Boolean) ?? null;
     events.push({
@@ -200,10 +244,70 @@ export async function readUpcomingCatalystEvents(options: {
       riskLevel: null,
       source: row.source,
       sourceUrl: row.sourceUrl,
+      dateBasis: "event_date",
     });
   }
 
   return events;
+}
+
+/** Đọc catalyst gần đây theo published_at (cho fact không có event_date). */
+export async function readRecentCatalystEvents(options: {
+  days?: number;
+  limit?: number;
+  now?: number;
+} = {}): Promise<CalendarEvent[]> {
+  const now = options.now ?? Date.now();
+  const days = Math.min(60, Math.max(1, options.days ?? 7));
+  const since = new Date(now - days * 86_400_000);
+  const today = getBusinessDate(new Date(now));
+
+  const rows = await db
+    .select({
+      type: catalystEvents.type,
+      source: catalystEvents.source,
+      title: catalystEvents.title,
+      sourceUrl: catalystEvents.sourceUrl,
+      symbols: catalystEvents.symbols,
+      publishedAt: catalystEvents.publishedAt,
+    })
+    .from(catalystEvents)
+    .where(
+      and(
+        gt(catalystEvents.expiresAt, new Date(now)),
+        gte(catalystEvents.publishedAt, since)
+      )
+    )
+    .orderBy(desc(catalystEvents.publishedAt))
+    .limit(200);
+
+  const symbolToNarrative = await loadSymbolNarrativeMap();
+
+  const events: CalendarEvent[] = rows.map((row) => {
+    const symbols = normalizeSymbols(row.symbols);
+    const publishedAt = new Date(row.publishedAt).toISOString();
+    return {
+      date: getBusinessDate(new Date(publishedAt)),
+      kind: "catalyst" as const,
+      type: row.type,
+      title: row.title,
+      description: null,
+      symbols,
+      narrative:
+        symbols.map((s) => symbolToNarrative.get(s.toUpperCase())).find(Boolean) ?? null,
+      riskLevel: null,
+      source: row.source,
+      sourceUrl: row.sourceUrl,
+      dateBasis: "published_at" as const,
+      publishedAt,
+    };
+  });
+
+  return buildRecentCatalysts(events, {
+    since: getBusinessDate(since),
+    to: today,
+    limit: options.limit ?? 30,
+  });
 }
 
 export async function readCatalystCalendar(options: { days?: number; now?: number } = {}): Promise<CatalystCalendar> {
@@ -211,6 +315,9 @@ export async function readCatalystCalendar(options: { days?: number; now?: numbe
   const days = Math.min(60, Math.max(1, options.days ?? 14));
   const from = getBusinessDate(new Date(now));
   const to = addDays(from, days);
-  const events = await readUpcomingCatalystEvents({ days, now });
-  return buildCatalystCalendar(events, { from, to, now });
+  const [events, recent] = await Promise.all([
+    readUpcomingCatalystEvents({ days, now }),
+    readRecentCatalystEvents({ days: 7, limit: 30, now }),
+  ]);
+  return { ...buildCatalystCalendar(events, { from, to, now }), recent };
 }
