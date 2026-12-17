@@ -88,6 +88,7 @@ if [[ -f "$MARK" && $FORCE -eq 0 ]]; then
 fi
 
 STARTED=$(date +%s)
+SCRIPT_HASH_BEFORE=$(sha256sum "$0" 2>/dev/null | cut -d' ' -f1)
 log "Smart deploy — branch: $BRANCH"
 
 # ─── 1. Code: pull only if there is something new ───────────────────────────
@@ -113,6 +114,14 @@ if [[ "$LOCAL" != "$REMOTE" ]]; then
   fi
 else
   skip "code already up to date ($(git rev-parse --short HEAD))"
+fi
+
+# SELF-REEXEC: git pull can replace this script while bash is still running
+# the old copy. If the script changed, re-run the new copy from the start.
+SCRIPT_HASH_AFTER=$(sha256sum "$0" 2>/dev/null | cut -d' ' -f1)
+if [[ $PULLED -eq 1 && "$SCRIPT_HASH_AFTER" != "$SCRIPT_HASH_BEFORE" && "${DEPLOY_REEXEC:-0}" != "1" ]]; then
+  log "deploy script changed after pull — re-running the new version"
+  exec env DEPLOY_REEXEC=1 bash "$0" "${1:-}"
 fi
 
 # CODE-CHANGED: the marker only proves what the LAST successful deploy saw. A
