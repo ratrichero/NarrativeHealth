@@ -19,6 +19,15 @@ import { catalystStaleness, computeEmptyStreak, dispatchCatalystStaleAlerts } fr
 import type { CatalystSourceState, CatalystSyncInfo } from "./types";
 
 const SYNC_KEY = "catalyst.sync";
+// Cùng một nguồn lỗi liên tiếp: chỉ log lần đầu, sau đó tối đa mỗi giờ/lần;
+// log ngay khi thông điệp lỗi đổi hoặc sau khi nguồn phục hồi rồi lỗi lại.
+const FAILURE_LOG_COOLDOWN_MS = 60 * 60_000;
+const failureLogState = new Map<string, { message: string; loggedAt: number }>();
+
+/** Test hook: xoá trạng thái chống spam log giữa các test. */
+export function _resetCatalystFailureLogState(): void {
+  failureLogState.clear();
+}
 
 /**
  * Trạng thái sync lưu theo TỪNG scope. Trước đây cả 3 job ghi chung một summary
@@ -74,10 +83,20 @@ async function runSource(
   try {
     const { fetched, facts, skipped = 0 } = await load();
     const { stored, skipped: invalid } = await upsertCatalystFacts(facts);
+    failureLogState.delete(name);
     return { name, fetched, stored, skipped: skipped + invalid };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    console.warn(`[CATALYST] ${name} failed:`, message);
+    const now = Date.now();
+    const previous = failureLogState.get(name);
+    if (
+      !previous ||
+      previous.message !== message ||
+      now - previous.loggedAt >= FAILURE_LOG_COOLDOWN_MS
+    ) {
+      console.warn(`[CATALYST] ${name} failed:`, message);
+      failureLogState.set(name, { message, loggedAt: now });
+    }
     return { name, fetched: 0, stored: 0, skipped: 0, error: message };
   }
 }

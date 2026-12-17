@@ -20,6 +20,21 @@ const MAX_ITEMS = 30;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 const cache = new Map<string, { expires: number; facts: CatalystFact[] }>();
+// Khi nguồn trả 429/Retry-After, tạm ngừng gọi nguồn đó đến hết thời hạn
+// để không spam request và không lặp log lỗi mỗi lượt sync.
+const rateLimitHolds = new Map<string, { until: number; message: string }>();
+const DEFAULT_RETRY_AFTER_MS = 5 * 60_000;
+
+/** Parse Retry-After (giây hoặc HTTP date) thành số mili-giây; 0 nếu không hợp lệ. */
+export function parseRetryAfterMs(value: string | null | undefined, now = Date.now()): number {
+  if (!value) return 0;
+  const trimmed = value.trim();
+  if (!trimmed) return 0;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds > 0) return Math.ceil(seconds * 1000);
+  const timestamp = Date.parse(trimmed);
+  return Number.isFinite(timestamp) && timestamp > now ? timestamp - now : 0;
+}
 
 // Một entity hỏng (`&#99999999;` > U+10FFFF) làm `String.fromCodePoint` ném
 // RangeError; lỗi đó thoát ra khỏi parseRssItems và biến cả feed thành lỗi vĩnh
@@ -85,8 +100,15 @@ export async function fetchRssFeed(feed: {
   source: CatalystSource;
   url: string;
 }): Promise<CatalystFact[]> {
+  const now = Date.now();
   const cached = cache.get(feed.source);
-  if (cached && cached.expires > Date.now()) return cached.facts;
+  if (cached && cached.expires > now) return cached.facts;
+
+  const hold = rateLimitHolds.get(feed.source);
+  if (hold) {
+    if (hold.until > now) throw new Error(hold.message);
+    rateLimitHolds.delete(feed.source);
+  }
 
   // SSRF-GUARD + body cap: nội dung feed do bên thứ ba kiểm soát, và một feed
   // có thể trả 302 sang `http://169.254.169.254/` hoặc một body vài trăm MB.
@@ -97,17 +119,27 @@ export async function fetchRssFeed(feed: {
     cache: "no-store",
   });
   if (!response.ok) {
-    throw new Error(`RSS ${feed.source} HTTP ${response.status}`);
+    const message = `RSS ${feed.source} HTTP ${response.status}`;
+    const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
+    if (response.status === 429 || retryAfterMs > 0) {
+      rateLimitHolds.set(feed.source, {
+        until: Date.now() + (retryAfterMs > 0 ? retryAfterMs : DEFAULT_RETRY_AFTER_MS),
+        message,
+      });
+    }
+    throw new Error(message);
   }
   const xml = await readResponseTextCapped(response, MAX_BODY_BYTES);
   const facts = parseRssItems(xml, feed.source);
   if (facts.length === 0) {
     throw new Error(`RSS ${feed.source}: không parse được item nào`);
   }
+  rateLimitHolds.delete(feed.source);
   cache.set(feed.source, { expires: Date.now() + CACHE_MS, facts });
   return facts;
 }
 
 export function _resetRssCache(): void {
   cache.clear();
+  rateLimitHolds.clear();
 }

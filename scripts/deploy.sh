@@ -183,8 +183,30 @@ fi
 # ─── 4. Build: only when source / config / deps / migrations changed ───────
 SRC_HASH=$( (git rev-parse HEAD; find src next.config.ts drizzle.config.ts tsconfig.json package.json -type f 2>/dev/null | sort | xargs sha256sum 2>/dev/null) | sha256sum | cut -d' ' -f1 )
 if [[ $FORCE -eq 1 || $CODE_CHANGED -eq 1 || "$SRC_HASH" != "$PREV_SRC" ]]; then
-  log "building Next.js (cpus capped — safe on small VPS)…"
-  npm run build || { warn "build FAILED — keeping previous .next"; exit 1; }
+  # BUILD-SWAP: build vào thư mục tạm, không ghi đè .next mà process cũ đang
+  # phục vụ. Chỉ đổi thư mục sau khi build thành công; nếu build lỗi thì giữ
+  # nguyên bản cũ và thoát.
+  BUILD_DIR=".next-build"
+  PREV_DIR=".next-prev"
+  log "building Next.js into $BUILD_DIR (cpus capped — safe on small VPS)…"
+  rm -rf "$BUILD_DIR"
+  if ! NEXT_DIST_DIR="$BUILD_DIR" npm run build; then
+    warn "build FAILED — keeping previous .next"
+    rm -rf "$BUILD_DIR"
+    exit 1
+  fi
+  if [[ ! -f "$BUILD_DIR/BUILD_ID" ]]; then
+    warn "build output missing $BUILD_DIR/BUILD_ID — keeping previous .next"
+    rm -rf "$BUILD_DIR"
+    exit 1
+  fi
+  rm -rf "$PREV_DIR"
+  if [[ -d .next ]]; then mv .next "$PREV_DIR"; fi
+  if ! mv "$BUILD_DIR" .next; then
+    warn "build swap FAILED — restoring previous .next"
+    if [[ -d "$PREV_DIR" && ! -d .next ]]; then mv "$PREV_DIR" .next; fi
+    exit 1
+  fi
   ok "build completed"
   NEED_BUILD=1
 else

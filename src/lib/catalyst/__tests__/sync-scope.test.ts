@@ -1,5 +1,6 @@
 // RADAR-06-SCHED — scope tách nhịp: mỗi job scheduler chỉ chạy đúng nguồn của nó.
 import {
+  _resetCatalystFailureLogState,
   catalystSourceStatuses,
   catalystSyncInfo,
   mergeSyncStatus,
@@ -363,5 +364,51 @@ describe("syncCatalysts theo scope", () => {
     expect(summary.sources.filter((s) => s.error)).toHaveLength(1);
     expect(summary.sources.find((s) => s.name === "rss.RSS_DECRYPT")?.error).toContain("503");
     expect(summary.totals.stored).toBe(3);
+  });
+
+  it("lỗi lặp cùng nội dung chỉ log lần đầu, có cooldown và log lại khi lỗi đổi/phục hồi", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const failureLogs = () =>
+      warn.mock.calls.filter(([prefix]) => prefix === "[CATALYST] rss.RSS_COINDESK failed:");
+
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date("2026-12-01T00:00:00Z"));
+    _resetCatalystFailureLogState();
+    try {
+      rssMock.mockImplementation(async (feed: { source: string }) => {
+        if (feed.source === "RSS_COINDESK") throw new Error("RSS RSS_COINDESK HTTP 429");
+        return [fact("rss:1")];
+      });
+
+      await run("news");
+      expect(failureLogs()).toHaveLength(1);
+
+      await run("news");
+      expect(failureLogs()).toHaveLength(1);
+
+      jest.setSystemTime(new Date("2026-12-01T01:01:00Z"));
+      await run("news");
+      expect(failureLogs()).toHaveLength(2);
+
+      rssMock.mockImplementation(async (feed: { source: string }) => {
+        if (feed.source === "RSS_COINDESK") throw new Error("RSS RSS_COINDESK HTTP 503");
+        return [fact("rss:1")];
+      });
+      await run("news");
+      expect(failureLogs()).toHaveLength(3);
+
+      rssMock.mockResolvedValue([fact("rss:1")]);
+      await run("news");
+      rssMock.mockImplementation(async (feed: { source: string }) => {
+        if (feed.source === "RSS_COINDESK") throw new Error("RSS RSS_COINDESK HTTP 503");
+        return [fact("rss:1")];
+      });
+      await run("news");
+      expect(failureLogs()).toHaveLength(4);
+    } finally {
+      jest.useRealTimers();
+      warn.mockRestore();
+      _resetCatalystFailureLogState();
+    }
   });
 });

@@ -1,6 +1,9 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // BUILD-SWAP: deploy.sh build vào thư mục tạm để process cũ vẫn phục vụ
+  // .next hiện tại; build xong mới đổi thư mục rồi restart.
+  distDir: process.env.NEXT_DIST_DIR || ".next",
   // SEC-HEADERS: không lộ framework và chặn các vector clickjacking/MIME sniff.
   poweredByHeader: false,
   async headers() {
