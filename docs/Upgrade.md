@@ -1,5 +1,19 @@
 # Tóm tắt Nâng cấp & Thay đổi
 
+## Bot Telegram DM tương tác cho admin (2026-12-18)
+
+- **Lệnh mới (`src/lib/telegram/admin-bot.ts`, nối DB/LLM ở `admin-bot-database.ts`):**
+  chỉ chat DM trong `TELEGRAM_ADMIN_CHAT_IDS` (fail-closed khi trống) đi đường này;
+  chat/group khác vẫn dùng bot Radar cũ (`/start` `/stop` `/settings`).
+  - Đọc: `/status` (scheduler, ngày dữ liệu, P3, cảnh báo đã gửi), `/p3` (lượt P3 gần nhất
+    + narrative lỗi), `/logs` (5 lượt scheduler), `/top`, `/coin <SYMBOL>`, `/narrative <tên>`.
+  - Vận hành: `/refresh` hỏi xác nhận 2 bước (`/refresh confirm` trong 5 phút) rồi gọi
+    nội bộ `POST http://localhost:3000/api/refresh` với `SCHEDULER_REFRESH_TOKEN`;
+    kiểm tra trước nếu đang có lượt STARTED thì không gửi.
+  - Hỏi đáp tự do: gõ câu hỏi → `runChatTurn` (LLM + tool dữ liệu, phiên `telegram-admin-dm`).
+- **Cần trên VPS:** đặt `TELEGRAM_ADMIN_CHAT_IDS=393504616`, restart Next, đăng ký
+  `setWebhook` với `TELEGRAM_WEBHOOK_SECRET` (trước đó webhook trống).
+
 ## Ops watchdog + deploy PATH + rà soát vận hành (2026-12-18)
 
 - **Watchdog dịch vụ (`scripts/ops-watchdog.ts`, logic thuần `src/lib/ops/watchdog.ts`):**

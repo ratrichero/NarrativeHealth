@@ -20,6 +20,11 @@ import {
   upsertRadarSubscriber,
   type RadarSubscriber,
 } from "./subscribers";
+import {
+  handleAdminMessage,
+  isAdminChat,
+  type AdminBotDeps,
+} from "@/lib/telegram/admin-bot";
 
 export const TELEGRAM_WEBHOOK_SECRET_ENV = "TELEGRAM_WEBHOOK_SECRET";
 export const TELEGRAM_BOT_RATE_LIMIT_ENV = "TELEGRAM_BOT_RATE_LIMIT_PER_MINUTE";
@@ -217,10 +222,26 @@ function statusLabel(subscriber: RadarSubscriber | null): string {
 export async function handleTelegramUpdate(
   update: unknown,
   deps: TelegramBotDeps = telegramBotDeps(),
-  limiter: ChatRateLimiter = defaultBotRateLimiter()
+  limiter: ChatRateLimiter = defaultBotRateLimiter(),
+  /** Chỉ đường DM admin — inject để test; mặc định dựng deps DB/LLM khi cần. */
+  adminDeps?: AdminBotDeps
 ): Promise<BotHandleResult> {
   const message = extractBotMessage(update);
   if (!message) return { handled: false };
+
+  // TELEGRAM-ADMIN-BOT: DM của admin (allowlist TELEGRAM_ADMIN_CHAT_IDS) đi
+  // đường tương tác hệ thống; chat/group khác giữ nguyên bot Radar bên dưới.
+  if (message.chatType === "private" && isAdminChat(message.chatId)) {
+    if (!limiter.allow(message.chatId)) {
+      return { handled: true, command: "admin", rateLimited: true };
+    }
+    const admin = adminDeps ?? (await import("@/lib/telegram/admin-bot-database")).createTelegramAdminDeps();
+    const result = await handleAdminMessage(message, admin);
+    return {
+      handled: result.handled,
+      ...(result.command ? { command: result.command } : {}),
+    };
+  }
 
   const parsed = parseBotCommand(message.text);
   if (!parsed) return { handled: false };

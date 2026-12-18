@@ -104,6 +104,10 @@ TELEGRAM_BOT_TOKEN=<token từ @BotFather>
 TELEGRAM_WEBHOOK_SECRET=<output của: openssl rand -hex 32>
 # Kênh nhận alert vận hành kiểu cũ (alert-delivery), không dùng cho alert Radar:
 # TELEGRAM_CHAT_ID=...
+# TELEGRAM-ADMIN-BOT: chat ID DM của admin được dùng bot tương tác
+# (/status /p3 /logs /top /coin /narrative /refresh + hỏi đáp tự do).
+# Chỉ chat private trong allowlist; để trống = tắt. Cần setWebhook như dưới.
+TELEGRAM_ADMIN_CHAT_IDS=393504616
 
 # RADAR-TG P2 — job FastAPI drain outbox alert mỗi phút: gửi/retry dòng PENDING
 # (backoff 30s/2m/10m, tôn trọng retry_after khi Telegram 429), 4 lần rồi FAILED.
@@ -174,6 +178,13 @@ curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
   -d "url=https://<domain>/api/telegram/webhook" \
   -d "secret_token=$TELEGRAM_WEBHOOK_SECRET"
 # Kỳ vọng: {"ok":true,...,"description":"Webhook was set"}
+```
+
+Kiểm tra webhook + bot admin (gửi `/help` trong DM để thấy hướng dẫn):
+
+```bash
+cd "$APP_DIR"; set -a; . ./.env; set +a
+curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getWebhookInfo"
 ```
 
 Kiểm tra theo thứ tự (an toàn, không kích hoạt pipeline):
