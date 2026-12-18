@@ -180,11 +180,13 @@ curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
 # Kỳ vọng: {"ok":true,...,"description":"Webhook was set"}
 ```
 
-Kiểm tra webhook + bot admin (gửi `/help` trong DM để thấy hướng dẫn):
+Bot admin DM trên VPS hiện nhận update bằng **polling** (không cần HTTPS công khai vì chỉ cổng
+3000 mở): cron mỗi phút chạy `scripts/telegram-bot-poll.ts` với `flock -n`; nếu đã dùng
+`setWebhook` thì phải `deleteWebhook` trước, nếu không `getUpdates` trả 409.
 
 ```bash
 cd "$APP_DIR"; set -a; . ./.env; set +a
-curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getWebhookInfo"
+curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getWebhookInfo"  # url phải rỗng khi polling
 ```
 
 Kiểm tra theo thứ tự (an toàn, không kích hoạt pipeline):

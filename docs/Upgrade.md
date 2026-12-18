@@ -11,8 +11,11 @@
     nội bộ `POST http://localhost:3000/api/refresh` với `SCHEDULER_REFRESH_TOKEN`;
     kiểm tra trước nếu đang có lượt STARTED thì không gửi.
   - Hỏi đáp tự do: gõ câu hỏi → `runChatTurn` (LLM + tool dữ liệu, phiên `telegram-admin-dm`).
-- **Cần trên VPS:** đặt `TELEGRAM_ADMIN_CHAT_IDS=393504616`, restart Next, đăng ký
-  `setWebhook` với `TELEGRAM_WEBHOOK_SECRET` (trước đó webhook trống).
+- **Nhận update trên VPS:** cổng 443 không mở (không reverse proxy/TLS) nên `setWebhook`
+  báo `Connection timed out`; chuyển sang polling `scripts/telegram-bot-poll.ts` (cùng
+  `handleTelegramUpdate`, cron mỗi phút + `flock -n`, long polling 25s, offset ở
+  `.deploy-state/telegram-bot-offset.json`). Đã đặt `TELEGRAM_ADMIN_CHAT_IDS=393504616`.
+  Khi có HTTPS công khai có thể quay lại webhook bất cứ lúc nào.
 
 ## Ops watchdog + deploy PATH + rà soát vận hành (2026-12-18)
 
