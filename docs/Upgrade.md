@@ -1,5 +1,29 @@
 # Tóm tắt Nâng cấp & Thay đổi
 
+## Scheduler refresh không bị restart đẩy lùi + Radar precision (Giai đoạn 0–1) (2026-12-18)
+
+- **REFRESH-SCHEDULE (`backend/scheduler.py`):** `interval_refresh` trước đây đặt lần chạy đầu =
+  start + 4h, nên mỗi lần FastAPI restart (deploy/crash) làm lùi cả nhịp và gây cảnh báo stalled
+  (18/12: restart 00:10Z + 04:10Z đẩy lượt 00:28Z/04:10Z sang 08:10Z). Thêm
+  `next_refresh_run_time()`: lấy `completed_at` gần nhất của `interval_refresh`/`daily_refresh`
+  COMPLETED trong `scheduler_logs`, giữ `last + interval` nếu còn ở tương lai; nếu trễ hạn (hoặc
+  chưa có mốc) thì chạy bù sau 2 phút. Test: `backend/test_refresh_schedule.py`.
+- **ENV-DRIFT (R7.1):** thêm 5 key còn thiếu vào `.env.example` (`OPS_WATCHDOG_NEXT_URL`,
+  `OPS_WATCHDOG_BACKEND_URL`, `OPS_WATCHDOG_STATE_PATH`, `OPS_WATCHDOG_COOLDOWN_MINUTES`,
+  `OPS_ALERT_COOLDOWN_HOURS`); `npm run lint` giờ chạy `eslint . && check:env-drift`.
+- **Tier cho state/cluster alert (R7.2):** `classifyStateAlertTier` — invalidation luôn URGENT
+  (không bị cổng chất lượng chặn), entry-zone/missed-entry theo score tín hiệu cũ
+  (≥85 URGENT, ≥75 ACTIONABLE, còn lại WATCH); `classifyClusterAlertTier` — new/leader-change
+  ACTIONABLE, strengthening/weakening WATCH. Outbox lưu tier thay vì `null`. Chưa đổi chính sách
+  gửi: full lane vẫn gửi mọi tier như cũ.
+- **RADAR-ALERT-PRECISION (R1 phần đo):** `src/lib/market/alert-precision.ts` —
+  `readAlertPrecision(days=30)` đo precision của alert Telegram **đã gửi** (`outbox SENT ⋈
+  radar_bias_log ⋈ radar_bias_outcome`), dedupe theo `bias_log_id` (một tín hiệu gửi nhiều target
+  chỉ tính một lần), kèm Wilson CI, cờ `reliable` (n≥20) / `belowCoinFlip` (CI trên <50%) và
+  `coverage` (sent/linked) để thấy phần state/cluster chưa nối được outcome. Chỉ đọc, chưa dùng
+  để chặn/đổi ngưỡng gửi. Trả thêm field `precision` ở `GET /api/admin/radar/alert-stats`.
+  Test: `src/lib/market/__tests__/alert-precision.test.ts`.
+
 ## Bot Telegram DM tương tác cho admin (2026-12-18)
 
 - **Lệnh mới (`src/lib/telegram/admin-bot.ts`, nối DB/LLM ở `admin-bot-database.ts`):**

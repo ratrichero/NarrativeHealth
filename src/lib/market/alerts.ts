@@ -130,6 +130,36 @@ export function classifyAlertTier(row: RadarRow): RadarAlertTier | null {
   return null;
 }
 
+/**
+ * Tier cho alert trạng thái (state). Không có entryQuality/impulse của tín hiệu
+ * mới, nên dùng score của tín hiệu cũ:
+ *  - invalidation: luôn URGENT — cảnh báo rủi ro, không bị cổng chất lượng chặn.
+ *  - entry-zone/missed-entry: score ≥ 85 URGENT, ≥ 75 ACTIONABLE, còn lại (hoặc
+ *    thiếu score) WATCH.
+ */
+export function classifyStateAlertTier(
+  kind: StateAlertKind,
+  score: number | null | undefined
+): RadarAlertTier {
+  if (kind === "invalidation") return "URGENT";
+  if (typeof score === "number" && Number.isFinite(score)) {
+    if (score >= ALERT_TIER_URGENT.minScore) return "URGENT";
+    if (score >= ALERT_TIER_ACTIONABLE.minScore) return "ACTIONABLE";
+  }
+  return "WATCH";
+}
+
+/**
+ * Tier cho alert cụm: cluster không có score theo row. Định nghĩa rõ:
+ *  - new / leader-change: ACTIONABLE (thay đổi cấu trúc cụm).
+ *  - strengthening / weakening: WATCH (cập nhật mức độ).
+ */
+export function classifyClusterAlertTier(event: ClusterEvent): RadarAlertTier {
+  return event.type === "new" || event.type === "leader-change"
+    ? "ACTIONABLE"
+    : "WATCH";
+}
+
 function passesAlertThresholds(row: RadarRow, opts: AlertOptions): boolean {
   if (row.bias === "neutral") return false;
   if (!isBullishBias(row.bias) && !isBearishBias(row.bias)) return false;
@@ -1006,6 +1036,7 @@ export async function dispatchStateAlerts(
   for (const candidate of candidates) {
     const { input, kind } = candidate;
     const alertKey = stateAlertKey(input, kind);
+    const tier = classifyStateAlertTier(kind, input.score);
     const forCandidate: RadarOutboxDelivery[] = [];
 
     if (url) {
@@ -1013,7 +1044,7 @@ export async function dispatchStateAlerts(
         alertKey,
         channel: "webhook",
         targetKey: "webhook",
-        tier: null,
+        tier,
         biasLogId: null,
         payload: {
           text: stateAlertText(input, kind, market),
@@ -1040,7 +1071,7 @@ export async function dispatchStateAlerts(
             alertKey,
             channel: "telegram",
             targetKey: `telegram:${target.chatId}:${target.threadId ?? ""}`,
-            tier: null,
+            tier,
             biasLogId: null,
             payload: {
               html,
@@ -1226,12 +1257,13 @@ export function buildClusterDeliveries(params: {
 
   for (const event of params.events) {
     const alertKey = clusterAlertKey(event, params.day);
+    const tier = classifyClusterAlertTier(event);
     if (params.webhook) {
       deliveries.push({
         alertKey,
         channel: "webhook",
         targetKey: "webhook",
-        tier: null,
+        tier,
         biasLogId: null,
         payload: buildClusterWebhookPayload(event, params.market, at) as unknown as Record<
           string,
@@ -1250,7 +1282,7 @@ export function buildClusterDeliveries(params: {
           alertKey,
           channel: "telegram",
           targetKey: `telegram:${target.chatId}:${target.threadId ?? ""}`,
-          tier: null,
+          tier,
           biasLogId: null,
           payload: {
             html,

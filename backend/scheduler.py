@@ -126,6 +126,37 @@ def _as_minutes(value, fallback: int) -> int:
     return min(CATALYST_MAX_INTERVAL_MINUTES, minutes)
 
 
+# REFRESH-SCHEDULE: APScheduler `interval` đặt lần chạy đầu = start + interval.
+# Mỗi lần FastAPI restart (deploy/crash) đồng hồ reset, đẩy lùi cả nhịp refresh
+# 4 giờ (đã gây cảnh báo stalled 18/12). Tính next_run_time từ lượt COMPLETED
+# gần nhất trong `scheduler_logs`; nếu đã trễ hạn thì chạy bù sau 2 phút.
+REFRESH_CATCHUP_DELAY_MINUTES = 2
+
+
+def next_refresh_run_time(now: datetime, interval_hours: int, last_completed_at=None):
+    """Thời điểm chạy `interval_refresh` kế tiếp (tz-aware, cùng tz với `now`).
+
+    - Chưa có mốc thành công (hoặc mốc cũ thiếu) → chạy bù sau 2 phút.
+    - `last_completed_at + interval` còn ở tương lai → giữ đúng nhịp cũ.
+    - Đã trễ hạn → chạy bù sau 2 phút thay vì chờ thêm cả interval.
+    - interval <= 0 → None (chế độ cron theo giờ, không dùng hàm này).
+    """
+    try:
+        hours = int(interval_hours)
+    except (TypeError, ValueError):
+        return None
+    if hours <= 0:
+        return None
+    if last_completed_at is None:
+        return now + timedelta(minutes=REFRESH_CATCHUP_DELAY_MINUTES)
+    if last_completed_at.tzinfo is None and now.tzinfo is not None:
+        last_completed_at = last_completed_at.replace(tzinfo=now.tzinfo)
+    due = last_completed_at + timedelta(hours=hours)
+    if due > now:
+        return due
+    return now + timedelta(minutes=REFRESH_CATCHUP_DELAY_MINUTES)
+
+
 def resolve_scheduler_intervals(values) -> tuple[bool, dict]:
     """Gộp `values` trong DB lên env/default.
 
@@ -187,7 +218,14 @@ class DataRefreshScheduler:
 
         # Check if interval mode is enabled
         if settings.scheduler_interval_hours > 0:
-            # Run every X hours
+            # Run every X hours. Lần đầu bám lượt COMPLETED gần nhất để restart
+            # không đẩy lùi nhịp (xem `next_refresh_run_time`).
+            last_refresh = await self._read_last_refresh_completed_at()
+            next_refresh = next_refresh_run_time(
+                datetime.now(self.vietnam_tz),
+                settings.scheduler_interval_hours,
+                last_refresh,
+            )
             self.scheduler.add_job(
                 self._run_refresh,
                 trigger='interval',
@@ -195,9 +233,18 @@ class DataRefreshScheduler:
                 id='interval_refresh',
                 name=f'Interval Data Refresh (every {settings.scheduler_interval_hours}h)',
                 args=['interval_refresh'],
+                next_run_time=next_refresh,
+                max_instances=1,
+                coalesce=True,
                 replace_existing=True
             )
-            print(f"Scheduler started - will run every {settings.scheduler_interval_hours} hours (Vietnam time)")
+            print(
+                "Scheduler started - will run every %s hours (Vietnam time); "
+                "next=%s (last_refresh=%s)",
+                settings.scheduler_interval_hours,
+                next_refresh.isoformat() if next_refresh else "?",
+                last_refresh.isoformat() if last_refresh else "none",
+            )
         else:
             # Run daily at specific time
             self.scheduler.add_job(
@@ -366,6 +413,34 @@ class DataRefreshScheduler:
             self.scheduler.shutdown()
             self.scheduler = None
             print("Scheduler stopped")
+
+    async def _read_last_refresh_completed_at(self) -> Optional[datetime]:
+        """`completed_at` của lượt refresh thành công gần nhất (tz VN), None nếu lỗi."""
+        try:
+            async with AsyncSessionLocal() as session:
+                result = await session.execute(
+                    text(
+                        "SELECT max(completed_at) FROM scheduler_logs "
+                        "WHERE job_name IN ('interval_refresh', 'daily_refresh') "
+                        "AND status = 'COMPLETED'"
+                    )
+                )
+                value = result.scalar()
+        except Exception as exc:
+            logger.warning("Không đọc được lượt refresh COMPLETED gần nhất: %s", exc)
+            return None
+        if value is None:
+            return None
+        if isinstance(value, str):
+            try:
+                value = datetime.fromisoformat(value)
+            except ValueError:
+                return None
+        if not isinstance(value, datetime):
+            return None
+        if value.tzinfo is None:
+            value = pytz.UTC.localize(value)
+        return value.astimezone(self.vietnam_tz)
 
     async def _read_radar_config_values(self) -> Optional[dict]:
         """Đọc `app_settings.radar.config`.values.

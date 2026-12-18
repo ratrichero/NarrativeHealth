@@ -390,6 +390,11 @@ Ngoài bảng: on-chain/whale alert ngoài phạm vi V1 (`docs/RADAR-06_CATALYST
 4. **P3 bảo mật còn lại** — rate limit riêng cho kết nối SSE chat; dọn `chat_sessions`/`chat_messages` định kỳ (hiện 6 session).
 5. ~~**`p3_execution_loop`**~~ — **ĐÃ XỬ LÝ 2026-12-17.** Kiểm VPS: `SCHEDULER_P3_ENABLED` không set (mặc định `True`), job có trong scheduler nhưng trigger `interval` đặt lượt đầu = start + 48h; FastAPI đã restart 22 lần nên đồng hồ reset liên tục và `scheduler_logs` không có dòng P3 nào. Sửa `backend/scheduler.py`: hẹn lượt đầu 2 phút sau start (endpoint idempotent), sau đó chu kỳ 48h.
 6. **RSS_COINDESK 429** — vẫn gặp nhưng đã có cooldown/backoff, không phải lỗi chặn deploy.
+7. **Radar cô đọng tín hiệu Telegram (đề xuất Arena R1–R7)** — đã xong Giai đoạn 0 + 1
+   (2026-12-18): env-drift sạch + vào `lint`; tier cho state/cluster alert; đo precision alert
+   đã gửi qua `radar-alert-precision.ts` (chỉ đọc). Còn lại: chính sách hẹp theo target (R2),
+   cổng xác nhận (R3), quiet window hai chiều (R4), digest Telegram (R5), auto-adjust (R1 phần
+   vòng hồi) — xem `docs/Upgrade.md` mục 2026-12-18.
 
 ## 7. Lịch sử cập nhật
 
