@@ -23,7 +23,7 @@ VN = pytz.timezone("Asia/Ho_Chi_Minh")
 
 class NextRefreshRunTimeTest(unittest.TestCase):
     def setUp(self):
-        self.now = datetime(2026, 12, 18, 20, 0, tzinfo=VN)
+        self.now = VN.localize(datetime(2026, 12, 18, 20, 0))
 
     def test_keeps_schedule_when_due_is_in_future(self):
         last = self.now - timedelta(hours=2)  # còn 2h nữa mới tới nhịp 4h
@@ -50,7 +50,7 @@ class NextRefreshRunTimeTest(unittest.TestCase):
         last_utc_naive = datetime(2026, 12, 18, 18, 0)  # 18:00 UTC = 01:00 VN 19/12
         due = next_refresh_run_time(self.now, 4, last_utc_naive)
         # 18:00 UTC 18/12 = 01:00 VN 19/12; +4h = 05:00 VN 19/12.
-        self.assertEqual(due, datetime(2026, 12, 19, 5, 0, tzinfo=VN))
+        self.assertEqual(due.astimezone(VN), VN.localize(datetime(2026, 12, 19, 5, 0)))
 
 
 if __name__ == "__main__":
