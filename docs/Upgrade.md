@@ -1,5 +1,19 @@
 # Tóm tắt Nâng cấp & Thay đổi
 
+## Ops watchdog + deploy PATH + rà soát vận hành (2026-12-18)
+
+- **Watchdog dịch vụ (`scripts/ops-watchdog.ts`, logic thuần `src/lib/ops/watchdog.ts`):**
+  cron 5 phút trên VPS gọi `/api/health` của Next (3000) và FastAPI (8000).
+  Lỗi → gửi Telegram qua `TELEGRAM_BOT_TOKEN` + `RADAR_TELEGRAM_TARGETS`,
+  cooldown `OPS_WATCHDOG_COOLDOWN_MINUTES` (mặc định 30), state ở
+  `.deploy-state/watchdog-state.json`; không phụ thuộc DB nên vẫn báo khi DB sập.
+  Tất cả hồi lại → gửi một tin hồi phục.
+- **`scripts/deploy.sh`:** tự thêm đường dẫn node/npm/pm2 (fnm/nvm/local) vào PATH
+  để chạy được từ ssh không tương tác hoặc cron.
+- **Rà soát:** trigger `coin_narratives_membership_history_capture` đã có trong DB
+  và đã ghi 130 sự kiện membership; `TELEGRAM_CHAT_ID` không còn trong `.env` VPS.
+  Kênh email/webhook và nguồn catalyst vẫn chờ khóa/URL từ người dùng.
+
 ## OPS-HEALTH + bản tin + dashboard catalyst (2026-12-17)
 
 - **Cảnh báo vận hành (`src/lib/ops/data-health.ts`, gọi cuối `/api/refresh`, non-blocking):**

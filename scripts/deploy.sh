@@ -18,6 +18,16 @@
 #   bash scripts/deploy.sh --force   # ignore markers, do everything
 # ============================================================================
 set -uo pipefail
+# cron / ssh không tương tác không nạp PATH của shell đăng nhập → thêm node/npm/pm2.
+for _node_bin in \
+  "$HOME/.local/share/fnm/aliases/default/bin" \
+  "$HOME/.nvm/current/bin" \
+  "$HOME/.local/bin" \
+  "/usr/local/bin" \
+  "/usr/bin"; do
+  [[ -d "$_node_bin" ]] && PATH="$_node_bin:$PATH"
+done
+export PATH
 cd "$(dirname "$0")/.."
 
 BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
