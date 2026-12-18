@@ -7,7 +7,9 @@
   (18/12: restart 00:10Z + 04:10Z đẩy lượt 00:28Z/04:10Z sang 08:10Z). Thêm
   `next_refresh_run_time()`: lấy `completed_at` gần nhất của `interval_refresh`/`daily_refresh`
   COMPLETED trong `scheduler_logs`, giữ `last + interval` nếu còn ở tương lai; nếu trễ hạn (hoặc
-  chưa có mốc) thì chạy bù sau 2 phút. Test: `backend/test_refresh_schedule.py`.
+  chưa có mốc) thì chạy bù sau **3 phút** (P3 chạy bù ở +2 phút; lần đầu thử +2 phút bị 409
+  `Refresh already in progress` vì P3 giữ khoá STARTED cùng giây). Test:
+  `backend/test_refresh_schedule.py`.
 - **ENV-DRIFT (R7.1):** thêm 5 key còn thiếu vào `.env.example` (`OPS_WATCHDOG_NEXT_URL`,
   `OPS_WATCHDOG_BACKEND_URL`, `OPS_WATCHDOG_STATE_PATH`, `OPS_WATCHDOG_COOLDOWN_MINUTES`,
   `OPS_ALERT_COOLDOWN_HOURS`); `npm run lint` giờ chạy `eslint . && check:env-drift`.

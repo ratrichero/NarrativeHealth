@@ -129,16 +129,20 @@ def _as_minutes(value, fallback: int) -> int:
 # REFRESH-SCHEDULE: APScheduler `interval` đặt lần chạy đầu = start + interval.
 # Mỗi lần FastAPI restart (deploy/crash) đồng hồ reset, đẩy lùi cả nhịp refresh
 # 4 giờ (đã gây cảnh báo stalled 18/12). Tính next_run_time từ lượt COMPLETED
-# gần nhất trong `scheduler_logs`; nếu đã trễ hạn thì chạy bù sau 2 phút.
-REFRESH_CATCHUP_DELAY_MINUTES = 2
+# gần nhất trong `scheduler_logs`; nếu đã trễ hạn thì chạy bù sau 3 phút.
+#
+# 3 phút (không phải 2) vì `p3_execution_loop` cũng chạy bù ở start + 2 phút;
+# hai job cùng giây sẽ đụng nhau (P3 giữ khoá STARTED → /api/refresh trả 409).
+REFRESH_CATCHUP_DELAY_MINUTES = 3
 
 
 def next_refresh_run_time(now: datetime, interval_hours: int, last_completed_at=None):
     """Thời điểm chạy `interval_refresh` kế tiếp (tz-aware, cùng tz với `now`).
 
-    - Chưa có mốc thành công (hoặc mốc cũ thiếu) → chạy bù sau 2 phút.
+    - Chưa có mốc thành công (hoặc mốc cũ thiếu) → chạy bù sau 3 phút.
     - `last_completed_at + interval` còn ở tương lai → giữ đúng nhịp cũ.
-    - Đã trễ hạn → chạy bù sau 2 phút thay vì chờ thêm cả interval.
+    - Đã trễ hạn → chạy bù sau 3 phút thay vì chờ thêm cả interval.
+    - `last_completed_at` naive được coi là UTC (giá trị Postgres trả về).
     - interval <= 0 → None (chế độ cron theo giờ, không dùng hàm này).
     """
     try:
@@ -149,8 +153,10 @@ def next_refresh_run_time(now: datetime, interval_hours: int, last_completed_at=
         return None
     if last_completed_at is None:
         return now + timedelta(minutes=REFRESH_CATCHUP_DELAY_MINUTES)
-    if last_completed_at.tzinfo is None and now.tzinfo is not None:
-        last_completed_at = last_completed_at.replace(tzinfo=now.tzinfo)
+    if last_completed_at.tzinfo is None:
+        last_completed_at = pytz.UTC.localize(last_completed_at)
+    if now.tzinfo is not None:
+        last_completed_at = last_completed_at.astimezone(now.tzinfo)
     due = last_completed_at + timedelta(hours=hours)
     if due > now:
         return due

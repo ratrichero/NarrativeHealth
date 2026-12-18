@@ -3,7 +3,8 @@
 `interval` trigger mặc định đặt lần chạy đầu = start + interval. Mỗi lần
 `fastapi-backend` restart vì deploy/crash, lịch lại bị đẩy lùi, gây cảnh báo
 scheduler stalled dù hệ thống khoẻ. `next_refresh_run_time` giữ nhịp theo lượt
-COMPLETED gần nhất và chỉ chạy bù sau 2 phút khi đã trễ hạn.
+COMPLETED gần nhất và chỉ chạy bù sau 3 phút khi đã trễ hạn (P3 chạy bù sau
+2 phút, nên refresh lùi 1 phút để không đụng khoá).
 
 Chạy: python3 -m unittest backend.test_refresh_schedule
 """
