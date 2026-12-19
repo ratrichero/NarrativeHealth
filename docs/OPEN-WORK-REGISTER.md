@@ -400,7 +400,9 @@ Ngoài bảng: on-chain/whale alert ngoài phạm vi V1 (`docs/RADAR-06_CATALYST
    URGENT miễn, invalidation luôn gửi) và R6 bảng “Chất lượng alert” trong Admin
    (`RadarAlertQualityCard`). Tiếp 2026-12-19: R4 quiet window dùng chung theo symbol
    (`radar.alerts.quiet`, mặc định 60 phút, invalidation luôn gửi, cluster không áp dụng) và
-   R5 digest Telegram cho ACTIONABLE/WATCH (`RADAR_ALERT_DIGEST=1`, URGENT realtime). Còn lại:
+   R5 digest Telegram cho ACTIONABLE/WATCH (`RADAR_ALERT_DIGEST=1`, URGENT realtime). Đã
+   sửa khoá cohort đầy đủ để tick 30 phút không bị bỏ lượt (rút `expiresAt` sau khi chạy
+   xong, grace tối đa 5 phút). Còn lại:
    chọn tier cho subscriber qua bot `/settings` (cần cột DB), auto-adjust ngưỡng (R1 phần
    vòng hồi) — xem `docs/Upgrade.md` mục 2026-12-19.
 

@@ -22,6 +22,14 @@
   riêng (shape cũ). Candidate trong digest vẫn qua đủ cổng tier target / precision / R3 xác
   nhận / quiet window; tin digest có `biasLogId = null` nên không vào precision (coverage báo
   riêng). Dedupe từng candidate ghi sau khi enqueue digest thành công.
+- **Sửa khoá cohort đầy đủ (`track-record.ts`):** trước đây khoá giữ đúng bằng nhịp
+  (30 phút) tính từ lúc giành khoá, nên tick kế tiếp tới sớm hơn hạn khoá do lệch/trễ
+  scheduler bị `skipped=locked` và cohort thực tế chỉ chạy mỗi giờ. Nay sau khi lượt chạy
+  xong, `settleCohortLock` rút `expiresAt` còn `startedAt + lease - grace` (grace =
+  `min(5 phút, 20% lease)`; nhịp 30 phút còn 25 phút, nhịp sàn 10 phút còn 8 phút). Tick
+  kế tiếp chạy đúng nhịp, còn instance thứ hai trong cùng tick vẫn bị chặn. Fast lane cũng
+  rút khoá tương tự (khoá 3 phút → grace 36 giây). Hàm thuần `cohortTickGraceMs` /
+  `cohortSettledLeaseMs` có test trong `cohort-schedule.test.ts`.
 - Test: `alerts.test.ts` (71 test, gồm R4 quiet, R4 invalidation vẫn gửi, R5 digest builder +
   dispatch, digest chỉ 1 tin/target), `radar-config.test.ts`, `fast-lane`, `alert-precision`,
   `alert-outbox` — 133 test pass; typecheck + lint (104 key `.env.example`, 0 drift) pass.

@@ -104,6 +104,24 @@ export function cohortLeaseMs(intervalMinutes: number): number {
   return Math.max(MIN_COHORT_LEASE_MINUTES, minutes) * 60_000;
 }
 
+/**
+ * Dung sai nhịp tick: khi lượt chạy xong, khoá được rút ngắn để tick kế tiếp
+ * (cùng nhịp 30 phút, có thể tới sớm hơn do độ trễ/trôi của scheduler) không
+ * bị bỏ lượt. Tối đa 5 phút và không quá 20% thời hạn khoá.
+ */
+export const COHORT_TICK_GRACE_MS = 5 * 60_000;
+
+export function cohortTickGraceMs(leaseMs: number): number {
+  if (!Number.isFinite(leaseMs) || leaseMs <= 0) return 0;
+  return Math.min(COHORT_TICK_GRACE_MS, Math.floor(leaseMs * 0.2));
+}
+
+/** Thời hạn khoá còn lại sau khi lượt chạy xong (đã trừ dung sai tick). */
+export function cohortSettledLeaseMs(leaseMs: number): number {
+  if (!Number.isFinite(leaseMs) || leaseMs <= 0) return 0;
+  return Math.max(0, leaseMs - cohortTickGraceMs(leaseMs));
+}
+
 const COHORT_OWNER = `${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
 
 function returnedRows(result: unknown): unknown[] {
@@ -139,6 +157,30 @@ async function acquireCohortLock(
       error instanceof Error ? error.message : String(error)
     );
     return null;
+  }
+}
+
+/**
+ * Sau khi lượt chạy xong: rút `expiresAt` xuống `startedAt + lease - grace`
+ * để tick kế tiếp không bị bỏ lượt, nhưng vẫn chặn instance khác chạy trùng
+ * trong cùng tick. Chỉ sửa khoá của chính mình.
+ */
+async function settleCohortLock(
+  key: string,
+  startedAt: number,
+  leaseMs: number
+): Promise<void> {
+  try {
+    const expiresAt = startedAt + cohortSettledLeaseMs(leaseMs);
+    await db.execute(sql`
+      UPDATE app_settings
+      SET value = value || jsonb_build_object('expiresAt', ${expiresAt}, 'settledAt', now()),
+          updated_at = now()
+      WHERE key = ${key}
+        AND value ->> 'owner' = ${COHORT_OWNER}
+    `);
+  } catch {
+    // Best effort: khoá vẫn tự hết hạn theo expiresAt cũ.
   }
 }
 
@@ -386,6 +428,7 @@ export async function recordAllRadarCohorts(
     const alerts = await dispatchRadarAlerts([...rowsBySymbol.values()], gainer.market, {
       lane: "fast",
     }).catch(() => 0);
+    await settleCohortLock(lockKey, now, leaseMs);
     return {
       ran: true,
       skipped: null,
@@ -551,6 +594,7 @@ export async function recordAllRadarCohorts(
     }
   }
 
+  await settleCohortLock(lockKey, now, leaseMs);
   return {
     ran: true,
     skipped: null,
