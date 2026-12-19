@@ -772,7 +772,9 @@ export async function dispatchRadarAlerts(
 
   // R5: khi bật digest, URGENT vẫn realtime từng tin; ACTIONABLE/WATCH gộp
   // vào một tin digest mỗi target (webhook giữ digest riêng như cũ).
-  const digestEnabled = process.env.RADAR_ALERT_DIGEST === "1";
+  // Fast lane chỉ gửi URGENT nên không bao giờ dựng digest.
+  const digestEnabled =
+    process.env.RADAR_ALERT_DIGEST === "1" && (options.lane ?? "full") === "full";
   const realtimeCandidates = digestEnabled
     ? candidates.filter((candidate) => classifyAlertTier(candidate.row) === "URGENT")
     : candidates;

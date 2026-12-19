@@ -1128,6 +1128,22 @@ describe("dispatchRadarAlerts — lane fast chỉ gửi URGENT", () => {
     expect(drainRadarAlertOutbox).not.toHaveBeenCalled();
   });
 
+  it("R5: lane=fast không dựng digest dù bật RADAR_ALERT_DIGEST (chỉ URGENT realtime)", async () => {
+    process.env.RADAR_ALERT_DIGEST = "1";
+    const fetchSpy = jest
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue({ ok: true, status: 200 } as Response);
+    try {
+      const sent = await dispatchRadarAlerts([actionableRow, watchRow], market, { lane: "fast" });
+      expect(sent).toBe(0);
+      expect(enqueueRadarOutbox).not.toHaveBeenCalled();
+      expect(drainRadarAlertOutbox).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it("R4: symbol vừa có tin Telegram trong quiet window → row alert chỉ đi webhook", async () => {
     const writeQuiet = jest.fn(async () => undefined);
     const now = Date.now();

@@ -17,6 +17,7 @@
 - **R5 — digest Telegram cho ACTIONABLE/WATCH (`alerts.ts`):** bật bằng `RADAR_ALERT_DIGEST=1`.
   `URGENT` vẫn gửi realtime từng tin (webhook + Telegram). `ACTIONABLE`/`WATCH` gộp vào một
   tin `RADAR DIGEST` cho mỗi target Telegram (HTML gọn: symbol, nhãn, score, tier, giá, 24h,
+  chỉ ở cohort đầy đủ — fast lane 3 phút không dựng digest dù bật env;
   vùng entry nếu có, nút “Mở Radar”), qua outbox như bình thường. Webhook nhận một digest JSON
   riêng (shape cũ). Candidate trong digest vẫn qua đủ cổng tier target / precision / R3 xác
   nhận / quiet window; tin digest có `biasLogId = null` nên không vào precision (coverage báo
