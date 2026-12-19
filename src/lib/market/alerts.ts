@@ -72,10 +72,16 @@ export interface AlertOptions {
   cooldownHours: number;
   /** R3: xác nhận tối thiểu cho ACTIONABLE vào Telegram; thiếu = mặc định 2. */
   minConfirmations?: number;
+  /** R4: quiet window theo symbol (phút); thiếu = mặc định 60, 0 = tắt. */
+  quietWindowMinutes?: number;
 }
 
 /** R3: số xác nhận mặc định để ACTIONABLE được gửi Telegram. */
 export const DEFAULT_ALERT_MIN_CONFIRMATIONS = 2;
+/** R4: quiet window mặc định theo symbol (phút). */
+export const DEFAULT_ALERT_QUIET_WINDOW_MINUTES = 60;
+/** Key app_settings lưu mốc Telegram gần nhất theo symbol, dùng chung các họ alert. */
+export const RADAR_QUIET_SENT_KEY = "radar.alerts.quiet";
 
 export function alertOptions(): AlertOptions {
   const cfg = peekRadarRuntimeConfig();
@@ -88,7 +94,49 @@ export function alertOptions(): AlertOptions {
       typeof cfg.alertMinConfirmations === "number"
         ? cfg.alertMinConfirmations
         : DEFAULT_ALERT_MIN_CONFIRMATIONS,
+    quietWindowMinutes:
+      typeof cfg.alertQuietWindowMinutes === "number"
+        ? cfg.alertQuietWindowMinutes
+        : DEFAULT_ALERT_QUIET_WINDOW_MINUTES,
   };
+}
+
+/** I/O quiet window — inject để test không cần DB. */
+export interface QuietDeps {
+  readQuiet?: (key?: string) => Promise<SentAlert[]>;
+  writeQuiet?: (sent: SentAlert[], key?: string) => Promise<void>;
+}
+
+/** Khoá quiet của symbol (row/state dùng chung). */
+export function quietKeyForSymbol(symbol: string): string {
+  return symbol.trim().toUpperCase();
+}
+
+/** Giữ mốc quiet còn trong hạn KEEP_DAYS; bỏ entry hỏng. */
+export function pruneQuietEntries(entries: SentAlert[], now = Date.now()): SentAlert[] {
+  const cutoff = now - KEEP_DAYS * 86_400_000;
+  return entries.filter((entry) => {
+    if (!entry || typeof entry.symbol !== "string" || typeof entry.at !== "string") return false;
+    const at = Date.parse(entry.at);
+    return Number.isFinite(at) && at >= cutoff;
+  });
+}
+
+/** Symbol đang trong quiet window Telegram chưa? */
+export function isSymbolQuiet(
+  entries: SentAlert[],
+  quietKey: string,
+  now: number,
+  windowMinutes: number
+): boolean {
+  if (!Number.isFinite(windowMinutes) || windowMinutes <= 0) return false;
+  const start = now - windowMinutes * 60_000;
+  const wanted = quietKey.toUpperCase();
+  return entries.some((entry) => {
+    if (entry.symbol.toUpperCase() !== wanted) return false;
+    const at = Date.parse(entry.at);
+    return Number.isFinite(at) && at >= start && at <= now;
+  });
 }
 
 export function alertKey(row: RadarRow, day: string): string {
@@ -455,6 +503,49 @@ export function buildRadarAlertHtml(
   return lines.join("\n");
 }
 
+/**
+ * R5 — tin digest Telegram cho ACTIONABLE/WATCH: gộp nhiều tín hiệu thành một
+ * tin gọn thay vì nhiều tin rời. URGENT vẫn gửi realtime từng tin.
+ */
+export interface RadarDigestItem {
+  row: RadarRow;
+  facts?: CatalystFact[];
+  tier?: RadarAlertTier | null;
+}
+
+export function buildRadarDigestHtml(
+  items: RadarDigestItem[],
+  market: RadarMarketContext,
+  options: { baseUrl?: string | null; now?: Date } = {}
+): string {
+  const esc = escapeTelegramHtml;
+  const lines: string[] = [
+    `📊 <b>RADAR DIGEST</b> · ${items.length} tín hiệu (ACTIONABLE/WATCH)`,
+  ];
+  items.forEach((item, index) => {
+    const { row } = item;
+    const tier = item.tier !== undefined ? item.tier : classifyAlertTier(row);
+    const bullish = isBullishBias(row.bias);
+    const setup = radarSetupLevels(row);
+    const plan =
+      setup !== null
+        ? ` · entry ${fmtPrice(setup.entryLow)}–${fmtPrice(setup.entryHigh)}`
+        : "";
+    lines.push(
+      `${index + 1}) ${bullish ? "🟢" : "🔴"} <b>$${esc(row.symbol)}</b> · ${esc(row.label)} · score <b>${row.score}</b>/100 · tier <b>${tier ?? "—"}</b>`
+    );
+    lines.push(
+      `   Giá <b>${fmtPrice(row.price)}</b> · 24h ${signedPct(row.changePct)}${plan}`
+    );
+  });
+  lines.push(
+    `Regime: ${esc(market.regime)} · BTC ${market.btcChangePct !== null ? signedPct(market.btcChangePct) : "—"}`,
+    "",
+    `Cập nhật ${ictClock(options.now ?? new Date())} ICT · không phải khuyến nghị đầu tư.`
+  );
+  return lines.join("\n");
+}
+
 /** Payload webhook cũ — giữ nguyên shape để tích hợp hiện có không bị phá. */
 export interface RadarWebhookPayload {
   text: string;
@@ -595,6 +686,8 @@ export async function dispatchRadarAlerts(
     biasLogIds?: Map<string, number>;
     /** RADAR-TG P3: `fast` chỉ gửi tier URGENT (xem alertDeliveryPolicy). */
     lane?: CohortMode;
+    /** R4: I/O quiet window — inject để test. */
+    quiet?: QuietDeps;
   } = {}
 ): Promise<number> {
   if (process.env.NODE_ENV === "test" || process.env.RADAR_DEMO === "1") return 0;
@@ -664,44 +757,35 @@ export async function dispatchRadarAlerts(
   if (candidates.length === 0 || inQuietHours()) return 0;
   const suppressedTiers = canTelegram ? await readTelegramSuppressedTiers() : new Set<string>();
 
-  // Digest: gộp nhiều tín hiệu vào một tin để không dội kênh khi thị trường động.
-  if (process.env.RADAR_ALERT_DIGEST === "1" && candidates.length > 1 && url) {
-    const texts = candidates.map(({ row, facts }) => buildRadarAlertText(row, market, facts));
-    try {
-      const response = await fetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          text: `[Radar] ${candidates.length} tín hiệu mới\n\n${texts.join("\n\n---\n\n")}`,
-          digest: true,
-          count: candidates.length,
-          at: new Date().toISOString(),
-          url: "/radar",
-        }),
-        signal: AbortSignal.timeout(8_000),
-      });
-      if (!response.ok) return 0;
-      for (const { row, key } of candidates) {
-        kept.push({ key, at: new Date().toISOString(), symbol: row.symbol });
-      }
-      await writeSent(kept.slice(-MAX_SENT)).catch(() => undefined);
-      return 1;
-    } catch (error) {
-      console.warn(
-        "[RADAR-ALERT] Webhook digest lỗi:",
-        error instanceof Error ? error.message : String(error)
-      );
-      return 0;
-    }
-  }
-
   // RADAR-TG P2: dựng delivery rồi GHI OUTBOX trước khi gửi. Lỗi kênh tạm thời
   // để lại dòng PENDING cho job drain retry thay vì mất alert.
   const queuedAt = new Date();
-  const deliveries: RadarOutboxDelivery[] = [];
-  const queuedKeys = new Set<string>();
+  const quietNow = queuedAt.getTime();
+  const quietWindow = opts.quietWindowMinutes ?? DEFAULT_ALERT_QUIET_WINDOW_MINUTES;
+  const quietReader = options.quiet?.readQuiet ?? readSent;
+  const quietWriter = options.quiet?.writeQuiet ?? writeSent;
+  // R4: mốc Telegram gần nhất theo symbol, dùng chung với alert trạng thái.
+  const quietEntries =
+    canTelegram && quietWindow > 0
+      ? pruneQuietEntries(await quietReader(RADAR_QUIET_SENT_KEY), quietNow)
+      : [];
 
-  for (const candidate of candidates) {
+  // R5: khi bật digest, URGENT vẫn realtime từng tin; ACTIONABLE/WATCH gộp
+  // vào một tin digest mỗi target (webhook giữ digest riêng như cũ).
+  const digestEnabled = process.env.RADAR_ALERT_DIGEST === "1";
+  const realtimeCandidates = digestEnabled
+    ? candidates.filter((candidate) => classifyAlertTier(candidate.row) === "URGENT")
+    : candidates;
+  const digestCandidates = digestEnabled
+    ? candidates.filter((candidate) => classifyAlertTier(candidate.row) !== "URGENT")
+    : [];
+
+  const deliveries: RadarOutboxDelivery[] = [];
+  /** Dedupe cả tin bị quiet window bỏ để cohort sau không gửi bù tin cũ. */
+  const handledKeys = new Set<string>();
+  const quietToRecord = new Set<string>();
+
+  for (const candidate of realtimeCandidates) {
     const { row, facts, key } = candidate;
     const forCandidate: RadarOutboxDelivery[] = [];
     const tier = classifyAlertTier(row);
@@ -727,16 +811,19 @@ export async function dispatchRadarAlerts(
 
     // Telegram native: fan-out tới từng chat/topic đã cấu hình. Mỗi target có
     // thể siết ngưỡng score riêng (kênh công khai chặt hơn DM admin). R3:
-    // ACTIONABLE còn phải qua cổng xác nhận đa yếu tố.
-    if (
+    // ACTIONABLE còn phải qua cổng xác nhận đa yếu tố. R4: symbol vừa có tin
+    // Telegram trong quiet window thì bỏ nhánh Telegram lượt này.
+    const telegramGate =
       canTelegram &&
       policy.telegram &&
       passesTelegramConfirmationGate(
         row,
         tier,
         opts.minConfirmations ?? DEFAULT_ALERT_MIN_CONFIRMATIONS
-      )
-    ) {
+      );
+    const quietKey = quietKeyForSymbol(row.symbol);
+    const quietActive = telegramGate && isSymbolQuiet(quietEntries, quietKey, quietNow, quietWindow);
+    if (telegramGate && !quietActive) {
       const eligible = selectRadarTelegramTargets(targets, row.score, {
         tier: tier ?? undefined,
         suppressedTiers,
@@ -759,31 +846,140 @@ export async function dispatchRadarAlerts(
             },
           });
         }
+        quietToRecord.add(quietKey);
       }
     }
 
-    if (forCandidate.length === 0) continue;
+    if (forCandidate.length === 0) {
+      // Telegram bị quiet chặn và không có kênh nào khác → bỏ hẳn tin này
+      // (đánh dấu dedupe để lượt sau không gửi bù tin đã cũ).
+      if (quietActive) handledKeys.add(key);
+      continue;
+    }
     deliveries.push(...forCandidate);
-    queuedKeys.add(key);
+    handledKeys.add(key);
   }
 
-  if (deliveries.length === 0) return 0;
+  if (digestCandidates.length > 0) {
+    const digestHandled = new Set<string>();
 
-  try {
-    const inserted = await enqueueRadarOutbox(deliveries, queuedAt.getTime());
-    if (inserted === 0) return 0;
-  } catch (error) {
-    console.warn(
-      "[RADAR-ALERT] Không ghi được outbox:",
-      error instanceof Error ? error.message : String(error)
-    );
+    // Webhook digest (giữ payload cũ) cho các tín hiệu không phải URGENT.
+    if (url) {
+      const texts = digestCandidates.map(({ row, facts }) => buildRadarAlertText(row, market, facts));
+      try {
+        const response = await fetch(url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            text: `[Radar] ${digestCandidates.length} tín hiệu mới\n\n${texts.join("\n\n---\n\n")}`,
+            digest: true,
+            count: digestCandidates.length,
+            at: queuedAt.toISOString(),
+            url: "/radar",
+          }),
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (response.ok) {
+          for (const { key } of digestCandidates) digestHandled.add(key);
+        }
+      } catch (error) {
+        console.warn(
+          "[RADAR-ALERT] Webhook digest lỗi:",
+          error instanceof Error ? error.message : String(error)
+        );
+      }
+    }
+
+    // Telegram digest: một tin gộp cho mỗi target, gồm các tín hiệu đủ cổng
+    // tier/precision/xác nhận và không nằm trong quiet window.
+    if (canTelegram) {
+      const groups = new Map<string, { target: RadarTelegramTarget; items: AlertCandidate[] }>();
+      for (const candidate of digestCandidates) {
+        const { row } = candidate;
+        const tier = classifyAlertTier(row);
+        if (
+          !passesTelegramConfirmationGate(
+            row,
+            tier,
+            opts.minConfirmations ?? DEFAULT_ALERT_MIN_CONFIRMATIONS
+          )
+        ) {
+          continue;
+        }
+        if (
+          isSymbolQuiet(quietEntries, quietKeyForSymbol(row.symbol), quietNow, quietWindow)
+        ) {
+          if (!url) digestHandled.add(candidate.key);
+          continue;
+        }
+        const eligible = selectRadarTelegramTargets(targets, row.score, {
+          tier: tier ?? undefined,
+          suppressedTiers,
+        });
+        for (const target of eligible) {
+          const targetKey = `telegram:${target.chatId}:${target.threadId ?? ""}`;
+          const group = groups.get(targetKey) ?? { target, items: [] };
+          group.items.push(candidate);
+          groups.set(targetKey, group);
+        }
+      }
+      const digestStamp = queuedAt.toISOString().slice(0, 16);
+      for (const [targetKey, group] of groups) {
+        const tiers = group.items.map((item) => classifyAlertTier(item.row));
+        const digestTier: RadarAlertTier | null = tiers.includes("ACTIONABLE")
+          ? "ACTIONABLE"
+          : tiers.every((tier) => !tier)
+            ? null
+            : "WATCH";
+        const html = buildRadarDigestHtml(
+          group.items.map((item) => ({ row: item.row, facts: item.facts })),
+          market,
+          { baseUrl, now: queuedAt }
+        );
+        const buttons: TelegramInlineButton[] = baseUrl
+          ? [{ text: "Mở Radar", url: `${baseUrl}/radar` }]
+          : [];
+        deliveries.push({
+          alertKey: `digest|${digestStamp}|${targetKey}`,
+          channel: "telegram",
+          targetKey,
+          tier: digestTier,
+          biasLogId: null,
+          payload: {
+            html,
+            buttons,
+            chatId: group.target.chatId,
+            ...(group.target.threadId ? { threadId: group.target.threadId } : {}),
+          },
+        });
+        for (const item of group.items) {
+          digestHandled.add(item.key);
+          quietToRecord.add(quietKeyForSymbol(item.row.symbol));
+        }
+      }
+    }
+    for (const key of digestHandled) handledKeys.add(key);
+  }
+
+  if (deliveries.length > 0) {
+    try {
+      const inserted = await enqueueRadarOutbox(deliveries, queuedAt.getTime());
+      if (inserted === 0) return 0;
+    } catch (error) {
+      console.warn(
+        "[RADAR-ALERT] Không ghi được outbox:",
+        error instanceof Error ? error.message : String(error)
+      );
+      return 0;
+    }
+  } else if (handledKeys.size === 0) {
     return 0;
   }
 
-  // Dedupe chỉ ghi sau khi outbox đã có dòng: lượt cohort sau không tạo trùng,
-  // còn retry thì do outbox tự lo.
+  // Dedupe chỉ ghi sau khi outbox đã có dòng (hoặc tin bị quiet bỏ): lượt
+  // cohort sau không tạo trùng, còn retry thì do outbox tự lo.
   for (const candidate of candidates) {
-    if (!queuedKeys.has(candidate.key)) continue;
+    if (!handledKeys.has(candidate.key)) continue;
     kept.push({
       key: candidate.key,
       at: queuedAt.toISOString(),
@@ -799,6 +995,22 @@ export async function dispatchRadarAlerts(
       error instanceof Error ? error.message : String(error)
     );
   }
+  if (quietToRecord.size > 0) {
+    const additions: SentAlert[] = [...quietToRecord].map((symbol) => ({
+      key: `quiet|${symbol}`,
+      at: queuedAt.toISOString(),
+      symbol,
+    }));
+    try {
+      await quietWriter([...quietEntries, ...additions].slice(-MAX_SENT), RADAR_QUIET_SENT_KEY);
+    } catch (error) {
+      console.warn(
+        "[RADAR-ALERT] Không lưu được quiet window:",
+        error instanceof Error ? error.message : String(error)
+      );
+    }
+  }
+  if (deliveries.length === 0) return 0;
 
   // Drain ngay trong lượt cohort để alert thường vẫn đi tức thì; lỗi tạm thời
   // để lại PENDING cho job `radar_alert_outbox` (1 phút/lần) retry.
@@ -1052,7 +1264,7 @@ function inQuietHours(now = new Date()): boolean {
 }
 
 /** I/O của `dispatchStateAlerts` — inject để test không cần DB/outbox thật. */
-export interface StateAlertDeps {
+export interface StateAlertDeps extends QuietDeps {
   readSent: (key?: string) => Promise<SentAlert[]>;
   writeSent: (sent: SentAlert[], key?: string) => Promise<void>;
   enqueue: typeof enqueueRadarOutbox;
@@ -1076,6 +1288,8 @@ export async function dispatchStateAlerts(
   const io: StateAlertDeps = {
     readSent,
     writeSent,
+    readQuiet: readSent,
+    writeQuiet: writeSent,
     enqueue: enqueueRadarOutbox,
     drain: drainRadarAlertOutbox,
     ...deps,
@@ -1114,16 +1328,33 @@ export async function dispatchStateAlerts(
   );
   if (candidates.length === 0) return 0;
   const suppressedTiers = canTelegram ? await readTelegramSuppressedTiers() : new Set<string>();
-
+  const opts = alertOptions();
+  const quietWindow = opts.quietWindowMinutes ?? DEFAULT_ALERT_QUIET_WINDOW_MINUTES;
   const queuedAt = new Date();
+  const quietNow = queuedAt.getTime();
+  const quietEntries =
+    canTelegram && quietWindow > 0
+      ? pruneQuietEntries(
+          await (io.readQuiet ?? readSent)(RADAR_QUIET_SENT_KEY),
+          quietNow
+        )
+      : [];
   const deliveries: RadarOutboxDelivery[] = [];
-  const queuedKeys = new Set<string>();
+  const handledKeys = new Set<string>();
+  const quietToRecord = new Set<string>();
 
   for (const candidate of candidates) {
     const { input, kind } = candidate;
     const alertKey = stateAlertKey(input, kind);
     const tier = classifyStateAlertTier(kind, input.score);
     const forCandidate: RadarOutboxDelivery[] = [];
+    const quietKey = quietKeyForSymbol(input.symbol);
+    // R4: invalidation luôn gửi (bỏ qua quiet window); entry-zone/missed-entry
+    // của symbol vừa có tin Telegram trong cửa sổ thì bỏ nhánh Telegram.
+    const quietActive =
+      kind !== "invalidation" &&
+      canTelegram &&
+      isSymbolQuiet(quietEntries, quietKey, quietNow, quietWindow);
 
     if (url) {
       forCandidate.push({
@@ -1144,7 +1375,7 @@ export async function dispatchStateAlerts(
       });
     }
 
-    if (canTelegram) {
+    if (canTelegram && !quietActive) {
       // Invalidation là cảnh báo rủi ro: luôn gửi mọi target, bỏ qua
       // minScore, tiers và precision gate (R2).
       const eligible =
@@ -1173,31 +1404,37 @@ export async function dispatchStateAlerts(
             },
           });
         }
+        quietToRecord.add(quietKey);
       }
     }
 
-    if (forCandidate.length === 0) continue;
+    if (forCandidate.length === 0) {
+      if (quietActive) handledKeys.add(alertKey);
+      continue;
+    }
     deliveries.push(...forCandidate);
-    queuedKeys.add(alertKey);
+    handledKeys.add(alertKey);
   }
 
-  if (deliveries.length === 0) return 0;
-
-  try {
-    const inserted = await io.enqueue(deliveries, queuedAt.getTime());
-    if (inserted === 0) return 0;
-  } catch (error) {
-    console.warn(
-      "[RADAR-ALERT] Không ghi được outbox state:",
-      error instanceof Error ? error.message : String(error)
-    );
+  if (deliveries.length > 0) {
+    try {
+      const inserted = await io.enqueue(deliveries, queuedAt.getTime());
+      if (inserted === 0) return 0;
+    } catch (error) {
+      console.warn(
+        "[RADAR-ALERT] Không ghi được outbox state:",
+        error instanceof Error ? error.message : String(error)
+      );
+      return 0;
+    }
+  } else if (handledKeys.size === 0) {
     return 0;
   }
 
   for (const candidate of candidates) {
     const { input, kind } = candidate;
     const alertKey = stateAlertKey(input, kind);
-    if (!queuedKeys.has(alertKey)) continue;
+    if (!handledKeys.has(alertKey)) continue;
     kept.push({ key: alertKey, at: queuedAt.toISOString(), symbol: input.symbol });
   }
   try {
@@ -1208,6 +1445,25 @@ export async function dispatchStateAlerts(
       error instanceof Error ? error.message : String(error)
     );
   }
+  if (quietToRecord.size > 0) {
+    const additions: SentAlert[] = [...quietToRecord].map((symbol) => ({
+      key: `quiet|${symbol}`,
+      at: queuedAt.toISOString(),
+      symbol,
+    }));
+    try {
+      await (io.writeQuiet ?? writeSent)(
+        [...quietEntries, ...additions].slice(-MAX_SENT),
+        RADAR_QUIET_SENT_KEY
+      );
+    } catch (error) {
+      console.warn(
+        "[RADAR-ALERT] Không lưu được quiet window state:",
+        error instanceof Error ? error.message : String(error)
+      );
+    }
+  }
+  if (deliveries.length === 0) return 0;
 
   const drained = await io.drain().catch((error) => {
     console.warn(

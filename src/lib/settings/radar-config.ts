@@ -42,6 +42,8 @@ export interface RadarRuntimeConfig {
   alertCooldownHours: number;
   /** R3: số xác nhận tối thiểu để ACTIONABLE vào Telegram (0 = tắt cổng). */
   alertMinConfirmations: number;
+  /** R4: quiet window theo symbol dùng chung giữa các họ alert Telegram (phút). */
+  alertQuietWindowMinutes: number;
   // Catalyst (RADAR-06)
   catalystTriggerVolumeZ: number;
   catalystTriggerVolumeRatio: number;
@@ -203,6 +205,16 @@ export const RADAR_CONFIG_FIELDS: RadarConfigField[] = [
     type: "int",
     min: 0,
     max: 168,
+  },
+  {
+    key: "alertQuietWindowMinutes",
+    env: "RADAR_ALERT_QUIET_WINDOW_MINUTES",
+    label: "Quiet window theo symbol (phút)",
+    hint: "Sau khi Telegram đã gửi tin cho một symbol, tin khác của cùng symbol (row/state, kể cả entry-zone) trong N phút bị bỏ để không dội kênh. 0 = tắt; invalidation luôn gửi; webhook không bị cửa sổ này.",
+    group: "alert",
+    type: "int",
+    min: 0,
+    max: 1440,
   },
   {
     key: "alertMinConfirmations",
@@ -387,6 +399,10 @@ export function envRadarConfig(env: NodeJS.ProcessEnv = process.env): RadarRunti
     alertMaxImpulseHours: num("RADAR_ALERT_MAX_IMPULSE_HOURS", 12),
     alertCooldownHours: num("RADAR_ALERT_COOLDOWN_HOURS", 6),
     alertMinConfirmations: Math.min(7, Math.floor(num("RADAR_ALERT_MIN_CONFIRMATIONS", 2))),
+    alertQuietWindowMinutes: Math.min(
+      1440,
+      Math.floor(num("RADAR_ALERT_QUIET_WINDOW_MINUTES", 60))
+    ),
     catalystTriggerVolumeZ: num("CATALYST_TRIGGER_VOLUME_Z", 2),
     catalystTriggerVolumeRatio: num("CATALYST_TRIGGER_VOLUME_RATIO", 2.2),
     catalystTriggerAbsChangePct: num("CATALYST_TRIGGER_ABS_CHANGE_PCT", 10),

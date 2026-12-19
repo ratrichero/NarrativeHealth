@@ -1,5 +1,31 @@
 # Tóm tắt Nâng cấp & Thay đổi
 
+## Radar Giai đoạn 2 (tiếp) — digest Telegram R5 + quiet window theo symbol R4 (2026-12-19)
+
+- **R4 — quiet window dùng chung theo symbol (`alerts.ts`, `radar-config.ts`):** lưu mốc
+  Telegram gần nhất theo symbol vào `app_settings['radar.alerts.quiet']` (key riêng, tối đa
+  200 entry, giữ 7 ngày). Row alert và state alert đọc chung key này. Nếu symbol vừa có tin
+  Telegram trong `alertQuietWindowMinutes` (mặc định 60, env
+  `RADAR_ALERT_QUIET_WINDOW_MINUTES`, Admin → Radar & Catalyst, 0 = tắt) thì:
+  - row alert của symbol đó bỏ nhánh Telegram, webhook vẫn đi; không có kênh nào khác thì bỏ
+    hẳn tin và ghi dedupe để lượt sau không gửi bù tin cũ;
+  - state `entry-zone` / `missed-entry` bỏ nhánh Telegram tương tự;
+  - **`invalidation` luôn gửi** (bỏ qua quiet window, vẫn fan-out mọi target) và sau khi gửi
+    cũng ghi mốc quiet cho symbol;
+  - cluster alert không dùng quiet theo symbol (cụm không có một symbol duy nhất);
+    webhook không bị quiet window.
+- **R5 — digest Telegram cho ACTIONABLE/WATCH (`alerts.ts`):** bật bằng `RADAR_ALERT_DIGEST=1`.
+  `URGENT` vẫn gửi realtime từng tin (webhook + Telegram). `ACTIONABLE`/`WATCH` gộp vào một
+  tin `RADAR DIGEST` cho mỗi target Telegram (HTML gọn: symbol, nhãn, score, tier, giá, 24h,
+  vùng entry nếu có, nút “Mở Radar”), qua outbox như bình thường. Webhook nhận một digest JSON
+  riêng (shape cũ). Candidate trong digest vẫn qua đủ cổng tier target / precision / R3 xác
+  nhận / quiet window; tin digest có `biasLogId = null` nên không vào precision (coverage báo
+  riêng). Dedupe từng candidate ghi sau khi enqueue digest thành công.
+- Test: `alerts.test.ts` (71 test, gồm R4 quiet, R4 invalidation vẫn gửi, R5 digest builder +
+  dispatch, digest chỉ 1 tin/target), `radar-config.test.ts`, `fast-lane`, `alert-precision`,
+  `alert-outbox` — 133 test pass; typecheck + lint (104 key `.env.example`, 0 drift) pass.
+  Chưa bật `RADAR_ALERT_DIGEST=1` trên VPS; muốn bật chỉ cần thêm env rồi restart Next.
+
 ## Radar Giai đoạn 2 (tiếp) — cổng xác nhận R3 + bảng chất lượng alert R6 (2026-12-19)
 
 - **R3 — cổng xác nhận cho Telegram (`alerts.ts`, `radar-config.ts`):** `ACTIONABLE` muốn

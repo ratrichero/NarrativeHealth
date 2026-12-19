@@ -398,9 +398,11 @@ Ngoài bảng: on-chain/whale alert ngoài phạm vi V1 (`docs/RADAR-06_CATALYST
    tách URGENT khỏi tier thường. Tiếp 2026-12-19: R3 cổng xác nhận (ACTIONABLE cần ≥2 xác
    nhận mới vào Telegram, cấu hình `alertMinConfirmations`/`RADAR_ALERT_MIN_CONFIRMATIONS`,
    URGENT miễn, invalidation luôn gửi) và R6 bảng “Chất lượng alert” trong Admin
-   (`RadarAlertQualityCard`). Còn lại: chọn tier cho subscriber qua bot `/settings` (cần cột
-   DB), quiet window hai chiều (R4), digest Telegram (R5), auto-adjust (R1 phần vòng hồi) —
-   xem `docs/Upgrade.md` mục 2026-12-19.
+   (`RadarAlertQualityCard`). Tiếp 2026-12-19: R4 quiet window dùng chung theo symbol
+   (`radar.alerts.quiet`, mặc định 60 phút, invalidation luôn gửi, cluster không áp dụng) và
+   R5 digest Telegram cho ACTIONABLE/WATCH (`RADAR_ALERT_DIGEST=1`, URGENT realtime). Còn lại:
+   chọn tier cho subscriber qua bot `/settings` (cần cột DB), auto-adjust ngưỡng (R1 phần
+   vòng hồi) — xem `docs/Upgrade.md` mục 2026-12-19.
 
 ## 7. Lịch sử cập nhật
 

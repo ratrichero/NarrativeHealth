@@ -18,6 +18,7 @@ describe("envRadarConfig", () => {
     expect(config.clusterUniverse).toBe(32);
     expect(config.clusterThreshold).toBe(0.6);
     expect(config.alertMinConfirmations).toBe(2);
+    expect(config.alertQuietWindowMinutes).toBe(60);
     expect(config.alertWebhookUrl).toBeNull();
     expect(config.catalystLlmEnabled).toBe(true);
     expect(config.catalystPerIpPerMin).toBe(20);
@@ -41,6 +42,21 @@ describe("envRadarConfig", () => {
       envRadarConfig({ RADAR_ALERT_MIN_CONFIRMATIONS: "abc" } as unknown as NodeJS.ProcessEnv)
         .alertMinConfirmations
     ).toBe(2);
+  });
+
+  it("alertQuietWindowMinutes đọc env (0–1440), rác/thiếu dùng mặc định 60", () => {
+    expect(
+      envRadarConfig({ RADAR_ALERT_QUIET_WINDOW_MINUTES: "15" } as unknown as NodeJS.ProcessEnv)
+        .alertQuietWindowMinutes
+    ).toBe(15);
+    expect(
+      envRadarConfig({ RADAR_ALERT_QUIET_WINDOW_MINUTES: "99999" } as unknown as NodeJS.ProcessEnv)
+        .alertQuietWindowMinutes
+    ).toBe(1440);
+    expect(
+      envRadarConfig({ RADAR_ALERT_QUIET_WINDOW_MINUTES: "abc" } as unknown as NodeJS.ProcessEnv)
+        .alertQuietWindowMinutes
+    ).toBe(60);
   });
 
   it("RADAR_TELEGRAM_TARGETS vẫn là fallback env cho telegramTargets", () => {
