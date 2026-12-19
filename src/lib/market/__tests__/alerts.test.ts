@@ -14,6 +14,8 @@ import {
   buildRadarWebhookPayload,
   catalystAlertKey,
   clusterAlertKey,
+  countAlertConfirmations,
+  passesTelegramConfirmationGate,
   dispatchClusterAlerts,
   dispatchRadarAlerts,
   dispatchStateAlerts,
@@ -926,6 +928,7 @@ describe("dispatchRadarAlerts — lane fast chỉ gửi URGENT", () => {
     alertMinEntry: 40,
     alertMaxImpulseHours: 12,
     alertCooldownHours: 6,
+    alertMinConfirmations: 2,
     alertWebhookUrl: "https://hook.test/radar",
     telegramTargets: [{ chatId: "-100777", label: "env-main" }],
   } as unknown as RadarRuntimeConfig;
@@ -940,12 +943,15 @@ describe("dispatchRadarAlerts — lane fast chỉ gửi URGENT", () => {
     clusterSize: 4,
     clusterLabel: "AI cluster",
   });
+  // ACTIONABLE đủ 2 xác nhận R3 cho Telegram: spotLed + không chaseRisk.
   const actionableRow = row({
     symbol: "ACT",
     pair: "ACTUSDT",
     score: 78,
     entryQuality: 55,
     impulseAgeHours: 8,
+    spotLed: true,
+    chaseRisk: false,
   });
   const watchRow = row({
     symbol: "WAT",
@@ -1044,13 +1050,62 @@ describe("dispatchRadarAlerts — lane fast chỉ gửi URGENT", () => {
     await dispatchRadarAlerts([urgentRow, actionableRow], market);
 
     const deliveries = jest.mocked(enqueueRadarOutbox).mock.calls[0][0];
-    expect(deliveries.filter((d) => d.channel === "telegram").map((d) => d.alertKey.split("|")[0])).toEqual([
-      "URG",
-    ]);
+    expect(deliveries.every((d) => d.channel !== "telegram" || d.alertKey.startsWith("URG|"))).toBe(true);
     expect(deliveries.filter((d) => d.channel === "webhook").map((d) => d.alertKey.split("|")[0])).toEqual([
       "URG",
       "ACT",
     ]);
+  });
+
+  it("R3: ACTIONABLE thiếu xác nhận → chỉ webhook, đủ xác nhận mới có Telegram; URGENT miễn cổng", async () => {
+    const thinActionable = row({
+      symbol: "THIN",
+      pair: "THINUSDT",
+      score: 78,
+      entryQuality: 55,
+      impulseAgeHours: 8,
+      chaseRisk: false,
+    });
+    expect(countAlertConfirmations(thinActionable)).toBe(1);
+    expect(passesTelegramConfirmationGate(thinActionable, "ACTIONABLE", 2)).toBe(false);
+    expect(passesTelegramConfirmationGate(thinActionable, "URGENT", 2)).toBe(true);
+    expect(passesTelegramConfirmationGate(thinActionable, "ACTIONABLE", 0)).toBe(true);
+
+    await dispatchRadarAlerts([thinActionable, actionableRow], market);
+
+    const deliveries = jest.mocked(enqueueRadarOutbox).mock.calls[0][0];
+    const thin = deliveries.filter((d) => d.alertKey.startsWith("THIN|"));
+    expect(thin.map((d) => d.channel)).toEqual(["webhook"]);
+    const act = deliveries.filter((d) => d.alertKey.startsWith("ACT|"));
+    expect(act.map((d) => d.channel).sort()).toEqual(["telegram", "webhook"]);
+  });
+
+  it("R3: countAlertConfirmations đếm đủ 7 tín hiệu, bỏ qua giá trị thiếu", () => {
+    expect(countAlertConfirmations(row({ impulseAgeHours: null }))).toBe(0);
+    expect(countAlertConfirmations(row({}))).toBe(1);
+    expect(
+      countAlertConfirmations(
+        row({
+          catalystTriggered: true,
+          clusterSize: 3,
+          spotLed: true,
+          impulseAgeHours: 3,
+          chaseRisk: false,
+          fundingRate: 0.0002,
+          liquidityRisk: false,
+        })
+      )
+    ).toBe(7);
+    expect(
+      countAlertConfirmations(
+        row({
+          impulseAgeHours: 3.1,
+          fundingRate: 0.0005,
+          liquidityRisk: true,
+          chaseRisk: true,
+        })
+      )
+    ).toBe(0);
   });
 
   it("lane=fast với chỉ ACTIONABLE/WATCH → không enqueue, không drain, trả 0", async () => {

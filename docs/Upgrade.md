@@ -1,5 +1,24 @@
 # Tóm tắt Nâng cấp & Thay đổi
 
+## Radar Giai đoạn 2 (tiếp) — cổng xác nhận R3 + bảng chất lượng alert R6 (2026-12-19)
+
+- **R3 — cổng xác nhận cho Telegram (`alerts.ts`, `radar-config.ts`):** `ACTIONABLE` muốn
+  vào Telegram phải có ≥ `alertMinConfirmations` xác nhận (mặc định 2, env
+  `RADAR_ALERT_MIN_CONFIRMATIONS`, Admin → Radar & Catalyst, 0 = tắt cổng). Tín hiệu
+  xác nhận lấy sẵn trên row: `catalystTriggered`, `clusterSize ≥ 3`, `spotLed`, impulse
+  ≤ 3h, `chaseRisk === false`, `|fundingRate| < 0.05%/8h`, `liquidityRisk === false`.
+  `countAlertConfirmations` / `passesTelegramConfirmationGate` là hàm thuần có test.
+  `URGENT` miễn cổng (đã yêu cầu catalyst/cụm + score + entry + impulse chặt hơn);
+  webhook giữ luồng đầy đủ; state `invalidation` vẫn luôn gửi.
+- **R6 — bảng “Chất lượng alert” trong Admin (`src/components/admin/RadarAlertQualityCard.tsx`):**
+  hiển thị ngay trên tab Radar: outbox 7 ngày theo tier (sent/failed/suppressed/pending,
+  p95 gửi) và precision alert Telegram đã gửi 30 ngày (win/n, hit rate, Wilson CI, cờ
+  dưới 50% / đủ mẫu / mẫu mỏng) + coverage sent/linked. Dữ liệu lấy từ
+  `GET /api/admin/radar/alert-stats`; chỉ đọc.
+- Kiểm: typecheck pass; `npm run lint` pass (103 key `.env.example`, 0 drift); jest các
+  suite alerts / fast-lane / alert-precision / alert-outbox / radar-config và 1 test mới
+  cho R3 pass. Chưa xem UI Admin trực tiếp sau deploy.
+
 ## Radar Giai đoạn 2 — siết Telegram theo tier/target + precision gate (2026-12-19)
 
 - **Chính sách mặc định hẹp (R2):** Telegram chỉ nhận `URGENT` + `ACTIONABLE`;

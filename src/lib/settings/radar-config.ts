@@ -40,6 +40,8 @@ export interface RadarRuntimeConfig {
   alertMinEntry: number;
   alertMaxImpulseHours: number;
   alertCooldownHours: number;
+  /** R3: số xác nhận tối thiểu để ACTIONABLE vào Telegram (0 = tắt cổng). */
+  alertMinConfirmations: number;
   // Catalyst (RADAR-06)
   catalystTriggerVolumeZ: number;
   catalystTriggerVolumeRatio: number;
@@ -158,7 +160,7 @@ export const RADAR_CONFIG_FIELDS: RadarConfigField[] = [
     key: "telegramTargets",
     env: RADAR_TELEGRAM_TARGETS_ENV,
     label: "Kênh Telegram",
-    hint: "Mảng JSON [{chatId, threadId?, label?, minScore?}]. Mỗi kênh/topic có ngưỡng score riêng; để trống = chỉ còn subscriber /start và webhook.",
+    hint: "Mảng JSON [{chatId, threadId?, label?, minScore?, tiers?}]. Mỗi kênh/topic có ngưỡng score và tier riêng; thiếu tiers = URGENT + ACTIONABLE (WATCH chỉ vào webhook). Để trống = chỉ còn subscriber /start và webhook.",
     group: "alert",
     type: "targets",
   },
@@ -201,6 +203,16 @@ export const RADAR_CONFIG_FIELDS: RadarConfigField[] = [
     type: "int",
     min: 0,
     max: 168,
+  },
+  {
+    key: "alertMinConfirmations",
+    env: "RADAR_ALERT_MIN_CONFIRMATIONS",
+    label: "Xác nhận tối thiểu cho Telegram",
+    hint: "ACTIONABLE cần ≥ N xác nhận (catalyst, cụm ≥3, spotLed, impulse ≤3h, không chaseRisk, funding <0.05%/8h, thanh khoản tốt) mới gửi Telegram. 0 = tắt cổng; URGENT miễn; invalidation luôn gửi.",
+    group: "alert",
+    type: "int",
+    min: 0,
+    max: 7,
   },
   {
     key: "catalystTriggerVolumeZ",
@@ -374,6 +386,7 @@ export function envRadarConfig(env: NodeJS.ProcessEnv = process.env): RadarRunti
     alertMinEntry: num("RADAR_ALERT_MIN_ENTRY", 50),
     alertMaxImpulseHours: num("RADAR_ALERT_MAX_IMPULSE_HOURS", 12),
     alertCooldownHours: num("RADAR_ALERT_COOLDOWN_HOURS", 6),
+    alertMinConfirmations: Math.min(7, Math.floor(num("RADAR_ALERT_MIN_CONFIRMATIONS", 2))),
     catalystTriggerVolumeZ: num("CATALYST_TRIGGER_VOLUME_Z", 2),
     catalystTriggerVolumeRatio: num("CATALYST_TRIGGER_VOLUME_RATIO", 2.2),
     catalystTriggerAbsChangePct: num("CATALYST_TRIGGER_ABS_CHANGE_PCT", 10),

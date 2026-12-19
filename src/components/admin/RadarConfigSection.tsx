@@ -9,6 +9,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, Loader2, RefreshCw, RotateCcw, Save, Send, SlidersHorizontal } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { RadarBiasReviewCard } from "@/components/admin/RadarBiasReviewCard";
+import { RadarAlertQualityCard } from "@/components/admin/RadarAlertQualityCard";
 
 export interface RadarConfigField {
   key: string;
@@ -523,6 +524,8 @@ export function RadarConfigSection() {
       <RadarMetricsCard />
 
       <RadarBiasReviewCard />
+
+      <RadarAlertQualityCard />
 
       {groups.map((group) => (
         <div key={group.id} className="rounded-xl border border-slate-800 bg-slate-900/40 p-4">

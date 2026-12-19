@@ -70,7 +70,12 @@ export interface AlertOptions {
   minEntryQuality: number;
   maxImpulseAgeHours: number;
   cooldownHours: number;
+  /** R3: xác nhận tối thiểu cho ACTIONABLE vào Telegram; thiếu = mặc định 2. */
+  minConfirmations?: number;
 }
+
+/** R3: số xác nhận mặc định để ACTIONABLE được gửi Telegram. */
+export const DEFAULT_ALERT_MIN_CONFIRMATIONS = 2;
 
 export function alertOptions(): AlertOptions {
   const cfg = peekRadarRuntimeConfig();
@@ -79,6 +84,10 @@ export function alertOptions(): AlertOptions {
     minEntryQuality: cfg.alertMinEntry,
     maxImpulseAgeHours: cfg.alertMaxImpulseHours,
     cooldownHours: cfg.alertCooldownHours,
+    minConfirmations:
+      typeof cfg.alertMinConfirmations === "number"
+        ? cfg.alertMinConfirmations
+        : DEFAULT_ALERT_MIN_CONFIRMATIONS,
   };
 }
 
@@ -159,6 +168,51 @@ export function classifyClusterAlertTier(event: ClusterEvent): RadarAlertTier {
   return event.type === "new" || event.type === "leader-change"
     ? "ACTIONABLE"
     : "WATCH";
+}
+
+/**
+ * R3 — đếm tín hiệu xác nhận đã có sẵn trên row (chỉ đọc, không gọi mạng):
+ * catalystTriggered · clusterSize ≥3 · spotLed · impulse ≤3h · không chaseRisk ·
+ * funding không quá nóng (|rate| < 0.05%/8h) · thanh khoản không mỏng.
+ */
+export function countAlertConfirmations(row: RadarRow): number {
+  let count = 0;
+  if (row.catalystTriggered === true) count += 1;
+  if ((row.clusterSize ?? 1) >= 3) count += 1;
+  if (row.spotLed === true) count += 1;
+  if (
+    row.impulseAgeHours !== null &&
+    row.impulseAgeHours !== undefined &&
+    row.impulseAgeHours <= 3
+  ) {
+    count += 1;
+  }
+  if (row.chaseRisk === false) count += 1;
+  if (
+    row.fundingRate !== null &&
+    row.fundingRate !== undefined &&
+    Number.isFinite(row.fundingRate) &&
+    Math.abs(row.fundingRate) < 0.0005
+  ) {
+    count += 1;
+  }
+  if (row.liquidityRisk === false) count += 1;
+  return count;
+}
+
+/**
+ * R3 — cổng chất lượng cho Telegram: URGENT đã đủ điều kiện nghiêm ngặt nên
+ * miễn; các tier khác phải đạt `minConfirmations` xác nhận. Webhook không bị
+ * cổng này; state invalidation luôn gửi (đường riêng).
+ */
+export function passesTelegramConfirmationGate(
+  row: RadarRow,
+  tier: RadarAlertTier | null,
+  minConfirmations: number = DEFAULT_ALERT_MIN_CONFIRMATIONS
+): boolean {
+  if (tier === "URGENT") return true;
+  if (!Number.isFinite(minConfirmations) || minConfirmations <= 0) return true;
+  return countAlertConfirmations(row) >= Math.floor(minConfirmations);
 }
 
 function passesAlertThresholds(row: RadarRow, opts: AlertOptions): boolean {
@@ -672,8 +726,17 @@ export async function dispatchRadarAlerts(
     }
 
     // Telegram native: fan-out tới từng chat/topic đã cấu hình. Mỗi target có
-    // thể siết ngưỡng score riêng (kênh công khai chặt hơn DM admin).
-    if (canTelegram && policy.telegram) {
+    // thể siết ngưỡng score riêng (kênh công khai chặt hơn DM admin). R3:
+    // ACTIONABLE còn phải qua cổng xác nhận đa yếu tố.
+    if (
+      canTelegram &&
+      policy.telegram &&
+      passesTelegramConfirmationGate(
+        row,
+        tier,
+        opts.minConfirmations ?? DEFAULT_ALERT_MIN_CONFIRMATIONS
+      )
+    ) {
       const eligible = selectRadarTelegramTargets(targets, row.score, {
         tier: tier ?? undefined,
         suppressedTiers,

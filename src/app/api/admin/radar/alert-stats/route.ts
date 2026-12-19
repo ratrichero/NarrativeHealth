@@ -10,7 +10,8 @@ export const dynamic = "force-dynamic";
 // Trả thống kê 7 ngày: sent/failed/suppressed/pending theo tier (URGENT/
 // ACTIONABLE/WATCH) và p95 detection→delivery, đọc từ outbox + bias log sẵn có.
 // Kèm `precision` (RADAR-ALERT-PRECISION): precision alert Telegram đã gửi trong
-// 30 ngày, dedupe theo bias_log_id, chỉ đọc — chưa dùng để chặn gửi.
+// 30 ngày, dedupe theo bias_log_id. Từ Giai đoạn 2, tier có cell reliable +
+// belowCoinFlip bị khoá Telegram (suppressedTelegramTiers).
 export async function GET() {
   try {
     const [data, precision] = await Promise.all([

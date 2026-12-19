@@ -395,9 +395,12 @@ Ngoài bảng: on-chain/whale alert ngoài phạm vi V1 (`docs/RADAR-06_CATALYST
    đã gửi qua `radar-alert-precision.ts`. Đã xong Giai đoạn 2 (2026-12-19): Telegram mặc định
    chỉ URGENT + ACTIONABLE (`WATCH` vào webhook), target có `tiers` riêng, tier bị precision
    khoá (đủ mẫu, CI trên <50%) không gửi Telegram, invalidation luôn gửi mọi target, cap ngày
-   tách URGENT khỏi tier thường. Còn lại: chọn tier cho subscriber qua bot `/settings` (cần
-   cột DB), cổng xác nhận (R3), quiet window hai chiều (R4), digest Telegram (R5), auto-adjust
-   (R1 phần vòng hồi), dashboard chất lượng (R6) — xem `docs/Upgrade.md` mục 2026-12-19.
+   tách URGENT khỏi tier thường. Tiếp 2026-12-19: R3 cổng xác nhận (ACTIONABLE cần ≥2 xác
+   nhận mới vào Telegram, cấu hình `alertMinConfirmations`/`RADAR_ALERT_MIN_CONFIRMATIONS`,
+   URGENT miễn, invalidation luôn gửi) và R6 bảng “Chất lượng alert” trong Admin
+   (`RadarAlertQualityCard`). Còn lại: chọn tier cho subscriber qua bot `/settings` (cần cột
+   DB), quiet window hai chiều (R4), digest Telegram (R5), auto-adjust (R1 phần vòng hồi) —
+   xem `docs/Upgrade.md` mục 2026-12-19.
 
 ## 7. Lịch sử cập nhật
 
