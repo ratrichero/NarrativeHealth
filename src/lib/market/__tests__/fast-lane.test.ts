@@ -128,11 +128,11 @@ describe("alertDeliveryPolicy", () => {
     expect(alertDeliveryPolicy(tier, "full")).toEqual({ webhook: true, telegram: true });
   });
 
-  it("WATCH đi cả webhook lẫn Telegram ở cohort đầy đủ, không vào fast lane", () => {
+  it("WATCH chỉ vào webhook ở cohort đầy đủ (không Telegram), không vào fast lane", () => {
     const tier = classifyAlertTier(row({ score: 70, entryQuality: 30, impulseAgeHours: 20 }));
     expect(tier).toBe("WATCH");
     expect(alertDeliveryPolicy(tier, "fast")).toEqual({ webhook: false, telegram: false });
-    expect(alertDeliveryPolicy(tier, "full")).toEqual({ webhook: true, telegram: true });
+    expect(alertDeliveryPolicy(tier, "full")).toEqual({ webhook: true, telegram: false });
   });
 
   it("không rõ tier giữ hành vi cũ ở cohort đầy đủ, không vào fast lane", () => {

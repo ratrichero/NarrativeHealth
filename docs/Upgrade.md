@@ -1,5 +1,29 @@
 # Tóm tắt Nâng cấp & Thay đổi
 
+## Radar Giai đoạn 2 — siết Telegram theo tier/target + precision gate (2026-12-19)
+
+- **Chính sách mặc định hẹp (R2):** Telegram chỉ nhận `URGENT` + `ACTIONABLE`;
+  `WATCH` (row yếu, cluster strengthening/weakening, entry-zone/missed-entry score thấp)
+  chỉ vào webhook/digest. `alertDeliveryPolicy` trả `telegram:false` cho WATCH; row alert
+  WATCH vẫn ghi outbox webhook.
+- **Tier theo target:** `RadarTelegramTarget` thêm `tiers?: ("URGENT"|"ACTIONABLE"|"WATCH")[]`
+  (env JSON `RADAR_TELEGRAM_TARGETS` / cấu hình Admin), chuẩn hoá chữ hoa + bỏ tier lạ;
+  thiếu = mặc định URGENT+ACTIONABLE. `selectRadarTelegramTargets(targets, score, { tier,
+  suppressedTiers, ignoreScore, always })` lọc theo `minScore` của target, `tiers`, precision
+  gate. Admin `RadarConfigSection` giữ field `tiers` khi so trùng env.
+- **Precision gate (R1 phần vòng hồi):** `suppressedTelegramTiers(summary)` khoá tier nếu có
+  cell `reliable` (n≥20) và `belowCoinFlip` (CI trên <50%) ở bất kỳ horizon nào. Dispatch
+  đọc `readAlertPrecision(30 ngày)` mỗi lượt gửi Telegram; lỗi đọc DB → fail-open (không khoá
+  nhầm). Với dữ liệu hiện tại (mẫu <20) cổng này chưa khoá tier nào; khi đủ mẫu xấu nó tự cắt.
+- **Invalidation luôn gửi:** state alert `invalidation` bỏ qua mọi cổng (minScore, tiers,
+  precision) và fan-out tới mọi Telegram target; entry-zone/missed-entry vẫn theo tier +
+  precision gate.
+- **Cap ngày theo tier:** `countSentToday` chỉ đếm dòng không phải URGENT; URGENT có ngân
+  sách riêng (không bị cap chặn, không chiếm slot của ACTIONABLE/WATCH).
+- Test: `alerts.test.ts`, `fast-lane.test.ts`, `alert-precision.test.ts` (118 test market pass).
+  Chưa làm trong giai đoạn này: chọn tier cho subscriber qua bot `/settings` (cần thêm cột DB),
+  cổng xác nhận R3, quiet window R4, digest Telegram R5, UI dashboard R6.
+
 ## Scheduler refresh không bị restart đẩy lùi + Radar precision (Giai đoạn 0–1) (2026-12-18)
 
 - **REFRESH-SCHEDULE (`backend/scheduler.py`):** `interval_refresh` trước đây đặt lần chạy đầu =

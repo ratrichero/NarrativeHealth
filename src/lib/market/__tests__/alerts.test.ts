@@ -50,6 +50,20 @@ import {
   readRadarRuntimeConfig,
   type RadarRuntimeConfig,
 } from "@/lib/settings/radar-config";
+import { readAlertPrecision } from "@/lib/market/alert-precision";
+
+jest.mock("@/lib/market/alert-precision", () => ({
+  readAlertPrecision: jest.fn(async () => ({ windowDays: 30, cells: [], coverage: [] })),
+  suppressedTelegramTiers: (summary: {
+    cells?: Array<{ tier: string; reliable: boolean; belowCoinFlip: boolean }>;
+  } | null) => {
+    const set = new Set<string>();
+    for (const cell of summary?.cells ?? []) {
+      if (cell.reliable && cell.belowCoinFlip) set.add(cell.tier);
+    }
+    return set;
+  },
+}));
 
 // alerts.ts kéo theo @/db (app_settings) — test thuần, không cần DATABASE_URL.
 // Chain tối thiểu để readSent() trả [] và writeSent() không ném lỗi.
@@ -193,6 +207,41 @@ describe("selectRadarTelegramTargets", () => {
 
   it("target không có ngưỡng riêng luôn nhận", () => {
     expect(selectRadarTelegramTargets([{ chatId: "-1" }], 0)).toEqual([{ chatId: "-1" }]);
+  });
+
+  it("R2: mặc định chỉ URGENT + ACTIONABLE; WATCH cần khai báo tiers tường minh", () => {
+    const list: RadarTelegramTarget[] = [
+      { chatId: "-1" },
+      { chatId: "-2", tiers: ["WATCH"] },
+      { chatId: "-3", tiers: ["URGENT"] },
+    ];
+    expect(selectRadarTelegramTargets(list, 80, { tier: "WATCH" }).map((t) => t.chatId)).toEqual([
+      "-2",
+    ]);
+    expect(
+      selectRadarTelegramTargets(list, 80, { tier: "ACTIONABLE" }).map((t) => t.chatId)
+    ).toEqual(["-1"]);
+    expect(selectRadarTelegramTargets(list, 80, { tier: "URGENT" }).map((t) => t.chatId)).toEqual([
+      "-1",
+      "-3",
+    ]);
+  });
+
+  it("R2: tier bị precision khoá không tới được target; always bỏ mọi cổng", () => {
+    const list: RadarTelegramTarget[] = [{ chatId: "-1", minScore: 90 }];
+    expect(
+      selectRadarTelegramTargets(list, 80, {
+        tier: "ACTIONABLE",
+        suppressedTiers: new Set(["ACTIONABLE"]),
+      })
+    ).toEqual([]);
+    expect(
+      selectRadarTelegramTargets(list, 10, {
+        tier: "URGENT",
+        suppressedTiers: ["URGENT"],
+        always: true,
+      }).map((t) => t.chatId)
+    ).toEqual(["-1"]);
   });
 });
 
@@ -421,6 +470,17 @@ describe("parseRadarTelegramTargets", () => {
       { chatId: "-100222", threadId: 42, label: "paid", minScore: 80 },
       { chatId: "123456789" },
     ]);
+  });
+
+  it("R2: chuẩn hoá tiers (chữ hoa, bỏ tier lạ/trùng, giữ thứ tự ưu tiên); toàn lạ → bỏ", () => {
+    expect(
+      parseRadarTelegramTargets(
+        JSON.stringify([
+          { chatId: "-1", tiers: ["watch", "URGENT", "WATCH", "bogus"] },
+          { chatId: "-2", tiers: ["bogus"] },
+        ])
+      )
+    ).toEqual([{ chatId: "-1", tiers: ["URGENT", "WATCH"] }, { chatId: "-2" }]);
   });
 
   it("nhận danh sách gọn chatId[:threadId] và bỏ entry hỏng", () => {
@@ -800,9 +860,17 @@ describe("cluster alert — payload webhook/HTML/deep link", () => {
       at: new Date("2026-11-23T07:32:40.000Z"),
     });
 
-    expect(deliveries).toHaveLength(4 + 4 * targets.length);
     expect(deliveries.filter((delivery) => delivery.channel === "webhook")).toHaveLength(4);
-    expect(deliveries.filter((delivery) => delivery.channel === "telegram")).toHaveLength(8);
+    // R2: Telegram mặc định chỉ nhận ACTIONABLE (new/leader-change);
+    // strengthening/weakening là WATCH nên chỉ vào webhook.
+    const telegram = deliveries.filter((delivery) => delivery.channel === "telegram");
+    expect(telegram).toHaveLength(2 * targets.length);
+    expect(new Set(telegram.map((delivery) => delivery.alertKey))).toEqual(
+      new Set([
+        "gainer|ai-abc123|new|2026-11-23",
+        "gainer|ai-abc123|leader-change|2026-11-23",
+      ])
+    );
 
     const keys = new Set(deliveries.map((delivery) => delivery.alertKey));
     expect([...keys].sort()).toEqual(
@@ -814,8 +882,7 @@ describe("cluster alert — payload webhook/HTML/deep link", () => {
       ].sort()
     );
 
-    for (const delivery of deliveries) {
-      if (delivery.channel !== "telegram") continue;
+    for (const delivery of telegram) {
       const payload = delivery.payload as {
         chatId?: string;
         html?: string;
@@ -936,22 +1003,54 @@ describe("dispatchRadarAlerts — lane fast chỉ gửi URGENT", () => {
     expect(sent).toBe(2);
   });
 
-  it("lane mặc định (full) gửi đủ tier: WATCH và ACTIONABLE đều 2 kênh", async () => {
+  it("lane mặc định (full): WATCH chỉ webhook; URGENT/ACTIONABLE đủ 2 kênh", async () => {
     await dispatchRadarAlerts([urgentRow, actionableRow, watchRow], market);
 
     const deliveries = jest.mocked(enqueueRadarOutbox).mock.calls[0][0];
     expect(new Set(deliveries.map((delivery) => delivery.alertKey.split("|")[0]))).toEqual(
       new Set(["URG", "ACT", "WAT"])
     );
-    expect(deliveries).toHaveLength(6);
+    expect(deliveries).toHaveLength(5);
 
     const watch = deliveries.filter((delivery) => delivery.alertKey.startsWith("WAT|"));
-    expect(watch.map((delivery) => delivery.channel).sort()).toEqual(["telegram", "webhook"]);
+    expect(watch.map((delivery) => delivery.channel)).toEqual(["webhook"]);
     expect(watch.every((delivery) => delivery.tier === "WATCH")).toBe(true);
 
     const actionable = deliveries.filter((delivery) => delivery.alertKey.startsWith("ACT|"));
     expect(actionable.map((delivery) => delivery.channel).sort()).toEqual(["telegram", "webhook"]);
     expect(actionable.every((delivery) => delivery.tier === "ACTIONABLE")).toBe(true);
+  });
+
+  it("R2: tier bị precision khoá thì bỏ Telegram nhưng vẫn gửi webhook", async () => {
+    jest.mocked(readAlertPrecision).mockResolvedValueOnce({
+      windowDays: 30,
+      coverage: [],
+      cells: [
+        {
+          tier: "ACTIONABLE",
+          horizon: "4h",
+          n: 25,
+          wins: 5,
+          hitRate: 20,
+          ciLow: 9,
+          ciHigh: 39,
+          avgEdgePct: -0.5,
+          reliable: true,
+          belowCoinFlip: true,
+        },
+      ],
+    });
+
+    await dispatchRadarAlerts([urgentRow, actionableRow], market);
+
+    const deliveries = jest.mocked(enqueueRadarOutbox).mock.calls[0][0];
+    expect(deliveries.filter((d) => d.channel === "telegram").map((d) => d.alertKey.split("|")[0])).toEqual([
+      "URG",
+    ]);
+    expect(deliveries.filter((d) => d.channel === "webhook").map((d) => d.alertKey.split("|")[0])).toEqual([
+      "URG",
+      "ACT",
+    ]);
   });
 
   it("lane=fast với chỉ ACTIONABLE/WATCH → không enqueue, không drain, trả 0", async () => {
@@ -1339,5 +1438,78 @@ describe("alert trạng thái qua outbox + Telegram Radar", () => {
     expect(sent).toBe(0);
     expect(mocks.enqueue).not.toHaveBeenCalled();
     expect(mocks.writeSent).not.toHaveBeenCalled();
+  });
+
+  it("R2: entry-zone ACTIONABLE không tới target chỉ nhận URGENT; invalidation vẫn tới mọi target", async () => {
+    jest.mocked(peekRadarRuntimeConfig).mockReturnValue({
+      alertWebhookUrl: null,
+      telegramTargets: [
+        { chatId: "-100999", minScore: 99, tiers: ["URGENT"] },
+        { chatId: "-100998", tiers: ["WATCH"] },
+      ],
+    } as unknown as RadarRuntimeConfig);
+    const mocks = makeDeps();
+
+    const sent = await dispatchStateAlerts(
+      [state({ price: 100, score: 80 }), state({ symbol: "INV", price: 94, score: 10 })],
+      market,
+      mocks.deps
+    );
+
+    expect(sent).toBe(2);
+    const deliveries = mocks.enqueue.mock.calls[0][0] as RadarOutboxDelivery[];
+    expect(deliveries).toHaveLength(2);
+    expect(deliveries.every((d) => d.alertKey.includes("|invalidation|"))).toBe(true);
+    expect(deliveries.map((d) => (d.payload as { chatId?: string }).chatId).sort()).toEqual([
+      "-100998",
+      "-100999",
+    ]);
+    expect(deliveries.every((d) => d.tier === "URGENT")).toBe(true);
+  });
+
+  it("R2: tier bị precision khoá thì entry-zone không gửi, invalidation vẫn gửi", async () => {
+    jest.mocked(readAlertPrecision).mockResolvedValueOnce({
+      windowDays: 30,
+      coverage: [],
+      cells: [
+        {
+          tier: "ACTIONABLE",
+          horizon: "4h",
+          n: 30,
+          wins: 3,
+          hitRate: 10,
+          ciLow: 3,
+          ciHigh: 26,
+          avgEdgePct: -1,
+          reliable: true,
+          belowCoinFlip: true,
+        },
+        {
+          tier: "URGENT",
+          horizon: "4h",
+          n: 30,
+          wins: 3,
+          hitRate: 10,
+          ciLow: 3,
+          ciHigh: 26,
+          avgEdgePct: -1,
+          reliable: true,
+          belowCoinFlip: true,
+        },
+      ],
+    });
+    const mocks = makeDeps();
+
+    const sent = await dispatchStateAlerts(
+      [state({ price: 100, score: 80 }), state({ symbol: "INV", price: 94, score: 80 })],
+      market,
+      mocks.deps
+    );
+
+    expect(sent).toBe(2);
+    const deliveries = mocks.enqueue.mock.calls[0][0] as RadarOutboxDelivery[];
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0].alertKey).toContain("|invalidation|");
+    expect((deliveries[0].payload as { chatId?: string }).chatId).toBe("-100999");
   });
 });

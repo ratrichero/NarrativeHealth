@@ -27,6 +27,7 @@ interface RadarTelegramTarget {
   threadId?: number;
   label?: string;
   minScore?: number;
+  tiers?: string[];
 }
 
 type ConfigValue = number | boolean | string | null | RadarTelegramTarget[];
@@ -231,6 +232,7 @@ function canonicalTargets(value: unknown): string {
         ...(target.threadId !== undefined ? { threadId: target.threadId } : {}),
         ...(target.label ? { label: target.label } : {}),
         ...(target.minScore !== undefined ? { minScore: target.minScore } : {}),
+        ...(Array.isArray(target.tiers) ? { tiers: [...target.tiers].map((t) => String(t).toUpperCase()).sort() } : {}),
       }))
   );
 }

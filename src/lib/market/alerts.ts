@@ -30,6 +30,7 @@ import {
 } from "@/lib/market/alert-outbox";
 import { readActiveRadarSubscribers, type RadarSubscriber } from "@/lib/radar/subscribers";
 import { alertDeliveryPolicy, type CohortMode } from "@/lib/market/fast-lane";
+import { readAlertPrecision, suppressedTelegramTiers } from "@/lib/market/alert-precision";
 import {
   RADAR_TELEGRAM_TARGETS_ENV,
   parseRadarTelegramTargets,
@@ -243,6 +244,23 @@ export function selectAlertCandidates(
 // Webhook cũ vẫn nhận đúng payload cũ — Telegram là kênh THÊM, không thay thế.
 /** Gốc URL công khai để dựng deep link/nút; thiếu thì bỏ nút Radar. */
 export const RADAR_PUBLIC_URL_ENV = "RADAR_PUBLIC_URL";
+
+/**
+ * R2 — đọc precision alert đã gửi rồi trả tập tier cần khoá Telegram. Lỗi DB
+ * thì trả rỗng để không chặn nhầm alert (fail-open); các cổng tĩnh (mặc định
+ * URGENT + ACTIONABLE, `tiers` của target) vẫn áp dụng.
+ */
+async function readTelegramSuppressedTiers(): Promise<Set<string>> {
+  try {
+    return suppressedTelegramTiers(await readAlertPrecision());
+  } catch (error) {
+    console.warn(
+      "[RADAR-ALERT] Không đọc được precision để siết Telegram:",
+      error instanceof Error ? error.message : String(error)
+    );
+    return new Set();
+  }
+}
 
 /** Fallback env-only; config runtime dùng `telegramTargets` trong snapshot. */
 export function radarTelegramTargets(): RadarTelegramTarget[] {
@@ -590,6 +608,7 @@ export async function dispatchRadarAlerts(
     factsBySymbol.get(row.symbol) ?? []
   ).filter((candidate) => !isMuted(candidate.row.symbol));
   if (candidates.length === 0 || inQuietHours()) return 0;
+  const suppressedTiers = canTelegram ? await readTelegramSuppressedTiers() : new Set<string>();
 
   // Digest: gộp nhiều tín hiệu vào một tin để không dội kênh khi thị trường động.
   if (process.env.RADAR_ALERT_DIGEST === "1" && candidates.length > 1 && url) {
@@ -655,7 +674,10 @@ export async function dispatchRadarAlerts(
     // Telegram native: fan-out tới từng chat/topic đã cấu hình. Mỗi target có
     // thể siết ngưỡng score riêng (kênh công khai chặt hơn DM admin).
     if (canTelegram && policy.telegram) {
-      const eligible = selectRadarTelegramTargets(targets, row.score);
+      const eligible = selectRadarTelegramTargets(targets, row.score, {
+        tier: tier ?? undefined,
+        suppressedTiers,
+      });
       if (eligible.length > 0) {
         const html = buildRadarAlertHtml(row, market, facts, { baseUrl, now: queuedAt, tier });
         const buttons = buildRadarAlertButtons(row, baseUrl);
@@ -1028,6 +1050,7 @@ export async function dispatchStateAlerts(
     keys
   );
   if (candidates.length === 0) return 0;
+  const suppressedTiers = canTelegram ? await readTelegramSuppressedTiers() : new Set<string>();
 
   const queuedAt = new Date();
   const deliveries: RadarOutboxDelivery[] = [];
@@ -1059,10 +1082,16 @@ export async function dispatchStateAlerts(
     }
 
     if (canTelegram) {
+      // Invalidation là cảnh báo rủi ro: luôn gửi mọi target, bỏ qua
+      // minScore, tiers và precision gate (R2).
       const eligible =
-        input.score !== null && input.score !== undefined
-          ? selectRadarTelegramTargets(targets, input.score)
-          : targets;
+        kind === "invalidation"
+          ? selectRadarTelegramTargets(targets, input.score ?? 0, { always: true })
+          : selectRadarTelegramTargets(targets, input.score ?? 0, {
+              tier,
+              suppressedTiers,
+              ignoreScore: input.score === null || input.score === undefined,
+            });
       if (eligible.length > 0) {
         const html = buildStateAlertHtml(input, kind, market, { baseUrl, now: queuedAt });
         const buttons = buildStateAlertButtons(input, baseUrl);
@@ -1241,7 +1270,8 @@ export function buildClusterWebhookPayload(
 
 /**
  * Dựng delivery outbox cho alert cụm: webhook (payload cũ) + Telegram (HTML +
- * deep link) cho các target đang cấu hình. Hàm thuần để test enqueue.
+ * deep link) cho các target được phép theo tier/precision. Hàm thuần để test
+ * enqueue; mặc định Telegram chỉ nhận URGENT + ACTIONABLE (R2).
  */
 export function buildClusterDeliveries(params: {
   events: ClusterEvent[];
@@ -1251,6 +1281,7 @@ export function buildClusterDeliveries(params: {
   targets: RadarTelegramTarget[];
   baseUrl: string | null;
   at?: Date;
+  suppressedTiers?: ReadonlySet<string> | readonly string[];
 }): RadarOutboxDelivery[] {
   const at = params.at ?? new Date();
   const deliveries: RadarOutboxDelivery[] = [];
@@ -1277,7 +1308,12 @@ export function buildClusterDeliveries(params: {
         now: at,
       });
       const buttons = buildClusterAlertButtons(event, params.baseUrl);
-      for (const target of params.targets) {
+      const eligible = selectRadarTelegramTargets(params.targets, 0, {
+        tier,
+        suppressedTiers: params.suppressedTiers,
+        ignoreScore: true,
+      });
+      for (const target of eligible) {
         deliveries.push({
           alertKey,
           channel: "telegram",
@@ -1363,6 +1399,7 @@ export async function dispatchClusterAlerts(
   if (candidates.length === 0) return 0;
 
   const queuedAt = new Date();
+  const suppressedTiers = canTelegram ? await readTelegramSuppressedTiers() : new Set<string>();
   const deliveries = buildClusterDeliveries({
     events: candidates,
     market,
@@ -1371,6 +1408,7 @@ export async function dispatchClusterAlerts(
     targets: canTelegram ? targets : [],
     baseUrl,
     at: queuedAt,
+    suppressedTiers,
   });
   if (deliveries.length === 0) return 0;
 

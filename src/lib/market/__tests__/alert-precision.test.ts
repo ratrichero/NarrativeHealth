@@ -4,6 +4,7 @@ import { describe, expect, it } from "@jest/globals";
 import {
   PRECISION_MIN_SAMPLE,
   summarizeAlertPrecision,
+  suppressedTelegramTiers,
   type AlertPrecisionAggregate,
 } from "@/lib/market/alert-precision";
 import {
@@ -80,6 +81,19 @@ describe("summarizeAlertPrecision", () => {
   it("không có dữ liệu → cells/coverage rỗng", () => {
     const summary = summarizeAlertPrecision([], []);
     expect(summary).toEqual({ windowDays: 30, cells: [], coverage: [] });
+  });
+});
+
+describe("suppressedTelegramTiers (R2)", () => {
+  it("chỉ khoá tier có cell reliable + belowCoinFlip; mẫu mỏng hoặc CI chứa 50% thì thả", () => {
+    const summary = summarizeAlertPrecision([
+      { tier: "ACTIONABLE", horizon: "4h", n: 20, wins: 2, avgEdgePct: -1 },
+      { tier: "WATCH", horizon: "4h", n: 25, wins: 2, avgEdgePct: -1 },
+      { tier: "URGENT", horizon: "4h", n: 19, wins: 1, avgEdgePct: -1 },
+      { tier: "URGENT", horizon: "24h", n: 20, wins: 8, avgEdgePct: 0 },
+    ]);
+    expect([...suppressedTelegramTiers(summary)]).toEqual(["ACTIONABLE", "WATCH"]);
+    expect([...suppressedTelegramTiers(null)]).toEqual([]);
   });
 });
 

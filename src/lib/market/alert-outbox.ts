@@ -259,11 +259,14 @@ export function productionDeps(): RadarOutboxDeps {
     },
 
     countSentToday: async (targetKey, now) => {
+      // R2 cap theo tier: URGENT có ngân sách riêng (không tính vào cap và không
+      // bị cap chặn — xem drain), nên cap ngày chỉ đếm các tier thường.
       const result = await db.execute(sql`
         SELECT count(*)::int AS sent
         FROM radar_alert_outbox
         WHERE target_key = ${targetKey}
           AND status = 'SENT'
+          AND (tier IS NULL OR tier <> 'URGENT')
           AND sent_at >= date_trunc('day', ${new Date(now)}::timestamptz)
       `);
       return Number(rowsOf(result)[0]?.sent ?? 0);
@@ -399,8 +402,9 @@ export async function drainRadarAlertOutbox(
 
   for (const row of rows) {
     // Cap theo kênh đích: kênh công khai và group trả phí có hạn mức riêng.
-    // URGENT được ưu tiên qua cap — WATCH/ACTIONABLE bị chặn trước để tin
-    // khẩn cấp không bị hết hạn mức ngày. Claim cũng xếp URGENT lên đầu batch.
+    // URGENT có ngân sách riêng — không bị cap chặn và không chiếm slot của
+    // ACTIONABLE/WATCH (countSentToday bỏ dòng URGENT), nên 12 slot không bị
+    // lấp bằng tin yếu. Claim cũng xếp URGENT lên đầu batch.
     if (
       row.tier !== "URGENT" &&
       isOverDailyCap(await deps.countSentToday(row.targetKey, now), cap)

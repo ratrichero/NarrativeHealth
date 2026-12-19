@@ -14,6 +14,19 @@ export const RADAR_TELEGRAM_TARGETS_ENV = "RADAR_TELEGRAM_TARGETS";
 /** Trần số kênh tĩnh để một payload admin không phình vô hạn. */
 export const MAX_RADAR_TELEGRAM_TARGETS = 50;
 
+/** Ba tier của alert Radar, theo thứ tự ưu tiên (trùng với alerts.ts). */
+export const RADAR_TELEGRAM_TIERS = ["URGENT", "ACTIONABLE", "WATCH"] as const;
+export type RadarTelegramTier = (typeof RADAR_TELEGRAM_TIERS)[number];
+
+/**
+ * R2: mặc định Telegram chỉ nhận URGENT + ACTIONABLE. WATCH đi webhook/digest.
+ * Target muốn nhận WATCH phải khai báo `tiers` tường minh.
+ */
+export const DEFAULT_RADAR_TELEGRAM_TIERS: readonly RadarTelegramTier[] = [
+  "URGENT",
+  "ACTIONABLE",
+];
+
 export interface RadarTelegramTarget {
   chatId: string;
   /** Topic trong group forum (`message_thread_id`). */
@@ -22,6 +35,25 @@ export interface RadarTelegramTarget {
   label?: string;
   /** Ngưỡng score riêng cho kênh này; thiếu thì dùng alertMinScore chung. */
   minScore?: number;
+  /** Các tier được gửi tới kênh này; thiếu = mặc định URGENT + ACTIONABLE. */
+  tiers?: RadarTelegramTier[];
+}
+
+function parseTelegramTiers(raw: unknown): RadarTelegramTier[] | undefined {
+  const list = Array.isArray(raw)
+    ? raw
+    : typeof raw === "string"
+      ? raw.split(",")
+      : [];
+  const present = new Set(
+    list
+      .map((value) => String(value).trim().toUpperCase())
+      .filter((value): value is RadarTelegramTier =>
+        (RADAR_TELEGRAM_TIERS as readonly string[]).includes(value)
+      )
+  );
+  const tiers = RADAR_TELEGRAM_TIERS.filter((tier) => present.has(tier));
+  return tiers.length > 0 ? [...tiers] : undefined;
 }
 
 function parseTelegramTarget(entry: unknown): RadarTelegramTarget | null {
@@ -52,11 +84,14 @@ function parseTelegramTarget(entry: unknown): RadarTelegramTarget | null {
   const minScore =
     Number.isFinite(score) && score >= 0 && score <= 100 ? Math.round(score) : undefined;
 
+  const tiers = parseTelegramTiers(raw.tiers ?? raw.tier);
+
   return {
     chatId,
     ...(threadId !== undefined ? { threadId } : {}),
     ...(label ? { label } : {}),
     ...(minScore !== undefined ? { minScore } : {}),
+    ...(tiers !== undefined ? { tiers } : {}),
   };
 }
 
@@ -282,14 +317,48 @@ export function buildRadarTelegramTargets(
   return mergeRadarTelegramTargets(staticTargets, subscriberTargets);
 }
 
-/** Ngưỡng riêng của từng target lọc theo score của row. */
+export interface RadarTelegramSelectionOptions {
+  /** Tier của alert; thiếu thì giữ hành vi cũ (không lọc tier). */
+  tier?: RadarTelegramTier;
+  /** Tier bị khoá vì precision đo đủ mẫu nhưng dưới 50% (R2). */
+  suppressedTiers?: ReadonlySet<string> | readonly string[];
+  /** Bỏ qua `minScore` của target (state alert thiếu score cũ). */
+  ignoreScore?: boolean;
+  /** Luôn gửi mọi target, bỏ mọi cổng (invalidation). */
+  always?: boolean;
+}
+
+function tierSuppressed(
+  suppressed: ReadonlySet<string> | readonly string[] | undefined,
+  tier: string
+): boolean {
+  if (!suppressed) return false;
+  return Array.isArray(suppressed)
+    ? suppressed.includes(tier)
+    : (suppressed as ReadonlySet<string>).has(tier);
+}
+
+/**
+ * Ngưỡng riêng của từng target lọc theo score của row, tier được phép của
+ * target (mặc định URGENT + ACTIONABLE) và precision gate. `always` dùng cho
+ * cảnh báo invalidation — luôn gửi, không bị cổng nào chặn.
+ */
 export function selectRadarTelegramTargets(
   targets: RadarTelegramTarget[],
-  score: number
+  score: number,
+  options: RadarTelegramSelectionOptions = {}
 ): RadarTelegramTarget[] {
-  return targets.filter(
-    (target) => target.minScore === undefined || score >= target.minScore
-  );
+  if (options.always) return [...targets];
+  const tier = options.tier;
+  return targets.filter((target) => {
+    if (!options.ignoreScore && target.minScore !== undefined && score < target.minScore) {
+      return false;
+    }
+    if (!tier) return true;
+    if (tierSuppressed(options.suppressedTiers, tier)) return false;
+    const allowed = target.tiers ?? DEFAULT_RADAR_TELEGRAM_TIERS;
+    return allowed.includes(tier);
+  });
 }
 
 /**
@@ -307,6 +376,7 @@ export function canonicalRadarTelegramTargets(targets: RadarTelegramTarget[]): s
         ...(target.threadId !== undefined ? { threadId: target.threadId } : {}),
         ...(target.label ? { label: target.label } : {}),
         ...(target.minScore !== undefined ? { minScore: target.minScore } : {}),
+        ...(target.tiers !== undefined ? { tiers: target.tiers } : {}),
       }))
   );
 }

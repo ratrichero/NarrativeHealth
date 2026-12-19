@@ -65,7 +65,8 @@ const NO_CHANNELS: AlertChannelPolicy = { webhook: false, telegram: false };
  * Tier quyết định kênh + nhịp:
  *  - URGENT: cả fast lane lẫn cohort đầy đủ, webhook + Telegram.
  *  - ACTIONABLE: chỉ cohort đầy đủ (30 phút), webhook + Telegram.
- *  - WATCH: chỉ cohort đầy đủ, cả webhook lẫn Telegram (không vào fast lane).
+ *  - WATCH: chỉ cohort đầy đủ, webhook only — Telegram là kênh chất lượng
+ *    (R2), WATCH vào digest/webhook.
  *  - Không rõ tier: giữ hành vi cũ ở cohort đầy đủ, không vào fast lane.
  */
 export function alertDeliveryPolicy(
@@ -76,6 +77,6 @@ export function alertDeliveryPolicy(
   if (lane === "fast") {
     return tier === "URGENT" ? { webhook: true, telegram: true } : NO_CHANNELS;
   }
+  if (tier === "WATCH") return { webhook: true, telegram: false };
   return { webhook: true, telegram: true };
-
 }

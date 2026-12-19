@@ -126,6 +126,22 @@ export function summarizeAlertPrecision(
   return { windowDays, cells, coverage: coverageRows };
 }
 
+/**
+ * R2 — tier nào bị precision đo chứng minh kém hơn tung đồng xu (đủ mẫu
+ * n≥PRECISION_MIN_SAMPLE và CI trên < 50% ở bất kỳ horizon nào) thì không
+ * gửi Telegram nữa. Tier chưa đủ mẫu hoặc CI còn chứa 50% → không khoá
+ * (fail-open, tránh cắt oan khi dữ liệu mỏng).
+ */
+export function suppressedTelegramTiers(
+  summary: AlertPrecisionSummary | null | undefined
+): Set<string> {
+  const suppressed = new Set<string>();
+  for (const cell of summary?.cells ?? []) {
+    if (cell.reliable && cell.belowCoinFlip) suppressed.add(cell.tier);
+  }
+  return suppressed;
+}
+
 function rowsOf(result: unknown): Array<Record<string, unknown>> {
   if (Array.isArray(result)) return result as Array<Record<string, unknown>>;
   const rows = (result as { rows?: unknown } | null)?.rows;
