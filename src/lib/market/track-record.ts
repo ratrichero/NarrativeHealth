@@ -172,15 +172,22 @@ async function settleCohortLock(
 ): Promise<void> {
   try {
     const expiresAt = startedAt + cohortSettledLeaseMs(leaseMs);
+    // Ghép JSON trong JS rồi truyền `::jsonb` (giống acquire) để tránh lỗi
+    // suy kiểu tham số số trong jsonb_build_object của driver.
+    const patch = JSON.stringify({ expiresAt, settledAt: new Date().toISOString() });
     await db.execute(sql`
       UPDATE app_settings
-      SET value = value || jsonb_build_object('expiresAt', ${expiresAt}, 'settledAt', now()),
+      SET value = value || ${patch}::jsonb,
           updated_at = now()
       WHERE key = ${key}
         AND value ->> 'owner' = ${COHORT_OWNER}
     `);
-  } catch {
+  } catch (error) {
     // Best effort: khoá vẫn tự hết hạn theo expiresAt cũ.
+    console.warn(
+      "[RADAR-TRACK] Không rút được khoá cohort:",
+      error instanceof Error ? error.message : String(error)
+    );
   }
 }
 
