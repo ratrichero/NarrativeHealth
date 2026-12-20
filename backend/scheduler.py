@@ -135,6 +135,18 @@ def _as_minutes(value, fallback: int) -> int:
 # hai job cùng giây sẽ đụng nhau (P3 giữ khoá STARTED → /api/refresh trả 409).
 REFRESH_CATCHUP_DELAY_MINUTES = 3
 
+# APScheduler mặc định `misfire_grace_time=1` giây: event loop bận quá 1 giây
+# là tick bị bỏ âm thầm (`Run time of job ... was missed by ...`). Đặt rõ grace
+# bằng tròn cả nhịp (tối thiểu 1 giây) cho mọi job trigger `interval`; với
+# `coalesce=True`, các lượt lỡ gộp thành một lượt chạy bù khi loop rảnh lại.
+MIN_MISFIRE_GRACE_SECONDS = 1
+
+
+def interval_misfire_grace_time(hours=0, minutes=0, seconds=0) -> int:
+    """Grace time (giây) cho job `interval`: tròn cả nhịp, tối thiểu 1 giây."""
+    total = max(0.0, float(hours) * 3600 + float(minutes) * 60 + float(seconds))
+    return max(MIN_MISFIRE_GRACE_SECONDS, int(round(total)))
+
 
 def next_refresh_run_time(now: datetime, interval_hours: int, last_completed_at=None):
     """Thời điểm chạy `interval_refresh` kế tiếp (tz-aware, cùng tz với `now`).
@@ -242,6 +254,9 @@ class DataRefreshScheduler:
                 next_run_time=next_refresh,
                 max_instances=1,
                 coalesce=True,
+                misfire_grace_time=interval_misfire_grace_time(
+                    hours=settings.scheduler_interval_hours
+                ),
                 replace_existing=True
             )
             print(
@@ -332,6 +347,9 @@ class DataRefreshScheduler:
                     next_run_time=datetime.now(self.vietnam_tz) + timedelta(minutes=2),
                     max_instances=1,
                     coalesce=True,
+                    misfire_grace_time=interval_misfire_grace_time(
+                        hours=settings.scheduler_p3_interval_hours
+                    ),
                     replace_existing=True
                 )
                 print(f"P3 scheduler started - will run every {settings.scheduler_p3_interval_hours} hours")
@@ -369,6 +387,9 @@ class DataRefreshScheduler:
             name='Catalyst schedule watcher (radar.config)',
             max_instances=1,
             coalesce=True,
+            misfire_grace_time=interval_misfire_grace_time(
+                seconds=CATALYST_CONFIG_POLL_SECONDS
+            ),
             replace_existing=True,
         )
         jobs = self.scheduler.get_jobs()
@@ -504,6 +525,7 @@ class DataRefreshScheduler:
                 # idempotent, nhưng overlap chỉ tạo tải vô ích lên Binance).
                 max_instances=1,
                 coalesce=True,
+                misfire_grace_time=interval_misfire_grace_time(minutes=minutes),
                 replace_existing=True,
             )
             print(f"Catalyst scheduler applied - '{scope}' every {minutes} minutes")
@@ -535,6 +557,7 @@ class DataRefreshScheduler:
             # Build nguội + webhook có thể > 1 phút; không cho chồng lượt.
             max_instances=1,
             coalesce=True,
+            misfire_grace_time=interval_misfire_grace_time(minutes=minutes),
             replace_existing=True,
             # Lượt đầu sau khi (re)start 60 giây, không phải chờ hết một nhịp.
             next_run_time=datetime.now(self.vietnam_tz) + timedelta(seconds=60),
@@ -565,6 +588,7 @@ class DataRefreshScheduler:
             # Fetch klines cho nhiều symbol; không cho chồng lượt.
             max_instances=1,
             coalesce=True,
+            misfire_grace_time=interval_misfire_grace_time(minutes=minutes),
             replace_existing=True,
             # Lượt đầu sau (re)start 2 phút, để cohort kịp có dòng đầu tiên.
             next_run_time=datetime.now(self.vietnam_tz) + timedelta(seconds=120),
@@ -594,6 +618,7 @@ class DataRefreshScheduler:
             args=[minutes, "fast"],
             max_instances=1,
             coalesce=True,
+            misfire_grace_time=interval_misfire_grace_time(minutes=minutes),
             replace_existing=True,
             next_run_time=datetime.now(self.vietnam_tz) + timedelta(seconds=30),
         )
@@ -621,6 +646,7 @@ class DataRefreshScheduler:
             name=f'Radar alert outbox drain every {minutes}m',
             max_instances=1,
             coalesce=True,
+            misfire_grace_time=interval_misfire_grace_time(minutes=minutes),
             replace_existing=True,
             next_run_time=datetime.now(self.vietnam_tz) + timedelta(seconds=30),
         )

@@ -30,6 +30,14 @@
   kế tiếp chạy đúng nhịp, còn instance thứ hai trong cùng tick vẫn bị chặn. Fast lane cũng
   rút khoá tương tự (khoá 3 phút → grace 36 giây). Hàm thuần `cohortTickGraceMs` /
   `cohortSettledLeaseMs` có test trong `cohort-schedule.test.ts`.
+- **Misfire grace cho job interval (`backend/scheduler.py`):** đặt rõ `misfire_grace_time` bằng
+  tròn cả nhịp (tối thiểu 1 giây) qua hàm thuần `interval_misfire_grace_time` cho mọi job
+  trigger `interval`: `interval_refresh`, `p3_execution_loop`, 3 job catalyst,
+  `catalyst_config_watch`, `radar_cohort`, `radar_fast`, `radar_bias_outcomes`,
+  `radar_alert_outbox`. Trước đây dùng mặc định APScheduler 1 giây nên event loop bận quá 1 giây
+  làm tick bị bỏ âm thầm (`Run time of job ... was missed by ...`); `coalesce=True` vẫn gộp
+  các lượt lỡ thành một lượt chạy bù. Test `backend/test_scheduler_misfire.py` (helper + wiring
+  các job radar/catalyst).
 - Test: `alerts.test.ts` (71 test, gồm R4 quiet, R4 invalidation vẫn gửi, R5 digest builder +
   dispatch, digest chỉ 1 tin/target), `radar-config.test.ts`, `fast-lane`, `alert-precision`,
   `alert-outbox` — 133 test pass; typecheck + lint (104 key `.env.example`, 0 drift) pass.

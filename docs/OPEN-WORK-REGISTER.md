@@ -402,7 +402,9 @@ Ngoài bảng: on-chain/whale alert ngoài phạm vi V1 (`docs/RADAR-06_CATALYST
    (`radar.alerts.quiet`, mặc định 60 phút, invalidation luôn gửi, cluster không áp dụng) và
    R5 digest Telegram cho ACTIONABLE/WATCH (`RADAR_ALERT_DIGEST=1`, URGENT realtime). Đã
    sửa khoá cohort đầy đủ để tick 30 phút không bị bỏ lượt (rút `expiresAt` sau khi chạy
-   xong, grace tối đa 5 phút). Còn lại:
+   xong, grace tối đa 5 phút). Tiếp 2026-12-20: đặt rõ `misfire_grace_time` bằng tròn cả nhịp
+   cho mọi job trigger `interval` trong `backend/scheduler.py` để event loop bận không bỏ tick
+   âm thầm (test `backend/test_scheduler_misfire.py`). Còn lại:
    chọn tier cho subscriber qua bot `/settings` (cần cột DB), auto-adjust ngưỡng (R1 phần
    vòng hồi) — xem `docs/Upgrade.md` mục 2026-12-19.
 
@@ -426,3 +428,7 @@ Ngoài bảng: on-chain/whale alert ngoài phạm vi V1 (`docs/RADAR-06_CATALYST
 - **2026-12-17 (P3 data gap)** — backfill 28/11–14/12 (`scripts/backfill-p3-gap.ts`: 1.615 features,
   1.615 health_scores, 153 narrative_health) + baseline membership cho 4 narrative mới
   (`scripts/ensure-p3-membership-baselines.ts`); sửa resolver Case C bỏ baseline members.
+- **2026-12-20** — `backend/scheduler.py`: thêm `interval_misfire_grace_time` và đặt
+  `misfire_grace_time` bằng tròn cả nhịp cho mọi job trigger `interval` (mặc định APScheduler
+  1 giây từng bỏ tick khi event loop trễ); test `backend/test_scheduler_misfire.py`; cập nhật
+  `docs/Upgrade.md` mục 2026-12-19.
