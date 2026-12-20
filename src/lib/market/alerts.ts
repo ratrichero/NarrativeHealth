@@ -433,7 +433,7 @@ function ictClock(date: Date): string {
 
 /**
  * Tin Telegram dạng HTML: đủ để quyết định trong 30 giây — coin, vì sao, giá,
- * vùng entry + mức vô hiệu tham chiếu (owner đã cho phép), giờ ICT. Nút deep
+ * vùng entry + mức vô hiệu tham chiếu (owner đã cho phép), giờ UTC+7. Nút deep
  * link tách riêng ở `buildRadarAlertButtons`.
  */
 export function buildRadarAlertHtml(
@@ -499,7 +499,7 @@ export function buildRadarAlertHtml(
     }
   }
 
-  lines.push("", `Cập nhật ${ictClock(options.now ?? new Date())} ICT · không phải khuyến nghị đầu tư.`);
+  lines.push("", `Cập nhật ${ictClock(options.now ?? new Date())} UTC+7 · không phải khuyến nghị đầu tư.`);
   return lines.join("\n");
 }
 
@@ -541,7 +541,7 @@ export function buildRadarDigestHtml(
   lines.push(
     `Regime: ${esc(market.regime)} · BTC ${market.btcChangePct !== null ? signedPct(market.btcChangePct) : "—"}`,
     "",
-    `Cập nhật ${ictClock(options.now ?? new Date())} ICT · không phải khuyến nghị đầu tư.`
+    `Cập nhật ${ictClock(options.now ?? new Date())} UTC+7 · không phải khuyến nghị đầu tư.`
   );
   return lines.join("\n");
 }
@@ -1239,7 +1239,7 @@ export function buildStateAlertHtml(
   lines.push(
     `Regime: ${esc(market.regime)} · BTC ${market.btcChangePct !== null ? signedPct(market.btcChangePct) : "—"}`,
     "",
-    `Cập nhật ${ictClock(options.now ?? new Date())} ICT · không phải khuyến nghị đầu tư.`
+    `Cập nhật ${ictClock(options.now ?? new Date())} UTC+7 · không phải khuyến nghị đầu tư.`
   );
   return lines.join("\n");
 }
@@ -1557,7 +1557,7 @@ export function buildClusterAlertHtml(
   lines.push(
     `Regime: ${esc(market.regime)} · BTC ${market.btcChangePct !== null ? pct(market.btcChangePct) : "—"}`,
     "",
-    `Cập nhật ${ictClock(options.now ?? new Date())} ICT · không phải khuyến nghị đầu tư.`
+    `Cập nhật ${ictClock(options.now ?? new Date())} UTC+7 · không phải khuyến nghị đầu tư.`
   );
   return lines.join("\n");
 }

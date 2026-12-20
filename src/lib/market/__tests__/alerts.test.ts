@@ -596,7 +596,7 @@ describe("buildRadarAlertHtml", () => {
     },
   });
 
-  it("đủ vùng entry + mức vô hiệu tham chiếu, fact có link, giờ ICT", () => {
+  it("đủ vùng entry + mức vô hiệu tham chiếu, fact có link, giờ UTC+7", () => {
     const html = buildRadarAlertHtml(rich, market, [fact(1), fact(2), fact(3), fact(4)], {
       baseUrl: "https://coins.run.place",
       now: new Date("2026-11-23T07:32:40.000Z"),
@@ -615,7 +615,7 @@ describe("buildRadarAlertHtml", () => {
     expect(html).toContain("Vì sao lúc này");
     expect(html).toContain("https://www.binance.com/en/support/announcement/ann-1");
     expect(html).not.toContain("ann-4");
-    expect(html).toContain("14:32 ICT");
+    expect(html).toContain("14:32 UTC+7");
   });
 
   it("hiển thị tier WATCH và vai trò laggard, không bật cờ khi không có", () => {
@@ -759,7 +759,7 @@ describe("cluster alert — payload webhook/HTML/deep link", () => {
     expect(html).toContain("&lt;b&gt;AI&lt;/b&gt;");
     expect(html).toContain("A&amp;B");
     expect(html).not.toContain("<b>AI</b>");
-    expect(html).toContain("14:32 ICT");
+    expect(html).toContain("14:32 UTC+7");
     expect(buildClusterAlertButtons(newClusterEvent(), "https://coins.run.place")).toEqual([
       {
         text: "Mở cụm Radar",
@@ -825,7 +825,7 @@ describe("cluster alert — payload webhook/HTML/deep link", () => {
     });
     expect(html).toContain("Leader đổi");
     expect(html).toContain("Leader: $TAO · trước $WIF");
-    expect(html).toContain("14:32 ICT");
+    expect(html).toContain("14:32 UTC+7");
   });
 
   it("strengthening/weakening: nêu đúng chiều và độ lớn delta", () => {
@@ -1270,7 +1270,7 @@ describe("R4 quiet window + R5 digest builder", () => {
     expect(html).toContain("$A&lt;B");
     expect(html).toContain("tier <b>ACTIONABLE</b>");
     expect(html).toContain("tier <b>WATCH</b>");
-    expect(html).toContain("14:32 ICT");
+    expect(html).toContain("14:32 UTC+7");
   });
 
   it("RADAR_QUIET_SENT_KEY là key riêng, không trùng key dedupe cũ", () => {
@@ -1578,7 +1578,7 @@ describe("alert trạng thái qua outbox + Telegram Radar", () => {
     expect(html).toContain("Entry: 99–101");
     expect(html).toContain("SL: 97");
     expect(html).toContain("TP1: 104 · TP2: 108 · R:R 2");
-    expect(html).toContain("14:32 ICT");
+    expect(html).toContain("14:32 UTC+7");
     expect(buildStateAlertButtons(state(), "https://radar.test")).toEqual([
       { text: "Chart Binance", url: "https://www.binance.com/en/futures/BREVUSDT" },
       { text: "Mở Radar", url: "https://radar.test/radar?symbol=BREV" },
