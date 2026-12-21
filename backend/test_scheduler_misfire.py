@@ -11,6 +11,7 @@ Chạy: python3 -m unittest backend.test_scheduler_misfire
 import unittest
 
 from backend.scheduler import (
+    CRON_MISFIRE_GRACE_SECONDS,
     DataRefreshScheduler,
     interval_misfire_grace_time,
 )
@@ -33,6 +34,11 @@ class IntervalMisfireGraceTimeTest(unittest.TestCase):
         self.assertEqual(interval_misfire_grace_time(minutes=-5), 1)
         self.assertEqual(interval_misfire_grace_time(seconds=0.4), 1)
         self.assertEqual(interval_misfire_grace_time(seconds=0.6), 1)
+
+    def test_cron_jobs_use_explicit_five_minute_grace(self):
+        # Job cron hằng ngày (refresh/movers/snapshot/P3) cũng không để mặc định 1s.
+        self.assertEqual(CRON_MISFIRE_GRACE_SECONDS, 300)
+        self.assertGreaterEqual(CRON_MISFIRE_GRACE_SECONDS, 60)
 
 
 class _FakeScheduler:

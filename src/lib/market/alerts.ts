@@ -422,7 +422,7 @@ export function buildRadarAlertButtons(
   return buttons;
 }
 
-function ictClock(date: Date): string {
+function vnClock(date: Date): string {
   return new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Ho_Chi_Minh",
     hour: "2-digit",
@@ -499,7 +499,7 @@ export function buildRadarAlertHtml(
     }
   }
 
-  lines.push("", `Cập nhật ${ictClock(options.now ?? new Date())} UTC+7 · không phải khuyến nghị đầu tư.`);
+  lines.push("", `Cập nhật ${vnClock(options.now ?? new Date())} UTC+7 · không phải khuyến nghị đầu tư.`);
   return lines.join("\n");
 }
 
@@ -541,7 +541,7 @@ export function buildRadarDigestHtml(
   lines.push(
     `Regime: ${esc(market.regime)} · BTC ${market.btcChangePct !== null ? signedPct(market.btcChangePct) : "—"}`,
     "",
-    `Cập nhật ${ictClock(options.now ?? new Date())} UTC+7 · không phải khuyến nghị đầu tư.`
+    `Cập nhật ${vnClock(options.now ?? new Date())} UTC+7 · không phải khuyến nghị đầu tư.`
   );
   return lines.join("\n");
 }
@@ -1239,7 +1239,7 @@ export function buildStateAlertHtml(
   lines.push(
     `Regime: ${esc(market.regime)} · BTC ${market.btcChangePct !== null ? signedPct(market.btcChangePct) : "—"}`,
     "",
-    `Cập nhật ${ictClock(options.now ?? new Date())} UTC+7 · không phải khuyến nghị đầu tư.`
+    `Cập nhật ${vnClock(options.now ?? new Date())} UTC+7 · không phải khuyến nghị đầu tư.`
   );
   return lines.join("\n");
 }
@@ -1557,7 +1557,7 @@ export function buildClusterAlertHtml(
   lines.push(
     `Regime: ${esc(market.regime)} · BTC ${market.btcChangePct !== null ? pct(market.btcChangePct) : "—"}`,
     "",
-    `Cập nhật ${ictClock(options.now ?? new Date())} UTC+7 · không phải khuyến nghị đầu tư.`
+    `Cập nhật ${vnClock(options.now ?? new Date())} UTC+7 · không phải khuyến nghị đầu tư.`
   );
   return lines.join("\n");
 }

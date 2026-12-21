@@ -141,6 +141,11 @@ REFRESH_CATCHUP_DELAY_MINUTES = 3
 # `coalesce=True`, các lượt lỡ gộp thành một lượt chạy bù khi loop rảnh lại.
 MIN_MISFIRE_GRACE_SECONDS = 1
 
+# Job trigger `cron` (chạy hằng ngày) cũng dùng mặc định 1 giây của APScheduler.
+# Đặt rõ 5 phút để event loop bận lúc đúng giờ không làm mất cả ngày; các job
+# này đều idempotent (refresh/snapshot có khoá, movers có dedupe, P3 theo window).
+CRON_MISFIRE_GRACE_SECONDS = 300
+
 
 def interval_misfire_grace_time(hours=0, minutes=0, seconds=0) -> int:
     """Grace time (giây) cho job `interval`: tròn cả nhịp, tối thiểu 1 giây."""
@@ -278,6 +283,7 @@ class DataRefreshScheduler:
                 id='daily_refresh',
                 name='Daily Data Refresh',
                 args=['daily_refresh'],
+                misfire_grace_time=CRON_MISFIRE_GRACE_SECONDS,
                 replace_existing=True
             )
             print(f"Scheduler started - will run daily at {settings.scheduler_hour:02d}:{settings.scheduler_minute:02d} Vietnam time")
@@ -297,6 +303,7 @@ class DataRefreshScheduler:
                 id='movers_cron',
                 name='Daily Top Movers Square Post',
                 args=[],
+                misfire_grace_time=CRON_MISFIRE_GRACE_SECONDS,
                 replace_existing=True
             )
             print(f"Movers scheduler started - will run daily at {settings.scheduler_movers_hour:02d}:{settings.scheduler_movers_minute:02d} Vietnam time")
@@ -320,6 +327,7 @@ class DataRefreshScheduler:
                 args=[],
                 max_instances=1,
                 coalesce=True,
+                misfire_grace_time=CRON_MISFIRE_GRACE_SECONDS,
                 replace_existing=True
             )
             print(
@@ -363,6 +371,7 @@ class DataRefreshScheduler:
                     ),
                     id='p3_execution_loop',
                     name='P3 Execution Loop (daily after refresh)',
+                    misfire_grace_time=CRON_MISFIRE_GRACE_SECONDS,
                     replace_existing=True
                 )
                 print(f"P3 scheduler started - will run daily at {settings.scheduler_hour:02d}:{min(59, settings.scheduler_minute + 5):02d} Vietnam time")

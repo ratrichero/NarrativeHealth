@@ -1609,7 +1609,12 @@ function RadarScreen() {
   const activeCluster = clusterId
     ? (data?.clusters?.find((cluster) => cluster.id === clusterId) ?? null)
     : null;
-  const updatedLabel = dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString("vi-VN") : "—";
+  const updatedLabel = dataUpdatedAt
+    ? `${new Date(dataUpdatedAt).toLocaleTimeString("vi-VN", {
+        hour12: false,
+        timeZone: "Asia/Ho_Chi_Minh",
+      })} UTC+7`
+    : "—";
 
   // Select phải nói đúng bucket server đã áp mà KHÔNG đồng bộ state: URL có thể
   // mang giá trị thô (26M) hoặc không có gì (env 25M), trong khi filter thật là

@@ -33,6 +33,12 @@ interface RadarTelegramTarget {
 
 type ConfigValue = number | boolean | string | null | RadarTelegramTarget[];
 
+interface RadarAlertUsageRow {
+  targetKey: string;
+  cappedSent: number;
+  urgentSent: number;
+}
+
 interface RadarConfigPayload {
   config: Record<string, ConfigValue>;
   applied: string[];
@@ -317,6 +323,19 @@ export function RadarConfigSection() {
     },
   });
 
+  // Mức dùng cap hôm nay cho field `alertDailyCap` (cùng queryKey với card chất lượng).
+  const { data: alertStats } = useQuery<{ usage?: RadarAlertUsageRow[] }>({
+    queryKey: ["admin", "radar-alert-stats"],
+    queryFn: async () => {
+      const res = await fetch("/api/admin/radar/alert-stats", { cache: "no-store" });
+      const json = await res.json();
+      if (!json.success) throw new Error(json.error ?? "Không đọc được mức dùng cap.");
+      return json.data as { usage?: RadarAlertUsageRow[] };
+    },
+    refetchInterval: 60_000,
+  });
+  const usageRows = Array.isArray(alertStats?.usage) ? alertStats.usage : [];
+
   const draft = useMemo(
     () => edited ?? (data ? toDraft(data) : {}),
     [edited, data]
@@ -469,7 +488,13 @@ export function RadarConfigSection() {
             restart. Env chỉ còn là fallback.
           </p>
           <p className="mt-1 text-[11px] text-slate-500">
-            Lần lưu cuối: {data.updatedAt ? new Date(data.updatedAt).toLocaleString("vi-VN") : "—"}
+            Lần lưu cuối:{" "}
+            {data.updatedAt
+              ? `${new Date(data.updatedAt).toLocaleString("vi-VN", {
+                  hour12: false,
+                  timeZone: "Asia/Ho_Chi_Minh",
+                })} UTC+7`
+              : "—"}
             {data.updatedBy ? ` · ${data.updatedBy}` : ""} ·{" "}
             {data.applied.length > 0
               ? `${data.applied.length} tham số đang lấy từ DB`
@@ -621,6 +646,23 @@ export function RadarConfigSection() {
                   <span className="mt-1 block font-mono text-[10px] text-slate-600">
                     {field.env}: {formatValue(data.env[field.key])}
                   </span>
+                  {field.key === "alertDailyCap" ? (
+                    <span className="mt-1 block text-[10px] leading-relaxed text-slate-400">
+                      Hôm nay:{" "}
+                      {usageRows.length === 0
+                        ? "chưa gửi tin nào"
+                        : usageRows
+                            .map((u) => {
+                              const cap = Number(draft[field.key] ?? data.config.alertDailyCap);
+                              const limit = Number.isFinite(cap) && cap > 0 ? `/${cap}` : "";
+                              return `${u.targetKey} ${u.cappedSent}${limit}`;
+                            })
+                            .join(" · ")}
+                      {usageRows.some((u) => u.urgentSent > 0)
+                        ? " · URGENT tính riêng, không vào cap"
+                        : ""}
+                    </span>
+                  ) : null}
                 </label>
               );
             })}

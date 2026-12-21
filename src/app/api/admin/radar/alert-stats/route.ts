@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
-import { readRadarAlertStats } from "@/lib/market/alert-stats";
+import {
+  readRadarAlertDailyUsage,
+  readRadarAlertStats,
+  readRecentRadarOutbox,
+} from "@/lib/market/alert-stats";
 import { readAlertPrecision } from "@/lib/market/alert-precision";
+import { readRadarRuntimeConfig } from "@/lib/settings/radar-config";
 
 export const dynamic = "force-dynamic";
 
@@ -12,9 +17,11 @@ export const dynamic = "force-dynamic";
 // Kèm `precision` (RADAR-ALERT-PRECISION): precision alert Telegram đã gửi trong
 // 30 ngày, dedupe theo bias_log_id. Từ Giai đoạn 2, tier có cell reliable +
 // belowCoinFlip bị khoá Telegram (suppressedTelegramTiers).
+// Kèm `dailyCap`, `usage` (mức dùng cap hôm nay theo kênh) và `recent` (50
+// dòng outbox gần nhất với trạng thái + lý do) để Admin thấy alert bị chặn/lỗi.
 export async function GET() {
   try {
-    const [data, precision] = await Promise.all([
+    const [data, precision, config, usage, recent] = await Promise.all([
       readRadarAlertStats(7),
       readAlertPrecision(30).catch((error) => {
         console.warn(
@@ -23,8 +30,26 @@ export async function GET() {
         );
         return null;
       }),
+      readRadarRuntimeConfig(),
+      readRadarAlertDailyUsage().catch((error) => {
+        console.warn(
+          "[RADAR-ALERT-STATS] không đọc được mức dùng cap:",
+          error instanceof Error ? error.message : error
+        );
+        return [];
+      }),
+      readRecentRadarOutbox(50).catch((error) => {
+        console.warn(
+          "[RADAR-ALERT-STATS] không đọc được outbox gần đây:",
+          error instanceof Error ? error.message : error
+        );
+        return [];
+      }),
     ]);
-    return NextResponse.json({ success: true, data: { ...data, precision } });
+    return NextResponse.json({
+      success: true,
+      data: { ...data, precision, dailyCap: config.config.alertDailyCap, usage, recent },
+    });
   } catch (error) {
     console.error("[RADAR-ALERT-METRICS] GET /api/admin/radar/alert-stats", error);
     return NextResponse.json(

@@ -19,6 +19,7 @@ describe("envRadarConfig", () => {
     expect(config.clusterThreshold).toBe(0.6);
     expect(config.alertMinConfirmations).toBe(2);
     expect(config.alertQuietWindowMinutes).toBe(60);
+    expect(config.alertDailyCap).toBe(30);
     expect(config.alertWebhookUrl).toBeNull();
     expect(config.catalystLlmEnabled).toBe(true);
     expect(config.catalystPerIpPerMin).toBe(20);
@@ -57,6 +58,29 @@ describe("envRadarConfig", () => {
       envRadarConfig({ RADAR_ALERT_QUIET_WINDOW_MINUTES: "abc" } as unknown as NodeJS.ProcessEnv)
         .alertQuietWindowMinutes
     ).toBe(60);
+  });
+
+  it("alertDailyCap đọc env (0–100), 0 = không giới hạn, rác/âm dùng mặc định 30", () => {
+    expect(
+      envRadarConfig({ RADAR_ALERT_DAILY_CAP: "20" } as unknown as NodeJS.ProcessEnv)
+        .alertDailyCap
+    ).toBe(20);
+    expect(
+      envRadarConfig({ RADAR_ALERT_DAILY_CAP: "0" } as unknown as NodeJS.ProcessEnv)
+        .alertDailyCap
+    ).toBe(0);
+    expect(
+      envRadarConfig({ RADAR_ALERT_DAILY_CAP: "99999" } as unknown as NodeJS.ProcessEnv)
+        .alertDailyCap
+    ).toBe(100);
+    expect(
+      envRadarConfig({ RADAR_ALERT_DAILY_CAP: "-3" } as unknown as NodeJS.ProcessEnv)
+        .alertDailyCap
+    ).toBe(30);
+    expect(
+      envRadarConfig({ RADAR_ALERT_DAILY_CAP: "abc" } as unknown as NodeJS.ProcessEnv)
+        .alertDailyCap
+    ).toBe(30);
   });
 
   it("RADAR_TELEGRAM_TARGETS vẫn là fallback env cho telegramTargets", () => {

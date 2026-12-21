@@ -5,6 +5,7 @@ import { describe, expect, it, jest } from "@jest/globals";
 import { db } from "@/db";
 import { deliverTelegramMessage } from "@/lib/services/alert-delivery.service";
 import {
+  buildRadarAlertFailureText,
   DEFAULT_RADAR_ALERT_DAILY_CAP,
   RADAR_ALERT_OUTBOX_BACKOFF_SECONDS,
   RADAR_ALERT_OUTBOX_BATCH,
@@ -27,6 +28,12 @@ import {
 // không cần mạng và không phụ thuộc default timeout của alert-delivery.
 jest.mock("@/lib/services/alert-delivery.service", () => ({
   deliverTelegramMessage: jest.fn(),
+}));
+
+const mockRadarConfig = { alertDailyCap: 30, alertWebhookUrl: "https://hook.test/radar" };
+jest.mock("@/lib/settings/radar-config", () => ({
+  readRadarRuntimeConfig: jest.fn(async () => ({ config: mockRadarConfig })),
+  peekRadarRuntimeConfig: jest.fn(() => mockRadarConfig),
 }));
 
 jest.mock("@/db", () => {
@@ -62,7 +69,7 @@ function row(overrides: Partial<RadarOutboxRow> = {}): RadarOutboxRow {
 }
 
 interface Event {
-  type: "sent" | "retry" | "failed" | "suppressed" | "dedupe";
+  type: "sent" | "retry" | "failed" | "suppressed" | "dedupe" | "notify";
   id: number;
   attempts?: number;
   nextAt?: number;
@@ -103,12 +110,29 @@ function harness(
     releaseDedupe: jest.fn(async (alertKey: string) => {
       events.push({ type: "dedupe", id: 0, alertKey });
     }),
+    notifyFailure: jest.fn(async (target: RadarOutboxRow, attempts: number, error: string) => {
+      events.push({ type: "notify", id: target.id, attempts, error });
+    }),
   };
   return { deps, events };
 }
 
 describe("cap tin/ngày/kênh", () => {
-  it("mặc định 12, 0 = không giới hạn, giá trị hỏng dùng mặc định", () => {
+  it("text cảnh báo FAILED có alert, kênh, số lần, lỗi và giờ UTC+7", () => {
+    const text = buildRadarAlertFailureText(
+      row({ tier: "ACTIONABLE" }),
+      4,
+      "Telegram 429: Too Many Requests",
+      NOW
+    );
+    expect(text).toContain("Gửi thất bại");
+    expect(text).toContain("WIF|continuation|2026-11-23");
+    expect(text).toContain("4 lần");
+    expect(text).toContain("Telegram 429");
+    expect(text).toContain("UTC+7");
+  });
+
+  it("mặc định 30, 0 = không giới hạn, giá trị hỏng dùng mặc định", () => {
     expect(radarAlertDailyCap("")).toBe(DEFAULT_RADAR_ALERT_DAILY_CAP);
     expect(radarAlertDailyCap("0")).toBe(0);
     expect(radarAlertDailyCap("8")).toBe(8);
@@ -268,6 +292,24 @@ describe("lease claim phủ hết batch", () => {
 });
 
 describe("FAILED → gỡ dedupe để cohort sau báo lại", () => {
+  it("dòng chuyển FAILED gọi notifyFailure một lần; retry thì không", async () => {
+    const failed = harness({
+      rows: [row({ attempts: 3, tier: "ACTIONABLE" })],
+      send: { ok: false, error: "Telegram 429: Too Many Requests" },
+    });
+    await drainRadarAlertOutbox({ now: NOW, deps: failed.deps });
+    expect(failed.events).toContainEqual({
+      type: "notify",
+      id: 1,
+      attempts: 4,
+      error: "Telegram 429: Too Many Requests",
+    });
+
+    const retried = harness({ send: { ok: false, error: "fetch failed" } });
+    await drainRadarAlertOutbox({ now: NOW, deps: retried.deps });
+    expect(retried.events.some((event) => event.type === "notify")).toBe(false);
+  });
+
   it("lần thứ 4 thất bại và không còn kênh active → gỡ dedupe đúng alertKey", async () => {
     const { deps, events } = harness({
       rows: [row({ attempts: 3 })],
@@ -375,6 +417,40 @@ describe("cluster alert đi qua outbox", () => {
   });
 });
 
+describe("cảnh báo FAILED qua Telegram admin", () => {
+  it("productionDeps.notifyFailure gửi tới từng chat trong TELEGRAM_ADMIN_CHAT_IDS", async () => {
+    process.env.TELEGRAM_BOT_TOKEN = "test-token";
+    process.env.TELEGRAM_ADMIN_CHAT_IDS = "393504616, 111";
+    try {
+      const deliver = jest.mocked(deliverTelegramMessage);
+      deliver.mockClear();
+      deliver.mockResolvedValue({ ok: true, status: 200 });
+
+      await productionDeps().notifyFailure?.(
+        row({ tier: "ACTIONABLE" }),
+        4,
+        "Telegram 429: Too Many Requests",
+        NOW
+      );
+
+      expect(deliver).toHaveBeenCalledTimes(2);
+      expect(deliver).toHaveBeenCalledWith(
+        expect.objectContaining({
+          token: "test-token",
+          chatId: "393504616",
+          timeoutMs: RADAR_OUTBOX_SEND_TIMEOUT_MS,
+        })
+      );
+      const text = String((deliver.mock.calls[0][0] as { text?: string }).text);
+      expect(text).toContain("Gửi thất bại");
+      expect(text).toContain("UTC+7");
+    } finally {
+      delete process.env.TELEGRAM_BOT_TOKEN;
+      delete process.env.TELEGRAM_ADMIN_CHAT_IDS;
+    }
+  });
+});
+
 describe("enqueue hồi sinh dòng FAILED", () => {
   it("upsert chỉ đổi FAILED thành PENDING với payload mới, không đụng dòng còn sống", async () => {
     const mocked = db as unknown as {
@@ -414,6 +490,15 @@ describe("enqueue hồi sinh dòng FAILED", () => {
 });
 
 describe("cap áp khi drain", () => {
+  let warnSpy: jest.SpiedFunction<typeof console.warn>;
+  beforeEach(() => {
+    mockRadarConfig.alertDailyCap = 30;
+    warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    warnSpy.mockRestore();
+  });
+
   it("kênh đã đủ cap/ngày → SUPPRESSED, không gọi kênh gửi", async () => {
     const { deps, events } = harness({ sentToday: 12 });
 
@@ -422,6 +507,48 @@ describe("cap áp khi drain", () => {
     expect(result).toEqual({ due: 1, sent: 0, retried: 0, failed: 0, suppressed: 1 });
     expect(deps.send as unknown as jest.Mock).not.toHaveBeenCalled();
     expect(events[0]).toMatchObject({ type: "suppressed" });
+    // Có log cảnh báo khi cap chặn để vận hành thấy ngay trong log job.
+    expect(String(warnSpy.mock.calls[0]?.[0])).toContain("Cap ngày 12");
+  });
+
+  it("cap đọc từ radar.config (Admin) khi không truyền options.cap", async () => {
+    mockRadarConfig.alertDailyCap = 3;
+    const { deps, events } = harness({ sentToday: 3 });
+
+    const result = await drainRadarAlertOutbox({ now: NOW, deps });
+
+    expect(result).toEqual({ due: 1, sent: 0, retried: 0, failed: 0, suppressed: 1 });
+    expect(events[0]).toMatchObject({
+      type: "suppressed",
+      error: "daily cap 3 reached for telegram:-100:42",
+    });
+  });
+
+  it("tổ hợp cap + digest + URGENT: digest ACTIONABLE bị SUPPRESSED, URGENT vẫn SENT", async () => {
+    const { deps, events } = harness({
+      sentToday: 12,
+      rows: [
+        row({ id: 1, alertKey: "USDT|continuation|2026-11-23", tier: "URGENT" }),
+        row({
+          id: 2,
+          alertKey: "digest|2026-11-23T08:00|telegram:-100:42",
+          tier: "ACTIONABLE",
+          payload: { html: "<b>RADAR DIGEST</b>" },
+        }),
+      ],
+    });
+
+    const result = await drainRadarAlertOutbox({ now: NOW, deps, cap: 12 });
+
+    expect(result).toEqual({ due: 2, sent: 1, retried: 0, failed: 0, suppressed: 1 });
+    expect(events).toEqual([
+      { type: "sent", id: 1, attempts: 1 },
+      {
+        type: "suppressed",
+        id: 2,
+        error: "daily cap 12 reached for telegram:-100:42",
+      },
+    ]);
   });
 
   it("cap 0 = không giới hạn: vẫn gửi dù đã gửi nhiều", async () => {

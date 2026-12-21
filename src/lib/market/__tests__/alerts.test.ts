@@ -1215,6 +1215,63 @@ describe("dispatchRadarAlerts — lane fast chỉ gửi URGENT", () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it("R4+R5: digest bỏ symbol đang quiet nhưng vẫn gộp symbol khác; URGENT giữ realtime", async () => {
+    process.env.RADAR_ALERT_DIGEST = "1";
+    jest.mocked(peekRadarRuntimeConfig).mockReturnValue({
+      ...fastRuntime,
+      telegramTargets: [
+        { chatId: "-100777", label: "all", tiers: ["URGENT", "ACTIONABLE", "WATCH"] },
+      ],
+    } as unknown as RadarRuntimeConfig);
+    const watchTelegramRow = row({
+      symbol: "WAT",
+      pair: "WATUSDT",
+      score: 68,
+      entryQuality: 45,
+      impulseAgeHours: 10,
+      spotLed: true,
+      chaseRisk: false,
+    });
+    const now = Date.now();
+    const readQuiet = jest.fn(async () => [
+      { key: "quiet|ACT", at: new Date(now - 5 * 60_000).toISOString(), symbol: "ACT" },
+    ]);
+    const writeQuiet = jest.fn(async () => undefined);
+    const fetchSpy = jest
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue({ ok: true, status: 200 } as Response);
+    try {
+      await dispatchRadarAlerts([urgentRow, actionableRow, watchTelegramRow], market, {
+        quiet: { readQuiet, writeQuiet },
+      });
+
+      const deliveries = jest.mocked(enqueueRadarOutbox).mock.calls[0][0];
+      const digest = deliveries.filter((d) => d.alertKey.startsWith("digest|"));
+      expect(digest).toHaveLength(1);
+      const html = String((digest[0].payload as { html?: string }).html);
+      expect(html).toContain("$WAT");
+      expect(html).not.toContain("$ACT");
+      expect(html).toContain("1 tín hiệu");
+      expect(digest[0].tier).toBe("WATCH");
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      // ACT vẫn đi webhook digest (webhook không bị quiet); WAT vào Telegram digest.
+      const webhookBody = String((fetchSpy.mock.calls[0][1] as RequestInit).body);
+      expect(webhookBody).toContain("$ACT");
+      expect(
+        deliveries.some(
+          (d) => d.channel === "telegram" && d.alertKey.startsWith("ACT|")
+        )
+      ).toBe(false);
+      expect(
+        deliveries.some(
+          (d) => d.channel === "telegram" && d.alertKey.startsWith("URG|")
+        )
+      ).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });
 
 describe("R4 quiet window + R5 digest builder", () => {

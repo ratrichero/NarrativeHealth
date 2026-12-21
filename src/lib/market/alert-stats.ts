@@ -106,6 +106,68 @@ function isoOrNull(value: unknown): string | null {
   return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
 
+export interface RadarOutboxRecentRow {
+  id: number;
+  alertKey: string;
+  channel: string;
+  targetKey: string;
+  tier: string | null;
+  status: string;
+  attempts: number;
+  lastError: string | null;
+  createdAt: string | null;
+  sentAt: string | null;
+}
+
+export interface RadarDailyUsageRow {
+  targetKey: string;
+  cappedSent: number;
+  urgentSent: number;
+}
+
+/** Dòng outbox gần nhất (mới → cũ) để Admin thấy alert bị chặn/lỗi và lý do. */
+export async function readRecentRadarOutbox(limit = 50): Promise<RadarOutboxRecentRow[]> {
+  const take = Math.min(200, Math.max(1, Math.floor(limit)));
+  const result = await db.execute(sql`
+    SELECT id, alert_key, channel, target_key, tier, status, attempts,
+           last_error, created_at, sent_at
+    FROM radar_alert_outbox
+    ORDER BY created_at DESC, id DESC
+    LIMIT ${take}
+  `);
+  return rowsOf(result).map((row) => ({
+    id: Number(row.id),
+    alertKey: String(row.alert_key ?? ""),
+    channel: String(row.channel ?? ""),
+    targetKey: String(row.target_key ?? ""),
+    tier: typeof row.tier === "string" ? row.tier : null,
+    status: String(row.status ?? ""),
+    attempts: Number(row.attempts ?? 0),
+    lastError: typeof row.last_error === "string" ? row.last_error : null,
+    createdAt: isoOrNull(row.created_at),
+    sentAt: isoOrNull(row.sent_at),
+  }));
+}
+
+/** Mức dùng cap hôm nay theo kênh đích (SENT; URGENT tách riêng, không vào cap). */
+export async function readRadarAlertDailyUsage(): Promise<RadarDailyUsageRow[]> {
+  const result = await db.execute(sql`
+    SELECT target_key,
+           count(*) FILTER (WHERE tier IS NULL OR tier <> 'URGENT')::int AS capped_sent,
+           count(*) FILTER (WHERE tier = 'URGENT')::int AS urgent_sent
+    FROM radar_alert_outbox
+    WHERE status = 'SENT'
+      AND sent_at >= date_trunc('day', now())
+    GROUP BY target_key
+    ORDER BY target_key
+  `);
+  return rowsOf(result).map((row) => ({
+    targetKey: String(row.target_key ?? ""),
+    cappedSent: Number(row.capped_sent ?? 0),
+    urgentSent: Number(row.urgent_sent ?? 0),
+  }));
+}
+
 /** Đọc cửa sổ `windowDays` ngày gần nhất từ outbox (join bias log). */
 export async function readRadarAlertStats(windowDays = 7): Promise<RadarAlertStats> {
   const days = Math.min(90, Math.max(1, Math.floor(windowDays)));

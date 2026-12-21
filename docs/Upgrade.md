@@ -1,5 +1,39 @@
 # Tóm tắt Nâng cấp & Thay đổi
 
+## Radar Giai đoạn 2 (tiếp) — vận hành alert: cap trong Admin, nhìn thấy outbox, nhãn UTC+7 (2026-12-20)
+
+- **Nhãn giờ UTC+7 trên cảnh báo Telegram (`alerts.ts`):** footer của cả 4 mẫu tin HTML
+  (row, digest, state, cluster) đổi từ `ICT` sang `UTC+7` (ví dụ `Cập nhật 17:45 UTC+7 · không
+  phải khuyến nghị đầu tư.`). Hàm nội bộ `ictClock` đổi tên thành `vnClock`; nội dung giờ
+  không đổi (vẫn `Asia/Ho_Chi_Minh`). Kỳ vọng trong `alerts.test.ts` cập nhật theo.
+- **Nhãn giờ UI radar:** trang `/radar` hiện `cập nhật HH:MM:SS UTC+7` với `timeZone:
+  "Asia/Ho_Chi_Minh"` cố định (không còn theo múi giờ trình duyệt); Admin → Radar & Catalyst
+  “Lần lưu cuối” cũng theo UTC+7.
+- **Cap ngày trong Admin (`radar-config.ts`, `alert-outbox.ts`):** thêm field `alertDailyCap`
+  (env fallback `RADAR_ALERT_DAILY_CAP`, mặc định 30, 0 = không giới hạn, 0–100) vào nhóm
+  Alert. Khi drain, `drainRadarAlertOutbox` đọc cap từ `radar.config` (DB > env) thay vì chỉ
+  env; Admin → Radar & Catalyst hiện mức dùng hôm nay của từng kênh cạnh field này.
+  Mặc định nâng từ 12 lên 30 (2026-12-20) — field chưa lưu trong DB sẽ nhận 30 ngay sau deploy.
+- **Nhìn thấy alert bị chặn (`alert-stats.ts`, `/api/admin/radar/alert-stats`,
+  `RadarAlertQualityCard`):** endpoint trả thêm `dailyCap`, `usage` (SENT hôm nay theo kênh,
+  tách URGENT khỏi cap) và `recent` (50 dòng outbox gần nhất: giờ UTC+7, tier, trạng thái,
+  số lần thử, kênh/đích, `lastError`). Card “Chất lượng alert” hiện cap + mức dùng và bảng
+  “Outbox gần đây · trạng thái và lý do” để thấy ngay vì sao tin bị `SUPPRESSED`/`FAILED`.
+  Khi cap chặn một dòng, drain ghi thêm `console.warn` `[RADAR-ALERT] Cap ngày … đã đạt`.
+- **Cảnh báo khi gửi thất bại (`alert-outbox.ts`):** retry/backoff cũ giữ nguyên (30s → 2m →
+  10m, tôn trọng `retry_after` khi Telegram 429, tối đa 4 lần rồi FAILED). Khi dòng chuyển
+  FAILED, drain gọi `notifyFailure` — gửi Telegram DM tới từng chat trong
+  `TELEGRAM_ADMIN_CHAT_IDS` (nội dung `buildRadarAlertFailureText`: alert key, kênh/đích,
+  tier, số lần thử, lỗi, giờ UTC+7). Thiếu token/danh sách admin thì bỏ qua im lặng; lỗi gửi
+  cảnh báo không làm hỏng lượt drain.
+- **Misfire grace cho job cron (`scheduler.py`):** thêm `CRON_MISFIRE_GRACE_SECONDS = 300`
+  cho `daily_refresh`, `movers_cron`, `snapshot_anchor` và nhánh daily của `p3_execution_loop`
+  để event loop bận không làm mất cả ngày. Job interval vẫn dùng grace tròn theo nhịp như trên.
+- **Test tổ hợp:** `alerts.test.ts` thêm case quiet + digest (symbol quiet bị loại khỏi digest,
+  symbol khác vẫn gộp, URGENT realtime); `alert-outbox.test.ts` thêm case cap đọc từ
+  `radar.config`, tổ hợp cap + digest + URGENT, cảnh báo FAILED và text cảnh báo;
+  `radar-config.test.ts` thêm case `alertDailyCap`; `test_scheduler_misfire.py` thêm case cron.
+
 ## Radar Giai đoạn 2 (tiếp) — digest Telegram R5 + quiet window theo symbol R4 (2026-12-19)
 
 - **R4 — quiet window dùng chung theo symbol (`alerts.ts`, `radar-config.ts`):** lưu mốc
@@ -619,7 +653,7 @@ dedupe cũng chỉ ghi khi gửi thành công. P2 đảo thứ tự thành **enq
   `drainRadarAlertOutbox()` gửi dòng tới hạn, backoff **30s → 2m → 10m**, tối đa **4 lần** rồi
   `FAILED`; khi Telegram trả **429** thì dùng `parameters.retry_after` (kẹp 1 giờ) làm
   `next_attempt_at` thay vì backoff thường. Lỗi mạng/throw cũng đi đường retry, không làm hỏng lượt.
-- **Cap tin/ngày/kênh**: `RADAR_ALERT_DAILY_CAP` (mặc định 12, 0 = không giới hạn), đếm dòng `SENT`
+- **Cap tin/ngày/kênh**: `RADAR_ALERT_DAILY_CAP` (mặc định 30, 0 = không giới hạn), đếm dòng `SENT`
   theo `target_key` trong ngày; kênh đã đủ cap thì dòng chuyển   `SUPPRESSED`, không gọi kênh gửi. Cap áp riêng cho từng chat/topic và cho webhook.
 - **Không gửi trùng khi hai worker chạy cùng lúc**: claim dùng
   `UPDATE ... WHERE id IN (SELECT ... FOR UPDATE SKIP LOCKED)` và lease 60s qua `next_attempt_at`.

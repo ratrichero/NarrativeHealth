@@ -44,6 +44,8 @@ export interface RadarRuntimeConfig {
   alertMinConfirmations: number;
   /** R4: quiet window theo symbol dùng chung giữa các họ alert Telegram (phút). */
   alertQuietWindowMinutes: number;
+  /** Cap tin/ngày/kênh cho ACTIONABLE/WATCH (0 = không giới hạn, URGENT miễn). */
+  alertDailyCap: number;
   // Catalyst (RADAR-06)
   catalystTriggerVolumeZ: number;
   catalystTriggerVolumeRatio: number;
@@ -215,6 +217,16 @@ export const RADAR_CONFIG_FIELDS: RadarConfigField[] = [
     type: "int",
     min: 0,
     max: 1440,
+  },
+  {
+    key: "alertDailyCap",
+    env: "RADAR_ALERT_DAILY_CAP",
+    label: "Cap tin/ngày/kênh",
+    hint: "Số tin tối đa mỗi kênh đích mỗi ngày cho ACTIONABLE/WATCH. URGENT có ngân sách riêng, không bị cap chặn. 0 = không giới hạn; tin vượt cap ghi SUPPRESSED trong outbox.",
+    group: "alert",
+    type: "int",
+    min: 0,
+    max: 100,
   },
   {
     key: "alertMinConfirmations",
@@ -403,6 +415,7 @@ export function envRadarConfig(env: NodeJS.ProcessEnv = process.env): RadarRunti
       1440,
       Math.floor(num("RADAR_ALERT_QUIET_WINDOW_MINUTES", 60))
     ),
+    alertDailyCap: Math.min(100, Math.floor(num("RADAR_ALERT_DAILY_CAP", 30))),
     catalystTriggerVolumeZ: num("CATALYST_TRIGGER_VOLUME_Z", 2),
     catalystTriggerVolumeRatio: num("CATALYST_TRIGGER_VOLUME_RATIO", 2.2),
     catalystTriggerAbsChangePct: num("CATALYST_TRIGGER_ABS_CHANGE_PCT", 10),

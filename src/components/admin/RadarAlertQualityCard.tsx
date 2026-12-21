@@ -2,7 +2,8 @@
 
 // R6 — bảng "chất lượng alert" cho admin: đọc GET /api/admin/radar/alert-stats
 // (sent/failed/suppressed theo tier 7 ngày + precision alert Telegram đã gửi
-// 30 ngày + coverage sent/linked). Chỉ đọc, không có nút ghi.
+// 30 ngày + coverage sent/linked + cap ngày/mức dùng + outbox gần đây kèm lý do
+// SUPPRESSED/FAILED). Chỉ đọc, không có nút ghi.
 
 import { useQuery } from "@tanstack/react-query";
 import { Gauge, Loader2 } from "lucide-react";
@@ -33,16 +34,55 @@ interface CoverageRow {
   linked: number;
 }
 
+interface OutboxUsageRow {
+  targetKey: string;
+  cappedSent: number;
+  urgentSent: number;
+}
+
+interface RecentOutboxRow {
+  id: number;
+  alertKey: string;
+  channel: string;
+  targetKey: string;
+  tier: string | null;
+  status: string;
+  attempts: number;
+  lastError: string | null;
+  createdAt: string | null;
+  sentAt: string | null;
+}
+
 interface AlertStatsPayload {
   windowDays: number;
   byTier: TierStat[];
   deliverySamples: number;
   deliveryP95Seconds: number | null;
+  dailyCap?: number;
+  usage?: OutboxUsageRow[];
+  recent?: RecentOutboxRow[];
   precision: {
     windowDays: number;
     cells: PrecisionCell[];
     coverage: CoverageRow[];
   } | null;
+}
+
+function fmtTimeUtc7(iso: string | null): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return "—";
+  return `${date.toLocaleString("vi-VN", {
+    hour12: false,
+    timeZone: "Asia/Ho_Chi_Minh",
+  })} UTC+7`;
+}
+
+function statusClass(status: string): string {
+  if (status === "SENT") return "text-emerald-300";
+  if (status === "FAILED") return "text-rose-300";
+  if (status === "SUPPRESSED") return "text-amber-300";
+  return "text-slate-300";
 }
 
 function fmtPct(value: number | null): string {
@@ -92,7 +132,31 @@ export function RadarAlertQualityCard() {
               Outbox {data.windowDays} ngày · p95 gửi{" "}
               {data.deliveryP95Seconds === null ? "—" : `${data.deliveryP95Seconds}s`}
             </h4>
-            {data.byTier.length === 0 ? (
+            <p className="mt-1 text-[11px] text-slate-400">
+              Cap ngày:{" "}
+              <span className="font-semibold tabular-nums text-slate-200">
+                {data.dailyCap === undefined
+                  ? "—"
+                  : data.dailyCap === 0
+                    ? "không giới hạn"
+                    : `${data.dailyCap} tin/kênh`}
+              </span>{" "}
+              {Array.isArray(data.usage) && data.usage.length > 0
+                ? `· hôm nay: ${data.usage
+                    .map(
+                      (u) =>
+                        `${u.targetKey} ${u.cappedSent}${
+                          data.dailyCap && data.dailyCap > 0 ? `/${data.dailyCap}` : ""
+                        }`
+                    )
+                    .join(" · ")}${
+                    data.usage.some((u) => u.urgentSent > 0)
+                      ? " (URGENT tính riêng, không vào cap)"
+                      : ""
+                  }`
+                : "· hôm nay chưa gửi tin nào"}
+            </p>
+            {(Array.isArray(data.byTier) ? data.byTier : []).length === 0 ? (
               <p className="mt-1 text-xs text-slate-500">Chưa có alert nào trong cửa sổ.</p>
             ) : (
               <div className="mt-1 overflow-x-auto">
@@ -107,7 +171,7 @@ export function RadarAlertQualityCard() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/70">
-                    {data.byTier.map((row) => (
+                    {(Array.isArray(data.byTier) ? data.byTier : []).map((row) => (
                       <tr key={row.tier} className="text-slate-300">
                         <td className="py-1.5 pr-3 font-medium text-slate-200">{row.tier}</td>
                         <td className="py-1.5 pr-3 text-right tabular-nums">{row.sent}</td>
@@ -124,11 +188,54 @@ export function RadarAlertQualityCard() {
 
           <div>
             <h4 className="text-xs font-semibold text-slate-200">
+              Outbox gần đây · trạng thái và lý do
+            </h4>
+            {!Array.isArray(data.recent) || data.recent.length === 0 ? (
+              <p className="mt-1 text-xs text-slate-500">Chưa có dòng outbox nào.</p>
+            ) : (
+              <div className="mt-1 overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="text-[10px] uppercase tracking-wide text-slate-500">
+                      <th className="py-1.5 pr-3 font-medium">Tạo</th>
+                      <th className="py-1.5 pr-3 font-medium">Tier</th>
+                      <th className="py-1.5 pr-3 font-medium">Trạng thái</th>
+                      <th className="py-1.5 pr-3 font-medium">Kênh / đích</th>
+                      <th className="py-1.5 font-medium">Lý do</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70">
+                    {data.recent.map((row) => (
+                      <tr key={row.id} className="text-slate-300">
+                        <td className="py-1.5 pr-3 whitespace-nowrap tabular-nums">
+                          {fmtTimeUtc7(row.createdAt)}
+                        </td>
+                        <td className="py-1.5 pr-3">{row.tier ?? "—"}</td>
+                        <td className={`py-1.5 pr-3 font-medium ${statusClass(row.status)}`}>
+                          {row.status}
+                          {row.attempts > 0 ? ` (${row.attempts})` : ""}
+                        </td>
+                        <td className="py-1.5 pr-3">
+                          {row.channel} · {row.targetKey}
+                        </td>
+                        <td className="py-1.5 text-[11px] text-slate-400">
+                          {row.lastError ?? "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div>
+            <h4 className="text-xs font-semibold text-slate-200">
               Precision Telegram đã gửi · {data.precision?.windowDays ?? 30} ngày
             </h4>
             {!data.precision ? (
               <p className="mt-1 text-xs text-slate-500">Chưa đọc được precision.</p>
-            ) : data.precision.cells.length === 0 ? (
+            ) : !Array.isArray(data.precision.cells) || data.precision.cells.length === 0 ? (
               <p className="mt-1 text-xs text-slate-500">
                 Chưa có alert nào đã gửi và có outcome để đo.
               </p>

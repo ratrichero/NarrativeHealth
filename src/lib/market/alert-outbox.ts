@@ -14,7 +14,7 @@
 import { sql } from "drizzle-orm";
 import { db } from "@/db";
 import { radarAlertOutbox } from "@/db/schema";
-import { peekRadarRuntimeConfig } from "@/lib/settings/radar-config";
+import { peekRadarRuntimeConfig, readRadarRuntimeConfig } from "@/lib/settings/radar-config";
 import { safeFetch } from "@/lib/net/safe-fetch";
 import {
   deliverTelegramMessage,
@@ -29,7 +29,7 @@ export const RADAR_CLUSTER_ALERTS_SENT_KEY = "radar.alerts.clusters.sent";
 /** Key app_settings chứa dedupe alert trạng thái (vô hiệu/vùng entry/bỏ lỡ). */
 export const RADAR_STATE_ALERTS_SENT_KEY = "radar.alerts.invalidations.sent";
 /** Số tin tối đa/kênh/ngày; 0 = không giới hạn. */
-export const DEFAULT_RADAR_ALERT_DAILY_CAP = 12;
+export const DEFAULT_RADAR_ALERT_DAILY_CAP = 30;
 /** Số lần thử tối đa trước khi chuyển FAILED (lần đầu + 3 lần retry). */
 export const RADAR_ALERT_OUTBOX_MAX_ATTEMPTS = 4;
 /** Chờ sau lần lỗi thứ 1, 2, 3 (giây). Lần 4 → FAILED. */
@@ -105,6 +105,13 @@ export interface RadarOutboxDeps {
   hasActiveDeliveries?: (alertKey: string) => Promise<boolean>;
   /** Gỡ dedupe `radar.alerts.sent` để cohort sau được báo lại. */
   releaseDedupe?: (alertKey: string) => Promise<void>;
+  /** Cảnh báo vận hành khi dòng chuyển FAILED (Telegram DM admin). */
+  notifyFailure?: (
+    row: RadarOutboxRow,
+    attempts: number,
+    error: string,
+    now: number
+  ) => Promise<void>;
 }
 
 export interface RadarOutboxDrainResult {
@@ -126,7 +133,7 @@ export interface RadarOutboxStatus {
   lastError: string | null;
 }
 
-/** Cap tin/ngày/kênh từ env; thiếu/hỏng → mặc định 12; 0 = không giới hạn. */
+/** Cap tin/ngày/kênh từ env; thiếu/hỏng → mặc định 30; 0 = không giới hạn. */
 export function radarAlertDailyCap(raw: string | undefined = process.env[RADAR_ALERT_DAILY_CAP_ENV]): number {
   if (raw === undefined || raw.trim() === "") return DEFAULT_RADAR_ALERT_DAILY_CAP;
   const value = Number(raw);
@@ -136,6 +143,34 @@ export function radarAlertDailyCap(raw: string | undefined = process.env[RADAR_A
 
 export function isOverDailyCap(sentToday: number, cap: number): boolean {
   return cap > 0 && sentToday >= cap;
+}
+
+/** Nội dung cảnh báo vận hành khi một dòng outbox chuyển FAILED. */
+export function buildRadarAlertFailureText(
+  row: RadarOutboxRow,
+  attempts: number,
+  error: string,
+  now: number
+): string {
+  const at = new Date(now)
+    .toLocaleString("vi-VN", { hour12: false, timeZone: "Asia/Ho_Chi_Minh" });
+  return [
+    "⚠️ [Radar alert] Gửi thất bại",
+    `Sau ${attempts} lần thử · ${at} UTC+7`,
+    `Alert: ${row.alertKey}`,
+    `Kênh: ${row.channel} · đích: ${row.targetKey}${row.tier ? ` · tier ${row.tier}` : ""}`,
+    `Lỗi: ${error}`,
+  ].join("\n");
+}
+
+/** Cap hiệu lực: DB/Admin (radar.config) > env > mặc định 30. */
+async function readAlertDailyCap(): Promise<number> {
+  try {
+    const { config } = await readRadarRuntimeConfig();
+    return config.alertDailyCap;
+  } catch {
+    return radarAlertDailyCap();
+  }
 }
 
 /**
@@ -354,6 +389,25 @@ export function productionDeps(): RadarOutboxDeps {
       return Number(rowsOf(result)[0]?.active ?? 0) > 0;
     },
 
+    notifyFailure: async (row, attempts, error, now) => {
+      const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
+      if (!token) return;
+      const admins = (process.env.TELEGRAM_ADMIN_CHAT_IDS ?? "")
+        .split(/[\s,]+/)
+        .map((id) => id.trim())
+        .filter((id) => /^-?\d{1,20}$/.test(id));
+      if (admins.length === 0) return;
+      const text = buildRadarAlertFailureText(row, attempts, error, now);
+      for (const chatId of admins) {
+        await deliverTelegramMessage({
+          token,
+          chatId,
+          text,
+          timeoutMs: RADAR_OUTBOX_SEND_TIMEOUT_MS,
+        });
+      }
+    },
+
     // Dedupe được ghi ngay khi enqueue, nên alert FAILED hết retry sẽ bị chặn
     // 7 ngày. Gỡ đúng entry `key = alertKey` để lượt cohort sau chọn lại; dòng
     // FAILED còn lại được enqueue hồi sinh thành PENDING.
@@ -389,7 +443,7 @@ export async function drainRadarAlertOutbox(
 ): Promise<RadarOutboxDrainResult> {
   const now = options.now ?? Date.now();
   const deps: RadarOutboxDeps = { ...productionDeps(), ...options.deps };
-  const cap = options.cap ?? radarAlertDailyCap();
+  const cap = options.cap ?? (await readAlertDailyCap());
   const limit = options.limit ?? RADAR_ALERT_OUTBOX_BATCH;
   const rows = await deps.claimDue(now, limit, radarOutboxLeaseMs(limit));
   const result: RadarOutboxDrainResult = {
@@ -403,12 +457,16 @@ export async function drainRadarAlertOutbox(
   for (const row of rows) {
     // Cap theo kênh đích: kênh công khai và group trả phí có hạn mức riêng.
     // URGENT có ngân sách riêng — không bị cap chặn và không chiếm slot của
-    // ACTIONABLE/WATCH (countSentToday bỏ dòng URGENT), nên 12 slot không bị
+    // ACTIONABLE/WATCH (countSentToday bỏ dòng URGENT), nên slot cap không bị
     // lấp bằng tin yếu. Claim cũng xếp URGENT lên đầu batch.
     if (
       row.tier !== "URGENT" &&
       isOverDailyCap(await deps.countSentToday(row.targetKey, now), cap)
     ) {
+      console.warn(
+        `[RADAR-ALERT] Cap ngày ${cap} đã đạt cho ${row.targetKey} — bỏ alert ` +
+          `${row.alertKey} (id=${row.id}, tier=${row.tier ?? "?"})`
+      );
       await deps.markSuppressed(row.id, `daily cap ${cap} reached for ${row.targetKey}`);
       result.suppressed += 1;
       continue;
@@ -441,6 +499,16 @@ export async function drainRadarAlertOutbox(
           console.warn(
             "[RADAR-ALERT] Không gỡ được dedupe sau FAILED:",
             errorText(releaseError)
+          );
+        }
+      }
+      if (deps.notifyFailure) {
+        try {
+          await deps.notifyFailure(row, attempts, error, now);
+        } catch (notifyError) {
+          console.warn(
+            "[RADAR-ALERT] Không gửi được cảnh báo FAILED:",
+            errorText(notifyError)
           );
         }
       }
