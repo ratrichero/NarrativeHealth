@@ -18,6 +18,13 @@ export const dynamic = "force-dynamic";
 // (`rate_limits`) so a restart or a second instance does not reset it.
 const RATE_LIMIT = 20;
 const RATE_WINDOW_MS = 60_000;
+// CHAT-NEWID: request không có cookie hợp lệ sẽ bị cấp id mới, nên kẻ xấu có
+// thể xoá cookie mỗi lần gửi để có bucket rate/quota mới. Chặn thêm bằng hai
+// bucket dùng chung chỉ áp cho request chưa có cookie: người dùng thật nhận
+// cookie ngay ở response đầu và không chạm bucket này lần sau.
+const NEW_CLIENT_RATE_LIMIT = 10;
+const NEW_CLIENT_DAILY_LIMIT = 300;
+const DAY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export async function POST(req: NextRequest) {
   // CHAT-ID: signed cookie identifies anonymous clients when there is no
@@ -51,6 +58,22 @@ export async function POST(req: NextRequest) {
   // reset the limit.
   const clientIp = clientIpFromHeaders(req.headers);
   const clientKey = clientIp !== "unknown" ? `ip:${clientIp}` : `cookie:${clientId.id}`;
+
+  if (clientId.setCookie) {
+    const [freshRate, freshQuota] = await Promise.all([
+      consumeRateLimit("chat:newclient:rate", NEW_CLIENT_RATE_LIMIT, RATE_WINDOW_MS),
+      consumeRateLimit("chat:newclient:daily", NEW_CLIENT_DAILY_LIMIT, DAY_WINDOW_MS),
+    ]);
+    if (!freshRate.allowed || !freshQuota.allowed) {
+      const retryAfterSec = Math.max(1, freshRate.retryAfterSec, freshQuota.retryAfterSec);
+      const res = NextResponse.json(
+        { success: false, error: "Hệ thống đang nhận quá nhiều phiên chat mới. Vui lòng thử lại sau." },
+        { status: 429, headers: { "retry-after": String(retryAfterSec) } }
+      );
+      return withCookie(res);
+    }
+  }
+
   const rate = await consumeRateLimit(`chat:rate:${clientKey}`, RATE_LIMIT, RATE_WINDOW_MS);
   if (!rate.allowed) {
     const res = NextResponse.json(

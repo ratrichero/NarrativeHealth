@@ -66,6 +66,21 @@ class Settings(BaseSettings):
     # SCHEDULER_MOVERS_TOKEN). Để trống = không gửi header (giữ hành vi cũ).
     scheduler_movers_token: str = ""
 
+    # REFRESH-CLEANUP: job dọn scheduler_logs treo + bảng cũ
+    # (POST /api/refresh/cleanup). Dùng chung scheduler_refresh_token.
+    # 0/false = tắt job.
+    scheduler_cleanup_enabled: bool = True
+    scheduler_cleanup_minutes: int = 360  # mỗi 6 giờ
+    scheduler_cleanup_timeout: int = 120
+
+    # ALERT-06-SCHED: đồng bộ unlock (collector → event_risks) mỗi ngày qua
+    # POST /api/events/sync-unlocks. Trước đây chỉ admin bấm tay nên dữ liệu cũ
+    # trôi hết, catalyst đọc 0 fact liên tục. Dùng chung SCHEDULER_CATALYST_TOKEN.
+    scheduler_unlock_sync_enabled: bool = True
+    scheduler_unlock_sync_hour: int = 6
+    scheduler_unlock_sync_minute: int = 15
+    scheduler_unlock_sync_timeout: int = 120
+
     # SNAPSHOT-02: chốt bản chụp track record của ngày vừa đóng
     # (POST /api/track-record/snapshots). Chạy hằng ngày, mặc định 07:10 ICT —
     # sau lượt refresh 07:00 để settlement của ngày hôm qua đã xong. Endpoint

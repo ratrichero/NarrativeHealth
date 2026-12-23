@@ -1,4 +1,9 @@
-import { SlidingWindowLimiter, clientIpFromHeaders } from "@/lib/market/rate-limit";
+import {
+  SlidingWindowLimiter,
+  checkTrackRecordRate,
+  clientIpFromHeaders,
+  trackRecordLimiter,
+} from "@/lib/market/rate-limit";
 import { nextQuotaState } from "@/lib/market/brief-quota";
 
 describe("SlidingWindowLimiter", () => {
@@ -54,6 +59,31 @@ describe("clientIpFromHeaders", () => {
     process.env.RADAR_TRUST_XFF = "1";
     const headers = new Headers({ "x-forwarded-for": "9.9.9.9, 2.2.2.2" });
     expect(clientIpFromHeaders(headers)).toBe("2.2.2.2");
+  });
+});
+
+describe("checkTrackRecordRate", () => {
+  beforeEach(() => {
+    trackRecordLimiter.reset();
+  });
+
+  afterEach(() => {
+    delete process.env.TRUST_PROXY;
+    trackRecordLimiter.reset();
+  });
+
+  it("chưa có TRUST_PROXY thì bỏ kiểm theo IP, không dùng chung bucket unknown", () => {
+    expect(checkTrackRecordRate(new Headers())).toBeNull();
+    expect(checkTrackRecordRate(new Headers({ "x-real-ip": "1.1.1.1" }))).toBeNull();
+  });
+
+  it("có TRUST_PROXY thì tách bucket theo IP", () => {
+    process.env.TRUST_PROXY = "1";
+    const a = checkTrackRecordRate(new Headers({ "x-real-ip": "1.1.1.1" }));
+    const b = checkTrackRecordRate(new Headers({ "x-real-ip": "2.2.2.2" }));
+    expect(a?.allowed).toBe(true);
+    expect(b?.allowed).toBe(true);
+    expect(a?.remaining).toBe(b?.remaining);
   });
 });
 

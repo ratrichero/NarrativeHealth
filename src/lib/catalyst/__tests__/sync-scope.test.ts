@@ -14,6 +14,7 @@ import {
 import { fetchBinanceCatalog } from "@/lib/catalyst/binance-announcements";
 import { fetchRssFeed } from "@/lib/catalyst/rss";
 import { readUnlockFacts } from "@/lib/catalyst/unlocks";
+import { readUnlockSyncState } from "@/lib/catalyst/unlock-sync-state";
 import { upsertCatalystFacts } from "@/lib/catalyst/store";
 import type { CatalystFact } from "@/lib/catalyst/types";
 
@@ -39,6 +40,7 @@ jest.mock("@/lib/catalyst/rss", () => ({
   fetchRssFeed: jest.fn(),
 }));
 jest.mock("@/lib/catalyst/unlocks", () => ({ readUnlockFacts: jest.fn() }));
+jest.mock("@/lib/catalyst/unlock-sync-state", () => ({ readUnlockSyncState: jest.fn() }));
 jest.mock("@/lib/catalyst/store", () => ({
   upsertCatalystFacts: jest.fn(),
   purgeExpiredCatalysts: jest.fn(),
@@ -61,13 +63,15 @@ function fact(externalId: string): CatalystFact {
 const binanceMock = fetchBinanceCatalog as jest.Mock;
 const rssMock = fetchRssFeed as jest.Mock;
 const unlockMock = readUnlockFacts as jest.Mock;
+const unlockStateMock = readUnlockSyncState as jest.Mock;
 const upsertMock = upsertCatalystFacts as jest.Mock;
 
 beforeEach(() => {
   jest.clearAllMocks();
   binanceMock.mockResolvedValue([fact("binance:1")]);
   rssMock.mockResolvedValue([fact("rss:1")]);
-  unlockMock.mockResolvedValue({ facts: [fact("unlock:1")], skippedNoSource: 2 });
+  unlockMock.mockResolvedValue({ facts: [fact("unlock:1")], skippedNoSource: 2, windowRows: 3 });
+  unlockStateMock.mockResolvedValue(null);
   upsertMock.mockImplementation(async (facts: CatalystFact[]) => ({
     stored: facts.length,
     skipped: 0,
@@ -343,6 +347,51 @@ describe("syncCatalysts theo scope", () => {
     expect(binanceMock).not.toHaveBeenCalled();
     expect(rssMock).not.toHaveBeenCalled();
     expect(summary.sources[0]).toMatchObject({ fetched: 3, stored: 1, skipped: 2 });
+  });
+
+  it("unlocks: event_risks có dòng trong cửa sổ nhưng 0 fact → đánh dấu emptyWithData", async () => {
+    unlockMock.mockResolvedValue({ facts: [], skippedNoSource: 2, windowRows: 2 });
+    const { summary } = await run("unlocks");
+    expect(summary.sources[0]).toMatchObject({ fetched: 2, stored: 0, emptyWithData: true });
+  });
+
+  it("unlocks: bảng rỗng (0 dòng trong cửa sổ) không bị đánh dấu emptyWithData", async () => {
+    unlockMock.mockResolvedValue({ facts: [], skippedNoSource: 0, windowRows: 0 });
+    const { summary } = await run("unlocks");
+    expect(summary.sources[0]).toMatchObject({ fetched: 0, stored: 0 });
+    expect(summary.sources[0].emptyWithData).toBeUndefined();
+  });
+
+  it("unlocks: lần đồng bộ unlock gần nhất lỗi → gắn error cho nguồn unlock", async () => {
+    unlockStateMock.mockResolvedValue({
+      startedAt: "2026-11-17T00:00:00.000Z",
+      finishedAt: "2026-11-17T00:00:05.000Z",
+      configured: true,
+      fetched: 0,
+      matched: 0,
+      upserted: 0,
+      errors: ["Apify run ended FAILED"],
+      failed: true,
+    });
+    const { summary } = await run("unlocks");
+    expect(summary.sources[0].error).toContain("Apify run ended FAILED");
+    expect(summary.totals.failedSources).toBe(1);
+  });
+
+  it("unlocks: lỗi provider dự phòng khi đã có dữ liệu (failed=false) không gắn error", async () => {
+    unlockStateMock.mockResolvedValue({
+      startedAt: "2026-11-17T00:00:00.000Z",
+      finishedAt: "2026-11-17T00:00:05.000Z",
+      configured: true,
+      fetched: 4,
+      matched: 4,
+      upserted: 4,
+      errors: ["Apify run ended FAILED"],
+      failed: false,
+    });
+    const { summary } = await run("unlocks");
+    expect(summary.sources[0].error).toBeUndefined();
+    expect(summary.totals.failedSources).toBe(0);
   });
 
   it("all: 3 catalog + 4 RSS + unlock = 8 nguồn", async () => {

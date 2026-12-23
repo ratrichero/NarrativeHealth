@@ -29,6 +29,7 @@ import {
   type RadarOutboxDelivery,
 } from "@/lib/market/alert-outbox";
 import { readActiveRadarSubscribers, type RadarSubscriber } from "@/lib/radar/subscribers";
+import { safeFetch } from "@/lib/net/safe-fetch";
 import { alertDeliveryPolicy, type CohortMode } from "@/lib/market/fast-lane";
 import { readAlertPrecision, suppressedTelegramTiers } from "@/lib/market/alert-precision";
 import {
@@ -869,7 +870,7 @@ export async function dispatchRadarAlerts(
     if (url) {
       const texts = digestCandidates.map(({ row, facts }) => buildRadarAlertText(row, market, facts));
       try {
-        const response = await fetch(url, {
+        const response = await safeFetch(url, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({

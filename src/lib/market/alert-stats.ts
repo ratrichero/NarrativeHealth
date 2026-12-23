@@ -157,7 +157,7 @@ export async function readRadarAlertDailyUsage(): Promise<RadarDailyUsageRow[]> 
            count(*) FILTER (WHERE tier = 'URGENT')::int AS urgent_sent
     FROM radar_alert_outbox
     WHERE status = 'SENT'
-      AND sent_at >= date_trunc('day', now())
+      AND sent_at >= (date_trunc('day', now() AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh')
     GROUP BY target_key
     ORDER BY target_key
   `);

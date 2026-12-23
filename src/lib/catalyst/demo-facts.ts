@@ -119,6 +119,7 @@ export function demoCatalystSyncStatus(now = Date.now()): CatalystSyncStatus {
     stored,
     skipped: 0,
     emptyStreak: 0,
+    emptyWithData: false,
   });
 
   return {

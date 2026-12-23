@@ -143,6 +143,18 @@ export function rateLimitKey(headers: Headers, fallback?: string): string {
   return extra ? `anon:${extra}` : "unknown";
 }
 
+/**
+ * Rate limit cho track-record công khai. Khi chưa có IP tin cậy (TRUST_PROXY
+ * chưa bật) thì KHÔNG dùng chung bucket "unknown": một client sẽ chặn cả site.
+ * Bỏ lượt kiểm theo IP (payload đã có cache 60 giây nên tải DB thấp); bật
+ * TRUST_PROXY=1 sau proxy để giới hạn theo IP hoạt động lại.
+ */
+export function checkTrackRecordRate(headers: Headers): RateLimitResult | null {
+  const ip = trustedClientIp(headers);
+  if (!ip) return null;
+  return trackRecordLimiter.check(ip);
+}
+
 // Singleton cho từng route — module cache sống theo process.
 export const listLimiter = new SlidingWindowLimiter(listLimitPerMinute(), 60_000);
 export const briefIpLimiter = new SlidingWindowLimiter(briefLimitPerHour(), 3_600_000);

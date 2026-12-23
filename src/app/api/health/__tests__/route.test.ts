@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
+import { NextRequest } from "next/server";
 
 jest.mock("@/db", () => ({
   db: { execute: jest.fn(async () => ({ rows: [{ ok: 1 }] })) },
@@ -75,24 +76,46 @@ const configSnapshot = (overrides: Record<string, unknown> = {}) =>
     ...overrides,
   }) as unknown as Awaited<ReturnType<typeof readRadarRuntimeConfig>>;
 
+const TOKEN = "health-test-token";
+
+function authed(): Promise<Response> {
+  return GET(
+    new NextRequest("http://localhost/api/health", {
+      headers: { "x-scheduler-token": TOKEN },
+    })
+  );
+}
+
 describe("GET /api/health — trạng thái RADAR_TELEGRAM_TARGETS", () => {
   const original = process.env.RADAR_TELEGRAM_TARGETS;
+  const originalToken = process.env.SCHEDULER_REFRESH_TOKEN;
 
   beforeEach(() => {
     delete process.env.RADAR_TELEGRAM_TARGETS;
+    process.env.SCHEDULER_REFRESH_TOKEN = TOKEN;
     readConfigMock.mockResolvedValue(configSnapshot());
   });
 
   afterEach(() => {
     if (original === undefined) delete process.env.RADAR_TELEGRAM_TARGETS;
     else process.env.RADAR_TELEGRAM_TARGETS = original;
+    if (originalToken === undefined) delete process.env.SCHEDULER_REFRESH_TOKEN;
+    else process.env.SCHEDULER_REFRESH_TOKEN = originalToken;
+  });
+
+  it("public không có token chỉ nhận { ok: true }, không lộ chi tiết", async () => {
+    const response = await GET(new NextRequest("http://localhost/api/health"));
+    const body = (await response.json()) as Record<string, unknown>;
+
+    expect(response.status).toBe(200);
+    expect(body).toEqual({ ok: true });
   });
 
   it("env hợp lệ → status valid, đếm đúng số target", async () => {
     process.env.RADAR_TELEGRAM_TARGETS = JSON.stringify([
       { chatId: "-1006038857248", label: "public" },
     ]);
-    const response = await GET();
+    const response = await authed();
     const body = (await response.json()) as Body;
 
     expect(response.status).toBe(200);
@@ -108,7 +131,7 @@ describe("GET /api/health — trạng thái RADAR_TELEGRAM_TARGETS", () => {
 
   it("env có giá trị nhưng không có target hợp lệ → status invalid, có cảnh báo", async () => {
     process.env.RADAR_TELEGRAM_TARGETS = JSON.stringify([{ chatId: "-100...", label: "bad" }]);
-    const response = await GET();
+    const response = await authed();
     const body = (await response.json()) as Body;
 
     expect(body.radarTelegramTargets).toMatchObject({
@@ -126,7 +149,7 @@ describe("GET /api/health — trạng thái RADAR_TELEGRAM_TARGETS", () => {
       { chatId: "-1006038857248", label: "public" },
       { chatId: "-100...", label: "bad" },
     ]);
-    const response = await GET();
+    const response = await authed();
     const body = (await response.json()) as Body;
 
     expect(body.radarTelegramTargets).toMatchObject({
@@ -140,7 +163,7 @@ describe("GET /api/health — trạng thái RADAR_TELEGRAM_TARGETS", () => {
   });
 
   it("không đặt env → status unset", async () => {
-    const response = await GET();
+    const response = await authed();
     const body = (await response.json()) as Body;
 
     expect(body.radarTelegramTargets).toEqual({
@@ -160,7 +183,7 @@ describe("GET /api/health — trạng thái RADAR_TELEGRAM_TARGETS", () => {
         config: { telegramTargets: [{ chatId: "-1006038857248" }] },
       })
     );
-    const response = await GET();
+    const response = await authed();
     const body = (await response.json()) as Body;
 
     expect(body.radarConfig).toEqual({
@@ -180,7 +203,7 @@ describe("GET /api/health — trạng thái RADAR_TELEGRAM_TARGETS", () => {
         updatedAt: "2026-12-16T06:00:00.000Z",
       })
     );
-    const response = await GET();
+    const response = await authed();
     const body = (await response.json()) as Body;
 
     expect(body.radarTelegramTargets.status).toBe("unset");
@@ -198,7 +221,7 @@ describe("GET /api/health — trạng thái RADAR_TELEGRAM_TARGETS", () => {
     readConfigMock.mockResolvedValue(
       configSnapshot({ applied: ["telegramTargets"], updatedAt: "2026-12-16T06:00:00.000Z" })
     );
-    const response = await GET();
+    const response = await authed();
     const body = (await response.json()) as Body;
 
     expect(body.radarTelegramTargets.status).toBe("valid");
@@ -207,7 +230,7 @@ describe("GET /api/health — trạng thái RADAR_TELEGRAM_TARGETS", () => {
 
   it("không đọc được runtime config → checked false, health vẫn 200", async () => {
     readConfigMock.mockRejectedValue(new Error("db down"));
-    const response = await GET();
+    const response = await authed();
     const body = (await response.json()) as Body;
 
     expect(response.status).toBe(200);

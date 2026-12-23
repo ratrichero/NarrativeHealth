@@ -14,6 +14,7 @@ import { appSettings } from "@/db/schema";
 import { BINANCE_CATALOGS, fetchBinanceCatalog } from "./binance-announcements";
 import { RSS_FEEDS, fetchRssFeed } from "./rss";
 import { readUnlockFacts } from "./unlocks";
+import { readUnlockSyncState } from "./unlock-sync-state";
 import { purgeExpiredCatalysts, upsertCatalystFacts } from "./store";
 import { catalystStaleness, computeEmptyStreak, dispatchCatalystStaleAlerts } from "./health";
 import type { CatalystSourceState, CatalystSyncInfo } from "./types";
@@ -65,6 +66,8 @@ export interface CatalystSourceResult {
   error?: string;
   /** Số lượt liên tiếp fetch thành công nhưng 0 fact (RADAR-06-STALE). */
   emptyStreak?: number;
+  /** Adapter thấy dữ liệu trong cửa sổ nhưng đọc ra 0 fact (lỗi mapping/lọc). */
+  emptyWithData?: boolean;
 }
 
 export interface CatalystSyncSummary {
@@ -78,13 +81,24 @@ export interface CatalystSyncSummary {
 
 async function runSource(
   name: string,
-  load: () => Promise<{ fetched: number; skipped?: number; facts: Parameters<typeof upsertCatalystFacts>[0] }>
+  load: () => Promise<{
+    fetched: number;
+    skipped?: number;
+    facts: Parameters<typeof upsertCatalystFacts>[0];
+    emptyWithData?: boolean;
+  }>
 ): Promise<CatalystSourceResult> {
   try {
-    const { fetched, facts, skipped = 0 } = await load();
+    const { fetched, facts, skipped = 0, emptyWithData } = await load();
     const { stored, skipped: invalid } = await upsertCatalystFacts(facts);
     failureLogState.delete(name);
-    return { name, fetched, stored, skipped: skipped + invalid };
+    return {
+      name,
+      fetched,
+      stored,
+      skipped: skipped + invalid,
+      ...(emptyWithData ? { emptyWithData: true } : {}),
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const now = Date.now();
@@ -133,12 +147,26 @@ export async function syncCatalysts(
   }
 
   if (wants("unlocks")) {
-    results.push(
-      await runSource("unlocks.event_risks", async () => {
-        const { facts, skippedNoSource } = await readUnlockFacts(new Date(now));
-        return { fetched: facts.length + skippedNoSource, skipped: skippedNoSource, facts };
-      })
-    );
+    // UNLOCK-STALE: bảng event_risks rỗng/không có lịch là bình thường. Chỉ coi
+    // là lỗi khi lần đồng bộ unlock gần nhất báo lỗi, hoặc bảng có dữ liệu
+    // trong cửa sổ mà adapter đọc ra 0 fact (query/mapping hỏng).
+    const collector = await readUnlockSyncState();
+    const unlockResult = await runSource("unlocks.event_risks", async () => {
+      const { facts, skippedNoSource, windowRows } = await readUnlockFacts(new Date(now));
+      return {
+        fetched: facts.length + skippedNoSource,
+        skipped: skippedNoSource,
+        facts,
+        emptyWithData: (windowRows ?? 0) > 0 && facts.length === 0,
+      };
+    });
+    // Chỉ tính là lỗi đồng bộ khi collector đánh dấu `failed` (không lấy được
+    // dữ liệu từ provider nào, hoặc mọi bản ghi khớp đều ghi lỗi). Lỗi của
+    // provider dự phòng khi provider chính đã chạy được không báo STALE.
+    if (!unlockResult.error && collector?.failed) {
+      unlockResult.error = `unlock sync: ${collector.errors[0] ?? "failed"}`;
+    }
+    results.push(unlockResult);
   }
 
   // Chuỗi 0 fact cần trạng thái của lượt trước: đọc trước khi ghi lượt này.
@@ -307,6 +335,8 @@ export interface CatalystSourceStatus {
   error: string | null;
   /** Số lượt liên tiếp 0 fact; dùng để phát hiện feed chết âm thầm. */
   emptyStreak: number;
+  /** Có dòng trong cửa sổ nhưng adapter trả 0 fact (chỉ dùng cho unlocks). */
+  emptyWithData: boolean;
 }
 
 const SOURCE_SCOPE_ORDER: CatalystSyncScope[] = ["announcements", "news", "unlocks", "all"];
@@ -353,6 +383,7 @@ export function catalystSourceStatuses(status: CatalystSyncStatus | null): Catal
       failing: Boolean(source.error),
       error: source.error ?? null,
       emptyStreak: source.emptyStreak ?? 0,
+      emptyWithData: source.emptyWithData === true,
     }));
 }
 

@@ -89,7 +89,7 @@ jobs:
       - name: Import smoke
         run: python -c "import backend.main, backend.scheduler, backend.config"
       - name: Unit tests
-        run: python -m unittest backend.test_catalyst_schedule backend.test_snapshot_anchor
+        run: python -m unittest backend.test_catalyst_schedule backend.test_snapshot_anchor backend.test_scheduler_misfire backend.test_refresh_schedule backend.test_refresh_cleanup backend.test_unlock_sync backend.test_refresh_market_cap backend.test_resolver_readonly
 
   test:
     name: Jest (toàn repo)

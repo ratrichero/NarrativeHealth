@@ -14,15 +14,34 @@
 // Phần đọc/aggregate nằm ở `track-record-read.ts` để bản export CSV/JSON dùng
 // đúng cùng nguồn (không có hai bộ số khác nhau trên cùng một trang).
 
-import { NextResponse } from "next/server";
-import { readTrackRecord } from "@/lib/backtest/track-record-read";
+import { NextRequest, NextResponse } from "next/server";
+import { readTrackRecordCached } from "@/lib/backtest/track-record-cache";
+import {
+  checkTrackRecordRate,
+  rateLimitHeaders,
+} from "@/lib/market/rate-limit";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: NextRequest = new NextRequest("http://localhost/api/track-record")) {
+  const rate = checkTrackRecordRate(request.headers);
+  if (rate && !rate.allowed) {
+    return NextResponse.json(
+      { success: false, error: "Too many requests. Please try again shortly." },
+      { status: 429, headers: rateLimitHeaders(rate) }
+    );
+  }
   try {
-    const { payload } = await readTrackRecord();
-    return NextResponse.json({ success: true, data: payload });
+    const { payload } = await readTrackRecordCached();
+    return NextResponse.json(
+      { success: true, data: payload },
+      {
+        headers: {
+          ...(rate ? rateLimitHeaders(rate) : {}),
+          "cache-control": "public, max-age=30, stale-while-revalidate=60",
+        },
+      }
+    );
   } catch (error) {
     console.error("[GET /api/track-record]", error);
     return NextResponse.json(

@@ -1,6 +1,8 @@
 /**
  * ALERT-06 — Admin: sync token unlock events from the configured provider
- * (UNLOCK_DATA_URL) into event_risks. Optional; no-op without configuration.
+ * (Apify → UNLOCK_DATA_URL → no-op) into event_risks. Optional.
+ *
+ * Scheduler gọi định kỳ qua POST /api/events/sync-unlocks (cùng collector).
  */
 
 import { NextResponse } from "next/server";

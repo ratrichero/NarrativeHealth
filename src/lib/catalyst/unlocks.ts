@@ -1,6 +1,7 @@
 // RADAR-06 — unlock chỉ ĐỌC từ event_risks (nguồn đã có sẵn: Apify/UNLOCK_DATA_URL
-// qua /api/admin/events/sync-unlocks). Không ghi vào event_risks, không gọi Apify
-// trong V1 — owner chốt “tạm chỉ announcement”, nên lớp catalyst không tự chạy actor.
+// qua collector chạy job hằng ngày hoặc nút Admin). Không ghi vào event_risks,
+// không gọi Apify trong lớp catalyst — owner chốt “tạm chỉ announcement”, nên
+// lớp catalyst không tự chạy actor.
 // Fact nào thiếu sourceUrl thì bỏ (nguyên tắc: mọi fact phải có link nguồn).
 
 import { and, eq, gte, lte } from "drizzle-orm";
@@ -11,6 +12,8 @@ import type { CatalystFact } from "./types";
 export interface UnlockReadResult {
   facts: CatalystFact[];
   skippedNoSource: number;
+  /** Số dòng khớp bộ lọc (event_type/is_active/cửa sổ ngày/coin) trước khi lọc sourceUrl. */
+  windowRows: number;
 }
 
 export async function readUnlockFacts(
@@ -45,19 +48,25 @@ export async function readUnlockFacts(
 
   const facts: CatalystFact[] = [];
   let skippedNoSource = 0;
+  // Khử trùng theo externalId: nếu event_risks có 2 dòng trùng (coin+ngày),
+  // hai fact cùng externalId trong một chunk sẽ làm upsert ON CONFLICT lỗi.
+  const seen = new Set<string>();
 
   for (const row of rows) {
     if (!row.sourceUrl) {
       skippedNoSource += 1;
       continue;
     }
+    const externalId = `unlock:${row.symbol}:${row.eventDate}`.slice(0, 200);
+    if (seen.has(externalId)) continue;
+    seen.add(externalId);
     const published = row.createdAt instanceof Date && Number.isFinite(row.createdAt.getTime())
       ? row.createdAt
       : new Date(`${row.eventDate}T00:00:00Z`);
     facts.push({
       type: "UNLOCK",
       source: "EVENT_RISKS_UNLOCK",
-      externalId: `unlock:${row.symbol}:${row.eventDate}`.slice(0, 200),
+      externalId,
       title: row.title.slice(0, 300),
       sourceUrl: row.sourceUrl,
       symbols: [row.symbol.toUpperCase()],
@@ -68,5 +77,5 @@ export async function readUnlockFacts(
     });
   }
 
-  return { facts, skippedNoSource };
+  return { facts, skippedNoSource, windowRows: rows.length };
 }

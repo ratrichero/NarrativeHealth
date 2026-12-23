@@ -302,7 +302,7 @@ export function productionDeps(): RadarOutboxDeps {
         WHERE target_key = ${targetKey}
           AND status = 'SENT'
           AND (tier IS NULL OR tier <> 'URGENT')
-          AND sent_at >= date_trunc('day', ${new Date(now)}::timestamptz)
+          AND sent_at >= (date_trunc('day', ${new Date(now)}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh')
       `);
       return Number(rowsOf(result)[0]?.sent ?? 0);
     },
@@ -534,8 +534,8 @@ export async function readRadarAlertOutboxStatus(): Promise<RadarOutboxStatus> {
     SELECT
       count(*) FILTER (WHERE status = 'PENDING')::int AS pending,
       count(*) FILTER (WHERE status = 'FAILED')::int AS failed,
-      count(*) FILTER (WHERE status = 'SENT' AND sent_at >= date_trunc('day', now()))::int AS sent_today,
-      count(*) FILTER (WHERE status = 'SUPPRESSED' AND created_at >= date_trunc('day', now()))::int AS suppressed_today,
+      count(*) FILTER (WHERE status = 'SENT' AND sent_at >= (date_trunc('day', now() AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS sent_today,
+      count(*) FILTER (WHERE status = 'SUPPRESSED' AND created_at >= (date_trunc('day', now() AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS suppressed_today,
       min(next_attempt_at) FILTER (WHERE status = 'PENDING') AS oldest_pending,
       max(sent_at) AS last_sent,
       (SELECT last_error FROM radar_alert_outbox

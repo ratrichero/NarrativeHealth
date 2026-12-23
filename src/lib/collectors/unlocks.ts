@@ -17,12 +17,25 @@
  *         "expiresAt":  "2026-10-20"     // tùy chọn — hết hạn sau ngày event
  *       }
  *
- * Hai provider khả dụng (UNLOCK-01):
- *   1. Apify provider → chạy Apify actor foxlabs/token-unlocks-calendar
- *      (dữ liệu DefiLlama emissions, ~326 dự án; endpoint gốc đã 402 Pro nhưng
- *      Apify phục vụ lại dạng sạch). Ưu tiên khi cả hai được cấu hình.
- *      APIFY_UNLOCK_DAYS_AHEAD giới hạn cửa sổ nhìn trước (mặc định 45).
- *   2. UNLOCK_DATA_URL → endpoint JSON tự host / thủ công (mảng entries).
+ * Các provider khả dụng, chạy theo thứ tự ưu tiên:
+ *   1. DefiLlama emissions (miễn phí, không cần key) → đọc
+ *      https://defillama-datasets.llama.fi/emissions/{slug}. Tắt bằng
+ *      UNLOCK_DEFILLAMA_ENABLED=false. Chỉ fallback sang provider sau khi
+ *      không dự án nào của coin được DefiLlama phủ (slug 404).
+ *      UNLOCK_DEFILLAMA_SLUGS="CAKE=pancakeswap,THE=thena" để ghi đè slug;
+ *      có sẵn alias TON=ton, LISTA=lista-dao.
+ *   1b. Bù coin DefiLlama chưa phủ: PatternPlus (miễn phí, CC BY 4.0, phải
+ *      ghi "Data: PatternPlus"; tắt bằng UNLOCK_PATTERNPLUS_ENABLED=false) và
+ *      rule escrow XRP (ngày 1 hằng tháng, 1B XRP, nguồn on-chain).
+ *   2. Apify provider → chạy Apify actor foxlabs/token-unlocks-calendar
+ *      (cùng dữ liệu DefiLlama, ~326 dự án). Chỉ dùng khi có APIFY_TOKEN
+ *      và DefiLlama chưa phủ được coin nào.
+ *      APIFY_UNLOCK_DAYS_AHEAD giới hạn cửa sổ nhìn trước (mặc định 45),
+ *      dùng chung cho cả DefiLlama.
+ *   3. UNLOCK_DATA_URL → endpoint JSON tự host / thủ công (mảng entries).
+ *
+ * Bỏ qua khoản chỉ là incentives/farming (không phải unlock thật). Slug 404
+ * là "chưa được phủ", không phải lỗi — không đưa vào errors để tránh STALE giả.
  *
  * Upsert an toàn: event trùng (coin + eventDate + eventType='TOKEN_UNLOCK')
  * được cập nhật thay vì nhân đôi. Nếu symbol chưa có trong coins → bỏ qua và
@@ -31,7 +44,8 @@
 
 import { db } from "@/db";
 import { eventRisks, coins } from "@/db/schema";
-import { eq, and } from "drizzle-orm";
+import { eq, and, sql } from "drizzle-orm";
+import { recordUnlockSyncState } from "@/lib/catalyst/unlock-sync-state";
 
 export interface UnlockSyncSummary {
   configured: boolean;
@@ -182,7 +196,548 @@ async function fetchApifyUnlocks(errors: string[]): Promise<UnlockEntry[] | null
   }
 }
 
+// ─── Provider 0: DefiLlama emissions datasets (miễn phí) ───────────────
+
+interface DefiLlamaProtocol {
+  symbol?: string | null;
+  slug?: string;
+  name?: string;
+  gecko_id?: string | null;
+}
+
+interface DefiLlamaAllocation {
+  recipient?: string;
+  category?: string;
+  unlockType?: string;
+  amount?: number | string;
+}
+
+interface DefiLlamaUnlockEvent {
+  timestamp?: number;
+  cliffAllocations?: DefiLlamaAllocation[];
+  linearAllocations?: DefiLlamaAllocation[];
+}
+
+interface DefiLlamaSupplyMetrics {
+  maxSupply?: number;
+}
+
+export interface DefiLlamaDataset {
+  name?: string;
+  gecko_id?: string | null;
+  supplyMetrics?: DefiLlamaSupplyMetrics | null;
+  metadata?: {
+    incentivesOnly?: boolean;
+    supplyMetrics?: DefiLlamaSupplyMetrics | null;
+    unlockEvents?: DefiLlamaUnlockEvent[];
+  };
+}
+
+const DEFILLAMA_PROTOCOLS_URL = "https://api.llama.fi/protocols";
+const DEFILLAMA_DATASET_BASE = "https://defillama-datasets.llama.fi/emissions/";
+const DEFILLAMA_MAX_DATASET_FETCHES = 120;
+const DEFILLAMA_CONCURRENCY = 4;
+const DEFILLAMA_UA = "NarrativeHealth/1.0 (+unlock-collector)";
+const PATTERNPLUS_UNLOCKS_URL = "https://pattern.plus/api/v1/unlocks.json";
+const XRP_MAX_SUPPLY = 100_000_000_000;
+const XRP_ESCROW_MONTHLY = 1_000_000_000;
+
+// Alias slug đã xác minh (dataset 200, gecko_id khớp coin) nhưng không tự suy
+// ra được từ symbol/tên/coingeckoId. Env UNLOCK_DEFILLAMA_SLUGS vẫn ưu tiên hơn.
+const DEFILLAMA_BUILTIN_SLUGS: Record<string, string> = {
+  TON: "ton",
+  LISTA: "lista-dao",
+};
+
+function slugifyName(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+const SLUG_SUFFIX_RE =
+  /-(v\d+|amm|infinity|stableswap|options|perps|lending|dex|cdp|bridge|staking|liquid-staking|launchpool-staking|farms?|pools?|swap|earn|vaults?)$/;
+
+function stripSlugSuffixes(slug: string): string {
+  let out = slug;
+  for (let i = 0; i < 3; i++) {
+    const next = out.replace(SLUG_SUFFIX_RE, "");
+    if (next === out || !next) break;
+    out = next;
+  }
+  return out;
+}
+
+function parseSlugOverrides(raw: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const part of (raw ?? "").split(",")) {
+    const [sym, slug] = part.split("=").map((s) => s.trim());
+    if (!sym || !slug) continue;
+    out[sym.toUpperCase()] = slug.toLowerCase();
+  }
+  return out;
+}
+
+/** Sinh danh sách slug emissions ứng viên cho một coin (không gọi mạng). */
+export function defillamaSlugCandidates(
+  symbol: string,
+  name: string,
+  coingeckoId: string | null | undefined,
+  protocols: DefiLlamaProtocol[],
+  overrides: Record<string, string>
+): string[] {
+  const upper = symbol.trim().toUpperCase();
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const add = (value: string | null | undefined) => {
+    if (!value) return;
+    const slug = slugifyName(value);
+    if (!slug || seen.has(slug)) return;
+    seen.add(slug);
+    out.push(slug);
+  };
+
+  if (overrides[upper]) add(overrides[upper]);
+  if (DEFILLAMA_BUILTIN_SLUGS[upper]) add(DEFILLAMA_BUILTIN_SLUGS[upper]);
+
+  const coinNameSlug = slugifyName(name);
+  add(coinNameSlug);
+  add(stripSlugSuffixes(coinNameSlug));
+  if (coingeckoId) {
+    add(coingeckoId);
+    add(stripSlugSuffixes(slugifyName(coingeckoId)));
+  }
+
+  for (const protocol of protocols) {
+    if ((protocol.symbol ?? "").trim().toUpperCase() !== upper) continue;
+    const slug = slugifyName(protocol.slug ?? "");
+    add(slug);
+    add(stripSlugSuffixes(slug));
+    const nameSlug = slugifyName(protocol.name ?? "");
+    add(nameSlug);
+    add(stripSlugSuffixes(nameSlug));
+    if (protocol.gecko_id) {
+      add(protocol.gecko_id);
+      add(stripSlugSuffixes(slugifyName(protocol.gecko_id)));
+    }
+  }
+
+  return out.slice(0, 10);
+}
+
+function isIncentiveAllocation(allocation: DefiLlamaAllocation): boolean {
+  const category = (allocation.category ?? "").toLowerCase();
+  const recipient = allocation.recipient ?? "";
+  return category === "farming" || /incentive/i.test(recipient);
+}
+
+function formatTokenAmount(value: number): string {
+  return value.toLocaleString("en-US", { maximumFractionDigits: 2 });
+}
+
+/** Đổi một dataset DefiLlama thành các entry unlock trong cửa sổ ngày. */
+export function mapDefillamaDataset(
+  symbol: string,
+  dataset: DefiLlamaDataset,
+  now = new Date(),
+  daysAhead = 45
+): UnlockEntry[] {
+  const upper = symbol.trim().toUpperCase();
+  const meta = dataset.metadata ?? {};
+  if (meta.incentivesOnly === true) return [];
+  const events = Array.isArray(meta.unlockEvents) ? meta.unlockEvents : [];
+  if (events.length === 0) return [];
+
+  const maxSupplyRaw = dataset.supplyMetrics?.maxSupply ?? meta.supplyMetrics?.maxSupply;
+  const maxSupply =
+    typeof maxSupplyRaw === "number" && Number.isFinite(maxSupplyRaw) && maxSupplyRaw > 0
+      ? maxSupplyRaw
+      : null;
+
+  const nowSec = Math.floor(now.getTime() / 1000);
+  const todayStartSec = Math.floor(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) / 1000
+  );
+  const windowEndSec = nowSec + daysAhead * 86_400;
+
+  interface DayBucket {
+    total: number;
+    types: Set<string>;
+    recipients: string[];
+    recipientSeen: Set<string>;
+  }
+  const buckets = new Map<string, DayBucket>();
+
+  for (const event of events) {
+    const ts = event.timestamp;
+    if (typeof ts !== "number" || !Number.isFinite(ts)) continue;
+    if (ts < todayStartSec || ts > windowEndSec) continue;
+    const eventDate = new Date(ts * 1000).toISOString().slice(0, 10);
+
+    for (const allocation of [
+      ...(event.cliffAllocations ?? []),
+      ...(event.linearAllocations ?? []),
+    ]) {
+      if (isIncentiveAllocation(allocation)) continue;
+      const amount = Number(allocation.amount);
+      if (!Number.isFinite(amount) || amount <= 0) continue;
+
+      let bucket = buckets.get(eventDate);
+      if (!bucket) {
+        bucket = { total: 0, types: new Set(), recipients: [], recipientSeen: new Set() };
+        buckets.set(eventDate, bucket);
+      }
+      bucket.total += amount;
+      const type = (allocation.unlockType ?? "unlock").toLowerCase();
+      bucket.types.add(type);
+      const recipient = (allocation.recipient ?? allocation.category ?? "unspecified").trim();
+      if (recipient && !bucket.recipientSeen.has(recipient)) {
+        bucket.recipientSeen.add(recipient);
+        bucket.recipients.push(recipient);
+      }
+    }
+  }
+
+  const entries: UnlockEntry[] = [];
+  for (const [eventDate, bucket] of [...buckets.entries()].sort()) {
+    const pct = maxSupply !== null ? (bucket.total / maxSupply) * 100 : null;
+    const risk = riskFromPct(pct);
+    const types = [...bucket.types].sort().join("/") || "token";
+    const shownRecipients = bucket.recipients.slice(0, 5).join(", ");
+    const more = bucket.recipients.length > 5 ? ` +${bucket.recipients.length - 5}` : "";
+    const description = `${formatTokenAmount(bucket.total)} tokens${
+      pct !== null ? ` (${pct.toFixed(2)}% of max supply)` : ""
+    } → ${shownRecipients}${more} (DefiLlama emissions)`;
+
+    entries.push({
+      symbol: upper,
+      title: `${upper} ${types} unlock`.slice(0, 200),
+      eventDate,
+      riskLevel: risk.level,
+      riskScore: risk.score,
+      description: description.slice(0, 500),
+      sourceUrl: "https://defillama.com/unlocks",
+      expiresAt: new Date(new Date(`${eventDate}T00:00:00Z`).getTime() + 86_400_000)
+        .toISOString()
+        .slice(0, 10),
+    });
+  }
+
+  return entries;
+}
+
+async function mapLimit<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let cursor = 0;
+  const run = async () => {
+    while (cursor < items.length) {
+      const index = cursor++;
+      results[index] = await worker(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run));
+  return results;
+}
+
+function pushProviderError(errors: string[], message: string) {
+  if (errors.length < 10) errors.push(message);
+}
+
+interface DefillamaResult {
+  ok: boolean;
+  covered: number;
+  coveredSymbols: Set<string>;
+  entries: UnlockEntry[];
+}
+
+async function fetchDefillamaUnlocks(errors: string[]): Promise<DefillamaResult> {
+  try {
+    const tracked = await db
+      .select({ symbol: coins.symbol, name: coins.name, coingeckoId: coins.coingeckoId })
+      .from(coins);
+    if (tracked.length === 0) {
+      return { ok: true, covered: 0, coveredSymbols: new Set(), entries: [] };
+    }
+
+    const protocolsRes = await fetch(DEFILLAMA_PROTOCOLS_URL, {
+      headers: { Accept: "application/json", "User-Agent": DEFILLAMA_UA },
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!protocolsRes.ok) {
+      pushProviderError(errors, `DefiLlama protocols HTTP ${protocolsRes.status}`);
+      return { ok: false, covered: 0, coveredSymbols: new Set(), entries: [] };
+    }
+    const protocolsRaw = (await protocolsRes.json()) as unknown;
+    const protocols: DefiLlamaProtocol[] = Array.isArray(protocolsRaw)
+      ? (protocolsRaw as DefiLlamaProtocol[])
+      : [];
+
+    const overrides = parseSlugOverrides(process.env.UNLOCK_DEFILLAMA_SLUGS);
+    const daysAhead = Number(process.env.APIFY_UNLOCK_DAYS_AHEAD ?? 45) || 45;
+    const now = new Date();
+    let datasetFetches = 0;
+
+    const perCoin = await mapLimit(tracked, DEFILLAMA_CONCURRENCY, async (coin) => {
+      const candidates = defillamaSlugCandidates(
+        coin.symbol,
+        coin.name,
+        coin.coingeckoId,
+        protocols,
+        overrides
+      );
+      for (const slug of candidates) {
+        if (datasetFetches >= DEFILLAMA_MAX_DATASET_FETCHES) break;
+        datasetFetches += 1;
+        try {
+          const res = await fetch(`${DEFILLAMA_DATASET_BASE}${slug}`, {
+            headers: { Accept: "application/json", "User-Agent": DEFILLAMA_UA },
+            signal: AbortSignal.timeout(15000),
+          });
+          // 404 = DefiLlama chưa có lịch cho dự án này (không phải lỗi).
+          if (res.status === 404) continue;
+          if (!res.ok) {
+            pushProviderError(errors, `DefiLlama emissions/${slug} HTTP ${res.status}`);
+            break;
+          }
+          const dataset = (await res.json()) as DefiLlamaDataset;
+          // Tránh nhận nhầm dataset của dự án khác trùng ticker.
+          if (
+            dataset.gecko_id &&
+            coin.coingeckoId &&
+            dataset.gecko_id.toLowerCase() !== coin.coingeckoId.toLowerCase()
+          ) {
+            continue;
+          }
+          return {
+            covered: true,
+            entries: mapDefillamaDataset(coin.symbol, dataset, now, daysAhead),
+          };
+        } catch (error) {
+          pushProviderError(
+            errors,
+            `DefiLlama ${slug} failed: ${error instanceof Error ? error.message : "Unknown"}`
+          );
+          break;
+        }
+      }
+      return { covered: false, entries: [] as UnlockEntry[] };
+    });
+
+    const entries: UnlockEntry[] = [];
+    const coveredSymbols = new Set<string>();
+    tracked.forEach((coin, index) => {
+      const result = perCoin[index];
+      if (!result) return;
+      if (result.covered) coveredSymbols.add(coin.symbol.trim().toUpperCase());
+      entries.push(...result.entries);
+    });
+    return { ok: true, covered: coveredSymbols.size, coveredSymbols, entries };
+  } catch (error) {
+    pushProviderError(
+      errors,
+      `DefiLlama fetch failed: ${error instanceof Error ? error.message : "Unknown"}`
+    );
+    return { ok: false, covered: 0, coveredSymbols: new Set(), entries: [] };
+  }
+}
+
+// ─── Nguồn bù: PatternPlus (miễn phí) + rule escrow XRP (on-chain) ──────
+
+export interface PatternPlusRow {
+  date?: string;
+  token?: string;
+  symbol?: string;
+  name?: string;
+  amount?: number | string;
+  pct_total?: number | string;
+  pct_circulating?: number | string;
+  categories?: string[];
+  types?: string[];
+}
+
+interface TrackedCoin {
+  symbol: string;
+  name: string;
+  coingeckoId: string | null;
+}
+
+function normalizeMatchText(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+function patternPlusMatchesCoin(row: PatternPlusRow, coin: TrackedCoin): boolean {
+  if ((row.symbol ?? "").trim().toUpperCase() !== coin.symbol.trim().toUpperCase()) {
+    return false;
+  }
+  const rowName = normalizeMatchText(row.name ?? "");
+  const coinName = normalizeMatchText(coin.name);
+  if (rowName && coinName && rowName === coinName) return true;
+  const cg = normalizeMatchText(coin.coingeckoId ?? "");
+  const tokenSlug = normalizeMatchText(row.token ?? "");
+  return Boolean(cg && tokenSlug && tokenSlug.includes(cg));
+}
+
+/** Đổi các dòng PatternPlus (180 ngày) thành entry cho coin chưa được phủ. */
+export function mapPatternPlusRows(
+  rows: PatternPlusRow[],
+  tracked: TrackedCoin[],
+  coveredSymbols: Set<string>,
+  now = new Date(),
+  daysAhead = 45
+): UnlockEntry[] {
+  const nowSec = Math.floor(now.getTime() / 1000);
+  const todayStartSec = Math.floor(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) / 1000
+  );
+  const windowEndSec = nowSec + daysAhead * 86_400;
+  const missing = tracked.filter(
+    (coin) => !coveredSymbols.has(coin.symbol.trim().toUpperCase())
+  );
+  const entries: UnlockEntry[] = [];
+
+  for (const row of rows) {
+    const symbol = (row.symbol ?? "").trim().toUpperCase();
+    const dateRaw = typeof row.date === "string" ? row.date.trim().slice(0, 10) : "";
+    if (!symbol || !/^\d{4}-\d{2}-\d{2}$/.test(dateRaw)) continue;
+    const tsSec = Math.floor(Date.parse(`${dateRaw}T00:00:00Z`) / 1000);
+    if (!Number.isFinite(tsSec) || tsSec < todayStartSec || tsSec > windowEndSec) continue;
+
+    const coin = missing.find((item) => patternPlusMatchesCoin(row, item));
+    if (!coin) continue;
+
+    const amount = Number(row.amount);
+    if (!Number.isFinite(amount) || amount <= 0) continue;
+    const pctRaw = Number(row.pct_total ?? row.pct_circulating);
+    // PatternPlus trả tỉ lệ 0–1 (0.0176 = 1.76%).
+    const pct = Number.isFinite(pctRaw) && pctRaw > 0 ? pctRaw * 100 : null;
+    const risk = riskFromPct(pct);
+    const types = (row.types ?? []).map((t) => t.toLowerCase()).filter(Boolean);
+    const categories = (row.categories ?? []).map((c) => c.trim()).filter(Boolean);
+    const sourceToken = (row.token ?? symbol).trim();
+
+    entries.push({
+      symbol,
+      title: `${symbol} ${types.join("/") || "token"} unlock`.slice(0, 200),
+      eventDate: dateRaw,
+      riskLevel: risk.level,
+      riskScore: risk.score,
+      description: `${formatTokenAmount(amount)} tokens${
+        pct !== null ? ` (${pct.toFixed(2)}% of total supply)` : ""
+      } → ${categories.slice(0, 3).join(", ") || "unlock"} (Data: PatternPlus)`.slice(0, 500),
+      sourceUrl: `https://pattern.plus/token/${encodeURIComponent(sourceToken)}`,
+      expiresAt: new Date(tsSec * 1000 + 86_400_000).toISOString().slice(0, 10),
+    });
+  }
+  return entries;
+}
+
+/** Rule escrow Ripple: ngày 1 hằng tháng, 1B XRP (1% max supply). */
+export function buildXrpEscrowEntries(now = new Date(), daysAhead = 45): UnlockEntry[] {
+  const todayStr = now.toISOString().slice(0, 10);
+  const endStr = new Date(now.getTime() + daysAhead * 86_400_000).toISOString().slice(0, 10);
+  const entries: UnlockEntry[] = [];
+
+  let year = now.getUTCFullYear();
+  let month = now.getUTCMonth();
+  for (let i = 0; i < 24; i++) {
+    const dateStr = `${year}-${String(month + 1).padStart(2, "0")}-01`;
+    if (dateStr > endStr) break;
+    if (dateStr >= todayStr) {
+      const pct = (XRP_ESCROW_MONTHLY / XRP_MAX_SUPPLY) * 100;
+      const risk = riskFromPct(pct);
+      entries.push({
+        symbol: "XRP",
+        title: "XRP escrow unlock",
+        eventDate: dateStr,
+        riskLevel: risk.level,
+        riskScore: risk.score,
+        description:
+          "1,000,000,000 XRP mở khóa từ escrow Ripple ngày 1 hằng tháng " +
+          "(~300M ra khỏi escrow thực tế, 70% được khóa lại; nguồn on-chain XRP Ledger).",
+        sourceUrl: "https://xrp-insights.com/xrp-radar/escrow",
+        expiresAt: new Date(`${dateStr}T00:00:00Z`).getTime() + 86_400_000 > 0
+          ? new Date(new Date(`${dateStr}T00:00:00Z`).getTime() + 86_400_000)
+              .toISOString()
+              .slice(0, 10)
+          : dateStr,
+      });
+    }
+    month += 1;
+    if (month > 11) {
+      month = 0;
+      year += 1;
+    }
+  }
+  return entries;
+}
+
+async function fetchSupplementUnlocks(
+  coveredSymbols: Set<string>,
+  errors: string[]
+): Promise<UnlockEntry[]> {
+  const entries: UnlockEntry[] = [];
+  let tracked: TrackedCoin[];
+  try {
+    tracked = await db
+      .select({ symbol: coins.symbol, name: coins.name, coingeckoId: coins.coingeckoId })
+      .from(coins);
+  } catch (error) {
+    pushProviderError(
+      errors,
+      `Supplement coins query failed: ${error instanceof Error ? error.message : "Unknown"}`
+    );
+    return entries;
+  }
+  const missing = tracked.filter(
+    (coin) => !coveredSymbols.has(coin.symbol.trim().toUpperCase())
+  );
+  if (missing.length === 0) return entries;
+
+  const now = new Date();
+  const daysAhead = Number(process.env.APIFY_UNLOCK_DAYS_AHEAD ?? 45) || 45;
+  const ppSymbols = new Set<string>();
+
+  if (process.env.UNLOCK_PATTERNPLUS_ENABLED !== "false") {
+    try {
+      const res = await fetch(PATTERNPLUS_UNLOCKS_URL, {
+        headers: { Accept: "application/json", "User-Agent": DEFILLAMA_UA },
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!res.ok) {
+        pushProviderError(errors, `PatternPlus unlocks HTTP ${res.status}`);
+      } else {
+        const body = (await res.json()) as { data?: unknown };
+        const rows = Array.isArray(body?.data) ? (body.data as PatternPlusRow[]) : [];
+        const mapped = mapPatternPlusRows(rows, tracked, coveredSymbols, now, daysAhead);
+        for (const entry of mapped) {
+          if (entry.symbol) ppSymbols.add(entry.symbol.trim().toUpperCase());
+        }
+        entries.push(...mapped);
+      }
+    } catch (error) {
+      pushProviderError(
+        errors,
+        `PatternPlus unlock failed: ${error instanceof Error ? error.message : "Unknown"}`
+      );
+    }
+  }
+
+  // XRP: DefiLlama/PatternPlus không có lịch cliff; dùng rule escrow on-chain.
+  const hasXrp = missing.some((coin) => coin.symbol.trim().toUpperCase() === "XRP");
+  if (hasXrp && !ppSymbols.has("XRP")) {
+    entries.push(...buildXrpEscrowEntries(now, daysAhead));
+  }
+
+  return entries;
+}
+
 export async function syncTokenUnlocks(): Promise<UnlockSyncSummary> {
+  const startedAt = new Date().toISOString();
   const summary: UnlockSyncSummary = {
     configured: false,
     fetched: 0,
@@ -192,12 +747,66 @@ export async function syncTokenUnlocks(): Promise<UnlockSyncSummary> {
     errors: [],
   };
 
-  const apifyEntries = await fetchApifyUnlocks(summary.errors);
-  let entries: UnlockEntry[];
+  const ctx = { anyProviderOk: false };
+  try {
+    return await runSyncTokenUnlocks(summary, ctx);
+  } finally {
+    // Ghi kết quả (kể cả lỗi) để cảnh báo STALE của unlocks.event_risks biết
+    // lần đồng bộ gần nhất có lỗi hay không. Lỗi của provider dự phòng khi
+    // provider chính đã trả dữ liệu không tính là sync lỗi (chỉ log warning).
+    const failed =
+      summary.errors.length > 0 &&
+      (!ctx.anyProviderOk || (summary.matched > 0 && summary.upserted === 0));
+    await recordUnlockSyncState({
+      startedAt,
+      finishedAt: new Date().toISOString(),
+      configured: summary.configured,
+      fetched: summary.fetched,
+      matched: summary.matched,
+      upserted: summary.upserted,
+      errors: summary.errors,
+      failed,
+    });
+  }
+}
 
-  if (apifyEntries !== null) {
-    entries = apifyEntries;
-  } else {
+async function runSyncTokenUnlocks(
+  summary: UnlockSyncSummary,
+  ctx: { anyProviderOk: boolean }
+): Promise<UnlockSyncSummary> {
+  let entries: UnlockEntry[] | null = null;
+
+  // 1. DefiLlama (miễn phí). Chỉ dùng tiếp provider trả phí khi DefiLlama
+  //    không phủ được coin nào của mình.
+  let dlCoveredSymbols = new Set<string>();
+  if (process.env.UNLOCK_DEFILLAMA_ENABLED !== "false") {
+    const dl = await fetchDefillamaUnlocks(summary.errors);
+    if (dl.ok) {
+      ctx.anyProviderOk = true;
+      dlCoveredSymbols = dl.coveredSymbols;
+    }
+    if (dl.ok && dl.covered > 0) entries = dl.entries;
+  }
+
+  // 1b. Bù các coin DefiLlama chưa phủ (PatternPlus + rule escrow XRP).
+  //     Gộp vào entries của DefiLlama thay vì thay thế.
+  const supplement = await fetchSupplementUnlocks(dlCoveredSymbols, summary.errors);
+  if (supplement.length > 0) {
+    ctx.anyProviderOk = true;
+    entries = entries ? [...entries, ...supplement] : supplement;
+  }
+
+  // 2. Apify (trả phí, cùng dữ liệu DefiLlama).
+  if (entries === null) {
+    const apifyEntries = await fetchApifyUnlocks(summary.errors);
+    if (apifyEntries !== null) {
+      entries = apifyEntries;
+      ctx.anyProviderOk = true;
+    }
+  }
+
+  // 3. UNLOCK_DATA_URL (tự host / thủ công).
+  if (entries === null) {
     const url = process.env.UNLOCK_DATA_URL;
     if (!url) return summary;
     summary.configured = true;
@@ -215,6 +824,7 @@ export async function syncTokenUnlocks(): Promise<UnlockSyncSummary> {
       }
       const body = (await res.json()) as unknown;
       entries = Array.isArray(body) ? (body as UnlockEntry[]) : [];
+      ctx.anyProviderOk = true;
     } catch (error) {
       summary.errors.push(
         `Fetch failed: ${error instanceof Error ? error.message : "Unknown"}`
@@ -226,18 +836,30 @@ export async function syncTokenUnlocks(): Promise<UnlockSyncSummary> {
   summary.configured = true;
   summary.fetched = entries.length;
 
+  // Khử trùng theo (symbol, ngày): chạy job và bấm tay cùng lúc có thể tạo
+  // hai bản ghi event_risks trùng, và insert trùng externalId trong cùng một
+  // chunk làm upsert catalyst lỗi.
+  const seen = new Set<string>();
+
   for (const entry of entries) {
     const symbol = entry.symbol?.trim().toUpperCase();
-    if (!symbol || !entry.eventDate || !entry.title) {
+    const eventDate =
+      typeof entry.eventDate === "string" ? entry.eventDate.trim().slice(0, 10) : "";
+    if (!symbol || !eventDate || !entry.title) {
       summary.skipped.push({ symbol: symbol ?? "?", reason: "Missing symbol/title/eventDate" });
       continue;
     }
+    const dedupeKey = `${symbol}|${eventDate}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    entry.eventDate = eventDate;
 
     try {
       const [coin] = await db
         .select({ id: coins.id, symbol: coins.symbol })
         .from(coins)
-        .where(eq(coins.symbol, symbol))
+        // So không phân biệt hoa/thường (index unique là upper(symbol)).
+        .where(sql`upper(${coins.symbol}) = ${symbol}`)
         .limit(1);
       if (!coin) {
         summary.skipped.push({ symbol, reason: "Coin not tracked" });

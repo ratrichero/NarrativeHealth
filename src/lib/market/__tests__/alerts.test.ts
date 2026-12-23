@@ -106,6 +106,14 @@ jest.mock("@/lib/radar/subscribers", () => ({
   readActiveRadarSubscribers: jest.fn(async () => []),
 }));
 
+// Test hạ NODE_ENV=production để chạy dispatch; safeFetch thật sẽ resolve DNS
+// của host giả hook.test và từ chối (đúng hành vi production). Ở đây chỉ cần
+// kiểm tra digest gọi fetch với URL/payload đúng, nên cho safeFetch đi thẳng
+// xuống global fetch để spy bắt được.
+jest.mock("@/lib/net/safe-fetch", () => ({
+  safeFetch: (url: string, init?: RequestInit) => globalThis.fetch(url, init),
+}));
+
 jest.mock("@/lib/market/alert-outbox", () => ({
   RADAR_ALERTS_SENT_KEY: "radar.alerts.sent",
   RADAR_CLUSTER_ALERTS_SENT_KEY: "radar.alerts.clusters.sent",

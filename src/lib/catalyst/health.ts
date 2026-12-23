@@ -11,8 +11,9 @@
 // không còn được kỳ vọng tự chạy — nếu vẫn tính quá hạn thì mọi nguồn sẽ STALE
 // vĩnh viễn và spam webhook.
 //
-// Unlock đọc thẳng `event_risks`: nếu bảng còn dữ liệu nhưng adapter trả 0 liên
-// tiếp thì gần như chắc chắn là query/mapping hỏng, không phải "không có unlock".
+// Unlock đọc thẳng `event_risks`: bảng rỗng/không có lịch trong cửa sổ là bình
+// thường (nhiều token không có unlock). Chỉ báo STALE khi lần đồng bộ unlock
+// báo lỗi, hoặc khi bảng có dữ liệu trong cửa sổ mà adapter đọc ra 0 fact.
 //
 // Chỉ đọc trạng thái sync đã lưu — không gọi mạng. Cảnh báo dùng lại kênh alert
 // sẵn có (`dispatchCustomText` → ALERT_WEBHOOK_URL/Telegram/email), có cooldown
@@ -74,7 +75,7 @@ export function catalystSourceScope(name: string): CatalystSyncScope {
   return "all";
 }
 
-export type CatalystStaleReason = "overdue" | "zero_facts";
+export type CatalystStaleReason = "overdue" | "zero_facts" | "error";
 
 export interface CatalystSourceStaleness {
   name: string;
@@ -86,6 +87,8 @@ export interface CatalystSourceStaleness {
   /** Số phút vượt ngưỡng; null khi không áp ngưỡng (scope `all`). */
   minutesLate: number | null;
   expectedEveryMinutes: number | null;
+  /** Lỗi của lần chạy gần nhất (dùng cho lý do "error" của unlocks). */
+  error: string | null;
 }
 
 /**
@@ -121,10 +124,22 @@ export function catalystStaleness(
       staleAfter !== null && minutesSince !== null ? Math.max(0, Math.round(minutesSince - staleAfter)) : null;
 
     const reasons: CatalystStaleReason[] = [];
-    if (staleAfter !== null && (minutesSince === null || minutesSince > staleAfter)) reasons.push("overdue");
-    // Job tắt thì 0 fact là bình thường (không ai chạy), không phải feed chết.
-    if (scheduled && !source.failing && (source.emptyStreak ?? 0) >= CATALYST_STALE_ZERO_RUNS) {
-      reasons.push("zero_facts");
+    if (scope === "unlocks") {
+      // UNLOCK-STALE: không báo theo quá hạn hay 0 fact đơn thuần — token không
+      // có lịch unlock là chuyện bình thường. Chỉ báo khi đồng bộ unlock lỗi,
+      // hoặc event_risks có dữ liệu trong cửa sổ nhưng adapter đọc ra 0 fact.
+      if (scheduled) {
+        if (source.failing) reasons.push("error");
+        else if (source.emptyWithData) reasons.push("zero_facts");
+      }
+    } else {
+      if (staleAfter !== null && (minutesSince === null || minutesSince > staleAfter)) {
+        reasons.push("overdue");
+      }
+      // Job tắt thì 0 fact là bình thường (không ai chạy), không phải feed chết.
+      if (scheduled && !source.failing && (source.emptyStreak ?? 0) >= CATALYST_STALE_ZERO_RUNS) {
+        reasons.push("zero_facts");
+      }
     }
 
     return {
@@ -136,6 +151,7 @@ export function catalystStaleness(
       minutesSince,
       minutesLate,
       expectedEveryMinutes,
+      error: source.error ?? null,
     };
   });
 }
@@ -144,7 +160,16 @@ export function catalystStaleness(
 export function buildCatalystStaleMessage(stale: CatalystSourceStaleness[]): string {
   const lines = stale.map((row) => {
     const parts: string[] = [];
-    if (row.reasons.includes("zero_facts")) parts.push(`0 fact ${row.emptyStreak} lượt liền`);
+    if (row.reasons.includes("error")) {
+      parts.push(row.error ? `lỗi đồng bộ: ${row.error}` : "lỗi đồng bộ");
+    }
+    if (row.reasons.includes("zero_facts")) {
+      parts.push(
+        row.name === "unlocks.event_risks"
+          ? "event_risks có dữ liệu nhưng đọc ra 0 fact"
+          : `0 fact ${row.emptyStreak} lượt liền`
+      );
+    }
     if (row.reasons.includes("overdue")) {
       parts.push(
         row.minutesSince === null
@@ -161,7 +186,7 @@ export function buildCatalystStaleMessage(stale: CatalystSourceStaleness[]): str
     ...lines,
     "",
     "Kiểm tra: Admin → Analytics → Catalyst sync (cột Trạng thái + Lấy/Lưu).",
-    "Unlock đọc từ event_risks: 0 fact liên tiếp thường là query/mapping hỏng.",
+    "Unlock chỉ báo khi đồng bộ lỗi hoặc event_risks có dữ liệu nhưng đọc ra 0 fact.",
   ].join("\n");
 }
 

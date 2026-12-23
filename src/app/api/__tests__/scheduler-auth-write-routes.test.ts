@@ -57,6 +57,10 @@ jest.mock("@/lib/p3/execution-loop", () => ({
   runP3ExecutionLoop: jest.fn(),
 }));
 
+jest.mock("@/lib/collectors/unlocks", () => ({
+  syncTokenUnlocks: jest.fn(),
+}));
+
 import { db } from "@/db";
 import { runtimeGuardResponse } from "@/lib/env/route-guard";
 import {
@@ -68,6 +72,7 @@ import { POST as cleanupPOST } from "../refresh/cleanup/route";
 import { POST as coinPOST } from "../refresh/coin/[id]/route";
 import { POST as narrativePOST } from "../refresh/narrative/[id]/route";
 import { POST as catalystSyncPOST } from "../catalyst/sync/route";
+import { POST as eventsSyncUnlocksPOST } from "../events/sync-unlocks/route";
 import { POST as biasOutcomesPOST } from "../market/radar/bias-outcomes/route";
 import { POST as cohortPOST } from "../market/radar/cohort/route";
 import { POST as outboxPOST } from "../market/radar/outbox/route";
@@ -111,6 +116,12 @@ const ROUTES: Array<{
     tokenVar: SCHEDULER_CATALYST_TOKEN_VAR,
     url: "http://production.example.com/api/catalyst/sync",
     post: (request) => catalystSyncPOST(request),
+  },
+  {
+    name: "POST /api/events/sync-unlocks",
+    tokenVar: SCHEDULER_CATALYST_TOKEN_VAR,
+    url: "http://production.example.com/api/events/sync-unlocks",
+    post: (request) => eventsSyncUnlocksPOST(request),
   },
   {
     name: "POST /api/market/radar/bias-outcomes",

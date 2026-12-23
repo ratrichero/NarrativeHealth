@@ -59,6 +59,17 @@ RADAR_BIAS_OUTCOME_JOB_ID = "radar_bias_outcomes"
 # chỉ gửi dòng PENDING tới hạn.
 RADAR_OUTBOX_JOB_ID = "radar_alert_outbox"
 
+# REFRESH-CLEANUP: dọn scheduler_logs treo + bảng cũ qua Next.js.
+# Trước đây endpoint cleanup không có job nào gọi định kỳ.
+REFRESH_CLEANUP_JOB_ID = "refresh_cleanup"
+REFRESH_CLEANUP_ENDPOINT = "http://localhost:3000/api/refresh/cleanup"
+
+# ALERT-06-SCHED: đồng bộ unlock (collector Apify/UNLOCK_DATA_URL → event_risks)
+# mỗi ngày. Trước đây collector chỉ chạy khi admin bấm tay. Dùng chung
+# SCHEDULER_CATALYST_TOKEN với các job catalyst.
+UNLOCK_SYNC_JOB_ID = "unlock_sync"
+UNLOCK_SYNC_ENDPOINT = "http://localhost:3000/api/events/sync-unlocks"
+
 # SNAPSHOT-02: chốt bản chụp track record của ngày vừa đóng
 # (POST /api/track-record/snapshots) và in `head` ra log để neo. Chạy hằng
 # ngày sau lượt refresh (mặc định 07:10 ICT), là lớp dự phòng cho auto-snapshot
@@ -310,6 +321,53 @@ class DataRefreshScheduler:
         else:
             print("Movers scheduler disabled in config")
 
+        # REFRESH-CLEANUP: dọn dữ liệu cũ định kỳ. Lượt đầu sau 5 phút và
+        # mỗi `scheduler_cleanup_minutes` (mặc định 6 giờ). Chạy ở process
+        # FastAPI nên không cần cron ngoài.
+        cleanup_minutes = int(settings.scheduler_cleanup_minutes or 0)
+        if settings.scheduler_cleanup_enabled and cleanup_minutes > 0:
+            self.scheduler.add_job(
+                self._run_refresh_cleanup,
+                trigger='interval',
+                minutes=cleanup_minutes,
+                id=REFRESH_CLEANUP_JOB_ID,
+                name=f'Refresh cleanup every {cleanup_minutes}m',
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=interval_misfire_grace_time(minutes=cleanup_minutes),
+                next_run_time=datetime.now(self.vietnam_tz) + timedelta(minutes=5),
+                replace_existing=True,
+            )
+            print(f"Cleanup scheduler started - every {cleanup_minutes} minutes")
+        else:
+            print("Cleanup scheduler disabled in config")
+
+        # ALERT-06-SCHED: đồng bộ unlock hằng ngày (trước lượt refresh 07:00).
+        # Endpoint idempotent (upsert theo coin+ngày+TOKEN_UNLOCK); không cấu
+        # hình provider thì no-op, trả 200 configured=false.
+        if settings.scheduler_unlock_sync_enabled:
+            self.scheduler.add_job(
+                self._run_unlock_sync,
+                trigger=CronTrigger(
+                    hour=settings.scheduler_unlock_sync_hour,
+                    minute=settings.scheduler_unlock_sync_minute,
+                    timezone=self.vietnam_tz
+                ),
+                id=UNLOCK_SYNC_JOB_ID,
+                name='Daily Token Unlock Sync',
+                args=[],
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=CRON_MISFIRE_GRACE_SECONDS,
+                replace_existing=True
+            )
+            print(
+                "Unlock sync scheduler started - will run daily at "
+                f"{settings.scheduler_unlock_sync_hour:02d}:{settings.scheduler_unlock_sync_minute:02d} Vietnam time"
+            )
+        else:
+            print("Unlock sync scheduler disabled in config")
+
         # SNAPSHOT-02: chốt bản chụp ngày vừa đóng + log `head` để neo ra ngoài.
         # Đặt sau giờ refresh để settlement của hôm qua đã xong. Refresh 07:00 có
         # thể kéo dài tới 10 phút → 409 `settlement-pending`; job chờ rồi thử lại
@@ -439,7 +497,8 @@ class DataRefreshScheduler:
                 RADAR_COHORT_JOB_ID,
                 RADAR_BIAS_OUTCOME_JOB_ID,
                 RADAR_OUTBOX_JOB_ID,
-
+                REFRESH_CLEANUP_JOB_ID,
+                UNLOCK_SYNC_JOB_ID,
                 SNAPSHOT_ANCHOR_JOB_ID,
             ):
                 try:
@@ -825,6 +884,122 @@ class DataRefreshScheduler:
                 logger.error("Scheduled refresh failed: %s", error_message)
             else:
                 logger.info("Scheduled refresh completed in %ds: %s", duration, result_message)
+
+    async def _run_refresh_cleanup(self):
+        """Dọn scheduler_logs treo + bảng cũ qua POST /api/refresh/cleanup.
+
+        Auth: SCHEDULER_REFRESH_TOKEN (Next đọc cùng biến, route cleanup dùng
+        `authorizeSchedulerRequest` mặc định). Job idempotent, chạy trùng vô hại.
+        """
+        started_at = datetime.now(self.vietnam_tz)
+        timeout = max(30, settings.scheduler_cleanup_timeout)
+        error_message = None
+        result_message = None
+
+        try:
+            async with httpx.AsyncClient() as client:
+                headers = {}
+                token = (settings.scheduler_refresh_token or "").strip()
+                if token:
+                    headers["X-Scheduler-Token"] = token
+                else:
+                    logger.warning(
+                        "SCHEDULER_REFRESH_TOKEN chưa set — POST "
+                        "/api/refresh/cleanup sẽ bị Next từ chối 401."
+                    )
+                response = await client.post(
+                    REFRESH_CLEANUP_ENDPOINT,
+                    json={},
+                    headers=headers,
+                    timeout=timeout,
+                )
+                if response.status_code == 200:
+                    data = response.json().get('data', {}) or {}
+                    result_message = (
+                        f"cleanedCount={data.get('cleanedCount')} "
+                        f"pruned={data.get('pruned')}"
+                    )
+                    logger.info(
+                        "Refresh cleanup completed in %ds: %s",
+                        int((datetime.now(self.vietnam_tz) - started_at).total_seconds()),
+                        result_message,
+                    )
+                else:
+                    error_message = (
+                        f"Cleanup API returned status {response.status_code}: {response.text}"
+                    )
+        except ConnectError as e:
+            error_message = f"Cleanup API connection failed: {e}"
+        except TimeoutException as e:
+            error_message = f"Cleanup API timeout: {e}"
+        except Exception as e:  # noqa: BLE001 — job không được làm sập scheduler
+            error_message = f"Cleanup API error: {e}"
+
+        if error_message:
+            logger.error("Refresh cleanup failed: %s", error_message)
+            print(f"Refresh cleanup failed: {error_message}")
+
+    async def _run_unlock_sync(self):
+        """Đồng bộ unlock mỗi ngày qua POST /api/events/sync-unlocks.
+
+        Auth: SCHEDULER_CATALYST_TOKEN (Next đọc cùng biến). Lỗi provider nằm
+        trong `data.errors` (HTTP vẫn 200) — log warning để thấy, còn catalog
+        unlock lỗi thì cảnh báo STALE của catalyst sẽ báo.
+        """
+        started_at = datetime.now(self.vietnam_tz)
+        timeout = max(30, settings.scheduler_unlock_sync_timeout)
+        error_message = None
+        result_message = None
+
+        try:
+            async with httpx.AsyncClient() as client:
+                headers = {}
+                token = (settings.scheduler_catalyst_token or "").strip()
+                if token:
+                    headers["X-Scheduler-Token"] = token
+                else:
+                    logger.warning(
+                        "SCHEDULER_CATALYST_TOKEN chưa set — POST "
+                        "/api/events/sync-unlocks sẽ bị Next từ chối 401."
+                    )
+                response = await client.post(
+                    UNLOCK_SYNC_ENDPOINT,
+                    json={},
+                    headers=headers,
+                    timeout=timeout,
+                )
+                if response.status_code == 200:
+                    data = response.json().get('data', {}) or {}
+                    errors = data.get('errors') or []
+                    result_message = (
+                        f"configured={data.get('configured')} "
+                        f"fetched={data.get('fetched')} matched={data.get('matched')} "
+                        f"upserted={data.get('upserted')} errors={len(errors)}"
+                    )
+                    if errors:
+                        logger.warning(
+                            "Unlock sync có lỗi provider: %s", errors[:3]
+                        )
+                    else:
+                        logger.info(
+                            "Unlock sync completed in %ds: %s",
+                            int((datetime.now(self.vietnam_tz) - started_at).total_seconds()),
+                            result_message,
+                        )
+                else:
+                    error_message = (
+                        f"Unlock sync API returned status {response.status_code}: {response.text}"
+                    )
+        except ConnectError as e:
+            error_message = f"Unlock sync API connection failed: {e}"
+        except TimeoutException as e:
+            error_message = f"Unlock sync API timeout: {e}"
+        except Exception as e:  # noqa: BLE001 — job không được làm sập scheduler
+            error_message = f"Unlock sync API error: {e}"
+
+        if error_message:
+            logger.error("Unlock sync failed: %s", error_message)
+            print(f"Unlock sync failed: {error_message}")
 
     async def _run_movers_pipeline(self):
         """Run the daily Top Movers Square pipeline via the Next.js API."""

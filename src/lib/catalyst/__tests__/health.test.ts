@@ -23,6 +23,7 @@ function source(overrides: Partial<CatalystSourceStatus> & Pick<CatalystSourceSt
     failing: false,
     error: null,
     emptyStreak: 0,
+    emptyWithData: false,
     ...overrides,
   };
 }
@@ -60,8 +61,47 @@ describe("catalystStaleness", () => {
 
     expect(byName.get("rss.RSS_COINDESK")?.stale).toBe(false);
 
-    expect(byName.get("unlocks.event_risks")?.stale).toBe(true);
-    expect(byName.get("unlocks.event_risks")?.minutesLate).toBe(80);
+    // UNLOCK-STALE: quá hạn nhịp không còn là lý do báo của unlocks.
+    expect(byName.get("unlocks.event_risks")?.stale).toBe(false);
+    expect(byName.get("unlocks.event_risks")?.reasons).toEqual([]);
+  });
+
+  it("unlocks.event_risks: 0 fact đơn thuần (bảng rỗng/không có lịch) không báo STALE", () => {
+    const [row] = catalystStaleness(
+      [source({ name: "unlocks.event_risks", fetched: 0, emptyStreak: 50 })],
+      NOW,
+      THRESHOLDS
+    );
+    expect(row.stale).toBe(false);
+    expect(row.reasons).toEqual([]);
+  });
+
+  it("unlocks.event_risks: báo khi đồng bộ unlock lỗi", () => {
+    const [row] = catalystStaleness(
+      [
+        source({
+          name: "unlocks.event_risks",
+          fetched: 0,
+          failing: true,
+          error: "unlock sync: Apify run ended FAILED",
+        }),
+      ],
+      NOW,
+      THRESHOLDS
+    );
+    expect(row.stale).toBe(true);
+    expect(row.reasons).toEqual(["error"]);
+    expect(row.error).toContain("Apify");
+  });
+
+  it("unlocks.event_risks: báo khi event_risks có dữ liệu nhưng adapter đọc ra 0 fact", () => {
+    const [row] = catalystStaleness(
+      [source({ name: "unlocks.event_risks", fetched: 0, emptyWithData: true })],
+      NOW,
+      THRESHOLDS
+    );
+    expect(row.stale).toBe(true);
+    expect(row.reasons).toEqual(["zero_facts"]);
   });
 
   it("STALE khi 2 lượt liền 0 fact dù vừa chạy xong", () => {
@@ -90,7 +130,7 @@ describe("catalystStaleness", () => {
     const [row] = catalystStaleness(
       [
         source({
-          name: "unlocks.event_risks",
+          name: "rss.RSS_DECRYPT",
           fetched: 0,
           emptyStreak: 2,
           lastRunAt: new Date(NOW - 500 * MINUTE).toISOString(),
@@ -216,7 +256,7 @@ describe("buildCatalystStaleMessage", () => {
   it("gộp các nguồn STALE vào một message, nêu cả lý do và nhịp", () => {
     const rows = catalystStaleness(
       [
-        source({ name: "unlocks.event_risks", fetched: 0, emptyStreak: 2 }),
+        source({ name: "unlocks.event_risks", fetched: 0, emptyWithData: true }),
         source({ name: "binance.listing", lastRunAt: new Date(NOW - 25 * MINUTE).toISOString() }),
       ],
       NOW,
@@ -225,7 +265,9 @@ describe("buildCatalystStaleMessage", () => {
     const text = buildCatalystStaleMessage(rows.filter((row) => row.stale));
 
     expect(text).toContain("2 nguồn catalyst STALE");
-    expect(text).toContain("unlocks.event_risks [unlocks]: 0 fact 2 lượt liền");
+    expect(text).toContain(
+      "unlocks.event_risks [unlocks]: event_risks có dữ liệu nhưng đọc ra 0 fact"
+    );
     expect(text).toContain("quá hạn 15 phút");
     expect(text).toContain("Admin → Analytics → Catalyst sync");
   });

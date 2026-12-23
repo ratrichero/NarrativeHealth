@@ -1,3 +1,4 @@
+import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { sql } from "drizzle-orm";
 import {
@@ -15,22 +16,47 @@ import {
 } from "@/lib/market/alert-stats";
 import { readRadarTelegramTargetsEnvStatus } from "@/lib/settings/radar-telegram-targets";
 import { readRadarRuntimeConfig } from "@/lib/settings/radar-config";
+import { timingSafeEqual } from "node:crypto";
 
 export const dynamic = "force-dynamic";
 
 /**
  * GET /api/health — probe cho uptime monitor.
  *
- * `ok` chỉ phản ánh DB (như cũ). Thêm `scheduler`: lượt refresh/scheduler
- * COMPLETED gần nhất và có đang quá hạn không. Khi stalled, cảnh báo được đẩy
- * qua alert-delivery (cooldown `SCHEDULER_STALL_ALERT_COOLDOWN_HOURS`), nên
- * monitor chỉ cần ping endpoint này định kỳ.
+ * Public chỉ nhận `{ ok }` (DB sống hay không). Chi tiết vận hành (scheduler,
+ * outbox, thống kê alert, cấu hình Radar) chỉ trả khi có token scheduler hợp
+ * lệ — tránh lộ trạng thái nội bộ qua IP công khai và tránh mỗi lần ping công
+ * khai lại chạy nhiều truy vấn DB nặng.
  */
-export async function GET() {
+function tokensMatch(expected: string, got: string | null): boolean {
+  if (!got) return false;
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(got, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function canReadDetails(request: NextRequest): boolean {
+  const got = request.headers.get("x-scheduler-token");
+  for (const tokenVar of [
+    "SCHEDULER_REFRESH_TOKEN",
+    "SCHEDULER_CATALYST_TOKEN",
+    "SCHEDULER_MOVERS_TOKEN",
+  ]) {
+    const expected = process.env[tokenVar]?.trim();
+    if (expected && tokensMatch(expected, got)) return true;
+  }
+  return false;
+}
+
+export async function GET(request: NextRequest) {
   try {
     await db.execute(sql`select 1`);
   } catch {
-    return Response.json({ ok: false }, { status: 500 });
+    return NextResponse.json({ ok: false }, { status: 500 });
+  }
+
+  if (!canReadDetails(request)) {
+    return NextResponse.json({ ok: true }, { headers: { "cache-control": "no-store" } });
   }
 
   let scheduler: (SchedulerHeartbeatStatus & { checked: true }) | { checked: false } = {
@@ -114,7 +140,7 @@ export async function GET() {
     );
   }
 
-  return Response.json(
+  return NextResponse.json(
     { ok: true, scheduler, radar, radarTelegramTargets, radarConfig },
     { headers: { "cache-control": "no-store" } }
   );

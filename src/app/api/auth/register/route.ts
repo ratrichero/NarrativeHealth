@@ -19,6 +19,9 @@ import { logError } from "@/lib/obs/redact";
 
 export const dynamic = "force-dynamic";
 
+/** Trần chung cho đăng ký khi không xác định được IP (mỗi giờ). */
+const REGISTER_GLOBAL_LIMIT = 20;
+
 function isHttpsRequest(request: NextRequest): boolean {
   const proto =
     request.headers.get("x-forwarded-proto") ??
@@ -60,18 +63,29 @@ export async function POST(request: NextRequest) {
     // "unknown" cho phép một client khoá đăng ký của cả site. Bù lại bằng
     // bucket theo username — vẫn chặn spam lặp lại cùng một tên.
     const ip = trustedClientIp(request.headers);
-    const [ipLimit, userLimit] = await Promise.all([
+    // AUTH-RATE-GLOBAL: không có IP tin cậy thì bucket theo username không chặn
+    // được spam đổi tên liên tục. Thêm bucket chung cho đăng ký khi thiếu IP
+    // (giới hạn rộng để không khoá nhầm đăng ký thật).
+    const [ipLimit, globalLimit, userLimit] = await Promise.all([
       ip
         ? consumeRateLimit(`register:ip:${ip}`, REGISTER_IP_LIMIT, REGISTER_WINDOW_MS)
         : Promise.resolve(null),
+      ip
+        ? Promise.resolve(null)
+        : consumeRateLimit("register:global", REGISTER_GLOBAL_LIMIT, REGISTER_WINDOW_MS),
       consumeRateLimit(
         `register:user:${username.toLowerCase()}`,
         REGISTER_IP_LIMIT,
         REGISTER_WINDOW_MS
       ),
     ]);
-    if (!userLimit.allowed || (ipLimit && !ipLimit.allowed)) {
-      const retryAfterSec = Math.max(1, userLimit.retryAfterSec, ipLimit?.retryAfterSec ?? 0);
+    if (!userLimit.allowed || (ipLimit && !ipLimit.allowed) || (globalLimit && !globalLimit.allowed)) {
+      const retryAfterSec = Math.max(
+        1,
+        userLimit.retryAfterSec,
+        ipLimit?.retryAfterSec ?? 0,
+        globalLimit?.retryAfterSec ?? 0
+      );
       return NextResponse.json(
         { success: false, error: "Quá nhiều lần đăng ký. Vui lòng thử lại sau." },
         { status: 429, headers: { "retry-after": String(retryAfterSec) } }

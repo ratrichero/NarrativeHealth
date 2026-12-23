@@ -13,6 +13,7 @@ export const SCHEDULER_TOKEN_ROUTES = [
   "/api/refresh/coin/:id",
   "/api/refresh/narrative/:id",
   "/api/catalyst/sync",
+  "/api/events/sync-unlocks",
   "/api/track-record/snapshots",
   "/api/square/movers",
   "/api/market/radar/cohort",

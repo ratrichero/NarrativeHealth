@@ -500,9 +500,10 @@ interface CatalystSyncSourceRow {
   skipped: number;
   failing: boolean;
   error: string | null;
-  // RADAR-06-STALE — quá hạn nhịp scope hoặc 2 lượt liền 0 fact.
+  // RADAR-06-STALE — quá hạn nhịp scope, 2 lượt liền 0 fact, hoặc lỗi đồng bộ
+  // (unlocks chỉ báo theo lỗi đồng bộ / có dữ liệu nhưng đọc ra 0).
   stale: boolean;
-  staleReasons: Array<"overdue" | "zero_facts">;
+  staleReasons: Array<"overdue" | "zero_facts" | "error">;
   minutesLate: number | null;
   minutesSince: number | null;
   emptyStreak: number;
@@ -547,7 +548,14 @@ function CatalystSyncSection() {
 
   const staleDetail = (row: CatalystSyncSourceRow) =>
     [
-      row.staleReasons.includes("zero_facts") ? `0 fact ${row.emptyStreak} lượt liền` : null,
+      row.staleReasons.includes("error")
+        ? `lỗi đồng bộ${row.error ? `: ${row.error}` : ""}`
+        : null,
+      row.staleReasons.includes("zero_facts")
+        ? row.name === "unlocks.event_risks"
+          ? "event_risks có dữ liệu nhưng đọc ra 0 fact"
+          : `0 fact ${row.emptyStreak} lượt liền`
+        : null,
       row.staleReasons.includes("overdue")
         ? row.minutesSince === null
           ? "chưa có lần chạy nào"

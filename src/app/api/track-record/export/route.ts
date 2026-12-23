@@ -8,7 +8,11 @@
 // tự đoán lại mốc live để khỏi lệch với số trên trang.
 
 import { NextRequest, NextResponse } from "next/server";
-import { readTrackRecord } from "@/lib/backtest/track-record-read";
+import { readTrackRecordCached } from "@/lib/backtest/track-record-cache";
+import {
+  checkTrackRecordRate,
+  rateLimitHeaders,
+} from "@/lib/market/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -34,8 +38,15 @@ function csvCell(value: string | number | boolean | null): string {
 }
 
 export async function GET(request: NextRequest) {
+  const rate = checkTrackRecordRate(request.headers);
+  if (rate && !rate.allowed) {
+    return NextResponse.json(
+      { success: false, error: "Too many requests. Please try again shortly." },
+      { status: 429, headers: rateLimitHeaders(rate) }
+    );
+  }
   try {
-    const read = await readTrackRecord();
+    const read = await readTrackRecordCached();
     const format = (new URL(request.url).searchParams.get("format") ?? "csv").toLowerCase();
     const stamp = read.payload.meta.dataAsOf ?? read.payload.meta.generatedAt.slice(0, 10);
 
