@@ -159,6 +159,43 @@ describe("mapDefillamaDataset", () => {
     expect(day.expiresAt).toBe("2026-12-26");
   });
 
+  it("giữ khoản category farming có tên quỹ khóa thật (TON Believers Fund)", () => {
+    const dataset = baseDataset({
+      gecko_id: "the-open-network",
+      supplyMetrics: { maxSupply: 5_066_470_400 },
+      metadata: {
+        unlockEvents: [
+          {
+            timestamp: Math.floor(Date.parse("2026-12-23T00:00:00Z") / 1000),
+            cliffAllocations: [
+              {
+                recipient: "TON Believers Fund",
+                category: "farming",
+                unlockType: "cliff",
+                amount: 36_583_333.33,
+              },
+            ],
+          },
+          {
+            timestamp: Math.floor(Date.parse("2026-12-24T00:00:00Z") / 1000),
+            cliffAllocations: [
+              {
+                recipient: "Liquidity Mining Rewards",
+                category: "farming",
+                unlockType: "cliff",
+                amount: 1_000_000,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const entries = mapDefillamaDataset("TON", dataset, NOW, 45);
+    expect(entries.map((e) => e.eventDate)).toEqual(["2026-12-23"]);
+    expect(entries[0].description).toContain("TON Believers Fund");
+    expect(entries[0].riskLevel).toBe("LOW");
+  });
+
   it("bỏ toàn bộ dataset incentivesOnly", () => {
     expect(
       mapDefillamaDataset("CAKE", baseDataset({ metadata: { incentivesOnly: true } }), NOW, 45)

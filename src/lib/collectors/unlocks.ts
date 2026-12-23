@@ -328,8 +328,17 @@ export function defillamaSlugCandidates(
 
 function isIncentiveAllocation(allocation: DefiLlamaAllocation): boolean {
   const category = (allocation.category ?? "").toLowerCase();
-  const recipient = allocation.recipient ?? "";
-  return category === "farming" || /incentive/i.test(recipient);
+  const recipient = (allocation.recipient ?? "").trim();
+  if (/incentive/i.test(recipient)) return true;
+  // DefiLlama gắn category "farming" cho cả quỹ khóa có lịch cliff thật
+  // (VD: "TON Believers Fund"). Chỉ bỏ khi tên khoản là thưởng/emission.
+  if (category === "farming") {
+    return (
+      recipient === "" ||
+      /(reward|farm|emission|mining|yield|incentive)/i.test(recipient)
+    );
+  }
+  return false;
 }
 
 function formatTokenAmount(value: number): string {
