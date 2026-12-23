@@ -362,6 +362,13 @@ describe("selectClusterAlertEvents", () => {
       selectClusterAlertEvents([clusterEvent], new Set(), "2026-01-02")
     ).toHaveLength(1);
   });
+
+  it("bỏ cụm nhỏ (<3 coin) hoặc biên độ nhỏ (<3%)", () => {
+    const day = "2026-01-01";
+    const small = { ...clusterEvent, clusterId: "small", size: 2, members: ["DOGE", "TAO"] };
+    const flat = { ...clusterEvent, clusterId: "flat", avgChangePct: 1.02 };
+    expect(selectClusterAlertEvents([small, flat], new Set(), day)).toHaveLength(0);
+  });
 });
 
 describe("selectAlertCandidates (catalyst-driven outlier)", () => {
@@ -1498,6 +1505,22 @@ describe("dispatchClusterAlerts — outbox trước, dedupe sau", () => {
       already.key,
       clusterAlertKey(newEvent, today),
     ]);
+  });
+
+  it("cùng nhóm member trong cooldown → không gửi lại dù clusterId khác", async () => {
+    const prior: SentAlert = {
+      key: "gainer|old-id|new|" + today,
+      at: new Date().toISOString(),
+      symbol: "gainer|FET,TAO,WIF",
+    };
+    const mocks = makeDeps({ sent: [prior] });
+    const sent = await dispatchClusterAlerts(
+      [newClusterEvent({ clusterId: "new-id" })],
+      market,
+      mocks.deps
+    );
+    expect(sent).toBe(0);
+    expect(mocks.enqueue).not.toHaveBeenCalled();
   });
 });
 

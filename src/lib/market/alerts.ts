@@ -667,12 +667,30 @@ export function clusterAlertKey(event: ClusterEvent, day: string): string {
   return `${event.side}|${event.clusterId}|${event.type}|${day}`;
 }
 
+/** Cụm nhỏ (<3 coin) hoặc biên độ nhỏ (<3%) là nhiễu, không gửi alert. */
+export const CLUSTER_ALERT_MIN_SIZE = 3;
+export const CLUSTER_ALERT_MIN_MOVE_PCT = 3;
+/** Cooldown theo nhóm member: cụm cùng member chỉ báo một lần trong 6 giờ. */
+export const CLUSTER_ALERT_COOLDOWN_HOURS = 6;
+
+export function isClusterAlertWorthwhile(event: ClusterEvent): boolean {
+  return event.size >= CLUSTER_ALERT_MIN_SIZE && Math.abs(event.avgChangePct) >= CLUSTER_ALERT_MIN_MOVE_PCT;
+}
+
+/** Khoá nhận diện cụm theo tập member (bất kể clusterId đổi khi member đổi nhẹ). */
+export function clusterMemberKey(event: ClusterEvent): string {
+  const members = [...event.members].map((m) => m.toUpperCase()).sort();
+  return `${event.side}|${members.length > 0 ? members.join(",") : event.clusterId}`;
+}
+
 export function selectClusterAlertEvents(
   events: ClusterEvent[],
   sentKeys: Set<string>,
   day: string
 ): ClusterEvent[] {
-  return events.filter((event) => !sentKeys.has(clusterAlertKey(event, day)));
+  return events.filter(
+    (event) => isClusterAlertWorthwhile(event) && !sentKeys.has(clusterAlertKey(event, day))
+  );
 }
 
 /**
@@ -1717,7 +1735,14 @@ export async function dispatchClusterAlerts(
     return Number.isFinite(at) && at >= cutoff;
   });
   const keys = new Set(kept.map((item) => item.key));
-  const candidates = selectClusterAlertEvents(events, keys, day);
+  const opts = alertOptions();
+  const cooldownStart = Date.now() - (opts.cooldownHours ?? CLUSTER_ALERT_COOLDOWN_HOURS) * 3_600_000;
+  const cooling = new Set(
+    kept.filter((item) => Date.parse(item.at) >= cooldownStart).map((item) => item.symbol)
+  );
+  const candidates = selectClusterAlertEvents(events, keys, day).filter(
+    (event) => !cooling.has(clusterMemberKey(event))
+  );
   if (candidates.length === 0) return 0;
 
   const queuedAt = new Date();
@@ -1749,7 +1774,7 @@ export async function dispatchClusterAlerts(
   for (const event of candidates) {
     const key = clusterAlertKey(event, day);
     if (!queuedKeys.has(key)) continue;
-    kept.push({ key, at: queuedAt.toISOString(), symbol: event.clusterId });
+    kept.push({ key, at: queuedAt.toISOString(), symbol: clusterMemberKey(event) });
   }
   try {
     await io.writeSent(kept.slice(-MAX_SENT), CLUSTER_KEY);
