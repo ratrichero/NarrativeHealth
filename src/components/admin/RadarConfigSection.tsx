@@ -37,6 +37,7 @@ interface RadarAlertUsageRow {
   targetKey: string;
   cappedSent: number;
   urgentSent: number;
+  clusterSent: number;
 }
 
 interface RadarConfigPayload {
@@ -335,6 +336,8 @@ export function RadarConfigSection() {
     refetchInterval: 60_000,
   });
   const usageRows = Array.isArray(alertStats?.usage) ? alertStats.usage : [];
+  const capUsageRows = usageRows.filter((u) => u.cappedSent > 0 || u.urgentSent > 0);
+  const clusterUsageRows = usageRows.filter((u) => u.clusterSent > 0);
 
   const draft = useMemo(
     () => edited ?? (data ? toDraft(data) : {}),
@@ -649,18 +652,34 @@ export function RadarConfigSection() {
                   {field.key === "alertDailyCap" ? (
                     <span className="mt-1 block text-[10px] leading-relaxed text-slate-400">
                       Hôm nay:{" "}
-                      {usageRows.length === 0
+                      {capUsageRows.length === 0
                         ? "chưa gửi tin nào"
-                        : usageRows
+                        : capUsageRows
                             .map((u) => {
                               const cap = Number(draft[field.key] ?? data.config.alertDailyCap);
                               const limit = Number.isFinite(cap) && cap > 0 ? `/${cap}` : "";
                               return `${u.targetKey} ${u.cappedSent}${limit}`;
                             })
                             .join(" · ")}
-                      {usageRows.some((u) => u.urgentSent > 0)
+                      {capUsageRows.some((u) => u.urgentSent > 0)
                         ? " · URGENT tính riêng, không vào cap"
                         : ""}
+                    </span>
+                  ) : null}
+                  {field.key === "alertClusterDailyCap" ? (
+                    <span className="mt-1 block text-[10px] leading-relaxed text-slate-400">
+                      Hôm nay:{" "}
+                      {clusterUsageRows.length === 0
+                        ? "chưa gửi tin cụm nào"
+                        : clusterUsageRows
+                            .map((u) => {
+                              const cap = Number(
+                                draft[field.key] ?? data.config.alertClusterDailyCap
+                              );
+                              const limit = Number.isFinite(cap) && cap > 0 ? `/${cap}` : "";
+                              return `${u.targetKey} ${u.clusterSent}${limit}`;
+                            })
+                            .join(" · ")}
                     </span>
                   ) : null}
                 </label>

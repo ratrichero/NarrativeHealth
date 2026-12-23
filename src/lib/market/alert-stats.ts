@@ -123,6 +123,8 @@ export interface RadarDailyUsageRow {
   targetKey: string;
   cappedSent: number;
   urgentSent: number;
+  /** Tin cụm đã gửi hôm nay (tính vào cap cụm riêng, không vào cap chung). */
+  clusterSent: number;
 }
 
 /** Dòng outbox gần nhất (mới → cũ) để Admin thấy alert bị chặn/lỗi và lý do. */
@@ -149,12 +151,21 @@ export async function readRecentRadarOutbox(limit = 50): Promise<RadarOutboxRece
   }));
 }
 
-/** Mức dùng cap hôm nay theo kênh đích (SENT; URGENT tách riêng, không vào cap). */
+/** Mức dùng cap hôm nay theo kênh đích (SENT; URGENT và cụm tách riêng khỏi cap chung). */
 export async function readRadarAlertDailyUsage(): Promise<RadarDailyUsageRow[]> {
   const result = await db.execute(sql`
     SELECT target_key,
-           count(*) FILTER (WHERE tier IS NULL OR tier <> 'URGENT')::int AS capped_sent,
-           count(*) FILTER (WHERE tier = 'URGENT')::int AS urgent_sent
+           count(*) FILTER (
+             WHERE (tier IS NULL OR tier <> 'URGENT')
+               AND NOT (split_part(alert_key, '|', 1) IN ('gainer', 'loser', 'unusual')
+                 OR alert_key LIKE 'cluster-digest|%')
+           )::int AS capped_sent,
+           count(*) FILTER (WHERE tier = 'URGENT')::int AS urgent_sent,
+           count(*) FILTER (
+             WHERE (tier IS NULL OR tier <> 'URGENT')
+               AND (split_part(alert_key, '|', 1) IN ('gainer', 'loser', 'unusual')
+                 OR alert_key LIKE 'cluster-digest|%')
+           )::int AS cluster_sent
     FROM radar_alert_outbox
     WHERE status = 'SENT'
       AND sent_at >= (date_trunc('day', now() AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh')
@@ -165,6 +176,7 @@ export async function readRadarAlertDailyUsage(): Promise<RadarDailyUsageRow[]> 
     targetKey: String(row.target_key ?? ""),
     cappedSent: Number(row.capped_sent ?? 0),
     urgentSent: Number(row.urgent_sent ?? 0),
+    clusterSent: Number(row.cluster_sent ?? 0),
   }));
 }
 

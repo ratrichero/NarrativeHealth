@@ -20,6 +20,7 @@ describe("envRadarConfig", () => {
     expect(config.alertMinConfirmations).toBe(2);
     expect(config.alertQuietWindowMinutes).toBe(60);
     expect(config.alertDailyCap).toBe(30);
+    expect(config.alertClusterDailyCap).toBe(8);
     expect(config.alertWebhookUrl).toBeNull();
     expect(config.catalystLlmEnabled).toBe(true);
     expect(config.catalystPerIpPerMin).toBe(20);
@@ -81,6 +82,39 @@ describe("envRadarConfig", () => {
       envRadarConfig({ RADAR_ALERT_DAILY_CAP: "abc" } as unknown as NodeJS.ProcessEnv)
         .alertDailyCap
     ).toBe(30);
+  });
+
+  it("alertClusterDailyCap đọc env (0–100), 0 = không giới hạn, rác/âm dùng mặc định 8", () => {
+    expect(
+      envRadarConfig({ RADAR_CLUSTER_ALERT_DAILY_CAP: "5" } as unknown as NodeJS.ProcessEnv)
+        .alertClusterDailyCap
+    ).toBe(5);
+    expect(
+      envRadarConfig({ RADAR_CLUSTER_ALERT_DAILY_CAP: "0" } as unknown as NodeJS.ProcessEnv)
+        .alertClusterDailyCap
+    ).toBe(0);
+    expect(
+      envRadarConfig({ RADAR_CLUSTER_ALERT_DAILY_CAP: "99999" } as unknown as NodeJS.ProcessEnv)
+        .alertClusterDailyCap
+    ).toBe(100);
+    expect(
+      envRadarConfig({ RADAR_CLUSTER_ALERT_DAILY_CAP: "-3" } as unknown as NodeJS.ProcessEnv)
+        .alertClusterDailyCap
+    ).toBe(8);
+    expect(
+      envRadarConfig({ RADAR_CLUSTER_ALERT_DAILY_CAP: "abc" } as unknown as NodeJS.ProcessEnv)
+        .alertClusterDailyCap
+    ).toBe(8);
+  });
+
+  it("alertClusterDailyCap có field trong Admin (group alert, 0–100)", () => {
+    const field = spec("alertClusterDailyCap");
+    expect(field.group).toBe("alert");
+    expect(field.env).toBe("RADAR_CLUSTER_ALERT_DAILY_CAP");
+    expect([field.min, field.max]).toEqual([0, 100]);
+    expect(coerceFieldValue(field, "12")).toBe(12);
+    expect(coerceFieldValue(field, "0")).toBe(0);
+    expect(() => coerceFieldValue(field, 101)).toThrow(RadarConfigError);
   });
 
   it("RADAR_TELEGRAM_TARGETS vẫn là fallback env cho telegramTargets", () => {

@@ -64,6 +64,9 @@ export interface SentAlert {
   symbol: string;
   /** Fact dẫn dắt alert catalyst — chỉ để đọc lại lịch sử, dedupe nằm ở `key`. */
   externalId?: string;
+  /** Alert cụm: leader + members để cooldown theo mức trùng thành viên. */
+  leader?: string;
+  members?: string[];
 }
 
 export interface AlertOptions {
@@ -683,14 +686,134 @@ export function clusterMemberKey(event: ClusterEvent): string {
   return `${event.side}|${members.length > 0 ? members.join(",") : event.clusterId}`;
 }
 
+/** Khoá member không phụ thuộc side — dùng bỏ cụm trùng giữa gainer/loser/unusual. */
+export function clusterMemberSetKey(event: ClusterEvent): string {
+  const members = [...event.members].map((m) => m.toUpperCase()).sort();
+  return members.length > 0 ? members.join(",") : event.clusterId;
+}
+
+/** Điểm mạnh tương đối của cụm: biên độ × số coin. */
+export function clusterEventStrength(event: ClusterEvent): number {
+  return Math.abs(event.avgChangePct) * Math.max(1, event.size);
+}
+
+/**
+ * Bỏ cụm trùng giữa các side: cùng loại sự kiện + cùng tập member thì chỉ giữ
+ * cụm mạnh nhất. Giữ thứ tự lần xuất hiện đầu.
+ */
+export function dedupeClusterEvents(events: ClusterEvent[]): ClusterEvent[] {
+  const indexByKey = new Map<string, number>();
+  const out: ClusterEvent[] = [];
+  for (const event of events) {
+    const key = `${event.type}|${clusterMemberSetKey(event)}`;
+    const at = indexByKey.get(key);
+    if (at === undefined) {
+      indexByKey.set(key, out.length);
+      out.push(event);
+    } else if (clusterEventStrength(event) > clusterEventStrength(out[at])) {
+      out[at] = event;
+    }
+  }
+  return out;
+}
+
+/** Mỗi side chỉ đưa cụm mạnh nhất vào Telegram; cụm yếu hơn vẫn đi webhook. */
+export function selectClusterTelegramEvents(events: ClusterEvent[]): ClusterEvent[] {
+  const bestBySide = new Map<string, ClusterEvent>();
+  for (const event of events) {
+    const current = bestBySide.get(event.side);
+    if (!current || clusterEventStrength(event) > clusterEventStrength(current)) {
+      bestBySide.set(event.side, event);
+    }
+  }
+  const chosen = new Set(bestBySide.values());
+  return events.filter((event) => chosen.has(event));
+}
+
 export function selectClusterAlertEvents(
   events: ClusterEvent[],
   sentKeys: Set<string>,
   day: string
 ): ClusterEvent[] {
-  return events.filter(
-    (event) => isClusterAlertWorthwhile(event) && !sentKeys.has(clusterAlertKey(event, day))
+  return dedupeClusterEvents(events.filter(isClusterAlertWorthwhile)).filter(
+    (event) => !sentKeys.has(clusterAlertKey(event, day))
   );
+}
+
+/** Cooldown theo member: trùng leader hoặc trùng ≥50% member (Jaccard). */
+export const CLUSTER_ALERT_OVERLAP_THRESHOLD = 0.5;
+
+function sentClusterMembers(entry: SentAlert): string[] {
+  if (Array.isArray(entry.members) && entry.members.length > 0) {
+    return entry.members.map((member) => String(member).toUpperCase());
+  }
+  const parts = String(entry.symbol ?? "").split("|");
+  if (parts.length < 2) return [];
+  return parts
+    .slice(1)
+    .join("|")
+    .split(",")
+    .map((member) => member.trim().toUpperCase())
+    .filter(Boolean);
+}
+
+/**
+ * Cụm "new" cùng clusterId hoặc cùng tập member đã báo trong 7 ngày thì bỏ.
+ * Cluster có thể biến mất rồi xuất hiện lại khi universe xoay vòng (ví dụ
+ * cluster-mixed-12toaw0), nên dedupe theo ngày là không đủ.
+ */
+export function isClusterRepeatAlert(
+  event: ClusterEvent,
+  sent: SentAlert[],
+  since: number,
+  now: number = Date.now()
+): boolean {
+  if (event.type !== "new") return false;
+  const members = new Set(event.members.map((member) => member.toUpperCase()));
+  for (const entry of sent) {
+    const at = Date.parse(entry.at);
+    if (!Number.isFinite(at) || at < since || at > now) continue;
+    const keyClusterId = String(entry.key ?? "").split("|")[1];
+    if (keyClusterId === event.clusterId || entry.symbol === event.clusterId) return true;
+    const previous = sentClusterMembers(entry);
+    if (
+      members.size > 0 &&
+      previous.length === members.size &&
+      previous.every((member) => members.has(member))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isClusterCooling(
+  event: ClusterEvent,
+  sent: SentAlert[],
+  cooldownStart: number,
+  now: number = Date.now()
+): boolean {
+  const members = event.members.map((member) => member.toUpperCase());
+  const memberSet = new Set(members);
+  const memberKey = clusterMemberKey(event);
+  for (const entry of sent) {
+    const at = Date.parse(entry.at);
+    if (!Number.isFinite(at) || at < cooldownStart || at > now) continue;
+    if (entry.symbol === memberKey) return true;
+    if (
+      event.leader &&
+      entry.leader &&
+      event.leader.toUpperCase() === entry.leader.toUpperCase()
+    ) {
+      return true;
+    }
+    const previous = sentClusterMembers(entry);
+    if (previous.length === 0 || members.length === 0) continue;
+    const overlap = previous.filter((member) => memberSet.has(member)).length;
+    const union = new Set([...members, ...previous]).size;
+    if (union > 0 && overlap / union >= CLUSTER_ALERT_OVERLAP_THRESHOLD) return true;
+  }
+  return false;
 }
 
 /**
@@ -1263,6 +1386,39 @@ export function buildStateAlertHtml(
   return lines.join("\n");
 }
 
+/** Tiền tố alertKey của tin state gộp vùng entry/bỏ lỡ entry. */
+export const STATE_DIGEST_ALERT_PREFIX = "state-digest|";
+
+/** Tin Telegram gộp entry-zone/missed-entry; invalidation vẫn gửi riêng ngay. */
+export function buildStateDigestHtml(
+  items: SelectedStateAlert[],
+  market: RadarMarketContext,
+  options: { baseUrl?: string | null; now?: Date } = {}
+): string {
+  const esc = escapeTelegramHtml;
+  const lines: string[] = [
+    `🔔 <b>RADAR STATE</b> · ${items.length} cập nhật vùng entry`,
+  ];
+  items.forEach(({ input, kind }, index) => {
+    const setup = input.setup ?? null;
+    const entry =
+      setup && Number.isFinite(setup.entryLow) && Number.isFinite(setup.entryHigh)
+        ? `${fmtPrice(setup.entryLow)}–${fmtPrice(setup.entryHigh)}`
+        : "—";
+    const label = kind === "entry-zone" ? "Giá vào vùng entry" : "Bỏ lỡ vùng entry";
+    lines.push(
+      `${index + 1}) <b>$${esc(input.symbol)}</b> · ${label} · tín hiệu ${esc(input.bias)}`,
+      `   Giá <b>${fmtPrice(input.price)}</b> · entry ${entry}`
+    );
+  });
+  lines.push(
+    `Regime: ${esc(market.regime)} · BTC ${market.btcChangePct !== null ? signedPct(market.btcChangePct) : "—"}`,
+    "",
+    `Cập nhật ${vnClock(options.now ?? new Date())} UTC+7 · không phải khuyến nghị đầu tư.`
+  );
+  return lines.join("\n");
+}
+
 /** Muted symbols qua `RADAR_ALERT_MUTED=BTC,ETH` — tắt alert cho coin ồn. */
 function isMuted(symbol: string): boolean {
   const list = (process.env.RADAR_ALERT_MUTED ?? "")
@@ -1363,6 +1519,12 @@ export async function dispatchStateAlerts(
   const deliveries: RadarOutboxDelivery[] = [];
   const handledKeys = new Set<string>();
   const quietToRecord = new Set<string>();
+  // R5: bật digest thì entry-zone/missed-entry gộp vào một tin Telegram mỗi
+  // target; invalidation vẫn là cảnh báo rủi ro nên gửi realtime từng tin.
+  const digestEnabled = process.env.RADAR_ALERT_DIGEST === "1";
+  const digestCandidates = digestEnabled
+    ? candidates.filter((candidate) => candidate.kind !== "invalidation")
+    : [];
 
   for (const candidate of candidates) {
     const { input, kind } = candidate;
@@ -1370,6 +1532,7 @@ export async function dispatchStateAlerts(
     const tier = classifyStateAlertTier(kind, input.score);
     const forCandidate: RadarOutboxDelivery[] = [];
     const quietKey = quietKeyForSymbol(input.symbol);
+    const isDigest = digestEnabled && kind !== "invalidation";
     // R4: invalidation luôn gửi (bỏ qua quiet window); entry-zone/missed-entry
     // của symbol vừa có tin Telegram trong cửa sổ thì bỏ nhánh Telegram.
     const quietActive =
@@ -1396,7 +1559,7 @@ export async function dispatchStateAlerts(
       });
     }
 
-    if (canTelegram && !quietActive) {
+    if (canTelegram && !quietActive && !isDigest) {
       // Invalidation là cảnh báo rủi ro: luôn gửi mọi target, bỏ qua
       // minScore, tiers và precision gate (R2).
       const eligible =
@@ -1435,6 +1598,58 @@ export async function dispatchStateAlerts(
     }
     deliveries.push(...forCandidate);
     handledKeys.add(alertKey);
+  }
+
+  if (digestCandidates.length > 0 && canTelegram) {
+    const groups = new Map<
+      string,
+      { target: RadarTelegramTarget; items: SelectedStateAlert[] }
+    >();
+    for (const candidate of digestCandidates) {
+      const { input, kind } = candidate;
+      if (
+        isSymbolQuiet(quietEntries, quietKeyForSymbol(input.symbol), quietNow, quietWindow)
+      ) {
+        continue;
+      }
+      const tier = classifyStateAlertTier(kind, input.score);
+      const eligible = selectRadarTelegramTargets(targets, input.score ?? 0, {
+        tier,
+        suppressedTiers,
+        ignoreScore: input.score === null || input.score === undefined,
+      });
+      for (const target of eligible) {
+        const targetKey = `telegram:${target.chatId}:${target.threadId ?? ""}`;
+        const group = groups.get(targetKey) ?? { target, items: [] };
+        group.items.push(candidate);
+        groups.set(targetKey, group);
+      }
+    }
+    const digestStamp = queuedAt.toISOString().slice(0, 16);
+    for (const [targetKey, group] of groups) {
+      const tiers = group.items.map(({ input, kind }) => classifyStateAlertTier(kind, input.score));
+      const digestTier: RadarAlertTier = tiers.includes("ACTIONABLE") ? "ACTIONABLE" : "WATCH";
+      const buttons: TelegramInlineButton[] = baseUrl
+        ? [{ text: "Mở Radar", url: `${baseUrl}/radar` }]
+        : [];
+      deliveries.push({
+        alertKey: `${STATE_DIGEST_ALERT_PREFIX}${digestStamp}|${targetKey}`,
+        channel: "telegram",
+        targetKey,
+        tier: digestTier,
+        biasLogId: null,
+        payload: {
+          html: buildStateDigestHtml(group.items, market, { baseUrl, now: queuedAt }),
+          buttons,
+          chatId: group.target.chatId,
+          ...(group.target.threadId ? { threadId: group.target.threadId } : {}),
+        },
+      });
+      for (const item of group.items) {
+        handledKeys.add(stateAlertKey(item.input, item.kind));
+        quietToRecord.add(quietKeyForSymbol(item.input.symbol));
+      }
+    }
   }
 
   if (deliveries.length > 0) {
@@ -1546,6 +1761,68 @@ export function buildClusterAlertButtons(
   ];
 }
 
+/** Tiền tố alertKey của tin cụm gộp — dùng nhận diện cap cụm riêng trong outbox. */
+export const CLUSTER_DIGEST_ALERT_PREFIX = "cluster-digest|";
+
+/** Tin Telegram gộp các cụm đáng chú ý trong cùng một lượt radar. */
+export function buildClusterDigestHtml(
+  events: ClusterEvent[],
+  market: RadarMarketContext,
+  options: { baseUrl?: string | null; now?: Date } = {}
+): string {
+  const esc = escapeTelegramHtml;
+  const lines: string[] = [
+    `🛰️ <b>RADAR CLUSTER</b> · ${events.length} cụm đáng chú ý`,
+  ];
+  events.forEach((event, index) => {
+    if (index > 0) lines.push("");
+    lines.push(
+      `${index + 1}) <b>${esc(event.label)}</b> · ${esc(clusterEventTitle(event))} · ${event.size} coin · ${event.direction === "up" ? "cụm tăng" : "cụm giảm"}`,
+      `   TB 24h <b>${pct(event.avgChangePct)}</b> · side ${esc(event.side)} · leader $${esc(event.leader ?? "—")}${
+        event.type === "leader-change" ? ` (trước $${esc(event.previousLeader ?? "—")})` : ""
+      }`
+    );
+    if (event.members.length > 0) {
+      const shown = event.members.slice(0, 8).join(", ");
+      const more = event.members.length > 8 ? ` +${event.members.length - 8}` : "";
+      lines.push(`   Members: ${esc(`${shown}${more}`)}`);
+    }
+  });
+  lines.push(
+    `Regime: ${esc(market.regime)} · BTC ${market.btcChangePct !== null ? pct(market.btcChangePct) : "—"}`,
+    "",
+    `Cập nhật ${vnClock(options.now ?? new Date())} UTC+7 · không phải khuyến nghị đầu tư.`
+  );
+  return lines.join("\n");
+}
+
+export function buildClusterDigestButtons(
+  events: ClusterEvent[],
+  baseUrl: string | null = radarPublicBaseUrl()
+): TelegramInlineButton[] {
+  if (!baseUrl) return [];
+  return events.map((event) => ({
+    text: `Mở cụm ${event.label}`.slice(0, 60),
+    url: `${baseUrl}/radar?side=${encodeURIComponent(event.side)}&cluster=${encodeURIComponent(event.clusterId)}`,
+  }));
+}
+
+/** Chọn cụm đưa vào tin Telegram gộp: mạnh nhất mỗi side và có target nhận. */
+export function selectClusterDigestEvents(params: {
+  events: ClusterEvent[];
+  targets: RadarTelegramTarget[];
+  suppressedTiers?: ReadonlySet<string> | readonly string[];
+}): ClusterEvent[] {
+  return selectClusterTelegramEvents(params.events).filter(
+    (event) =>
+      selectRadarTelegramTargets(params.targets, 0, {
+        tier: classifyClusterAlertTier(event),
+        suppressedTiers: params.suppressedTiers,
+        ignoreScore: true,
+      }).length > 0
+  );
+}
+
 /** Tin Telegram HTML cho sự kiện cụm — cùng style với alert row. */
 export function buildClusterAlertHtml(
   event: ClusterEvent,
@@ -1626,15 +1903,14 @@ export function buildClusterDeliveries(params: {
   const at = params.at ?? new Date();
   const deliveries: RadarOutboxDelivery[] = [];
 
-  for (const event of params.events) {
-    const alertKey = clusterAlertKey(event, params.day);
-    const tier = classifyClusterAlertTier(event);
-    if (params.webhook) {
+  // Webhook vẫn nhận từng sự kiện với payload cũ.
+  if (params.webhook) {
+    for (const event of params.events) {
       deliveries.push({
-        alertKey,
+        alertKey: clusterAlertKey(event, params.day),
         channel: "webhook",
         targetKey: "webhook",
-        tier,
+        tier: classifyClusterAlertTier(event),
         biasLogId: null,
         payload: buildClusterWebhookPayload(event, params.market, at) as unknown as Record<
           string,
@@ -1642,33 +1918,51 @@ export function buildClusterDeliveries(params: {
         >,
       });
     }
-    if (params.targets.length > 0) {
-      const html = buildClusterAlertHtml(event, params.market, {
-        baseUrl: params.baseUrl,
-        now: at,
-      });
-      const buttons = buildClusterAlertButtons(event, params.baseUrl);
-      const eligible = selectRadarTelegramTargets(params.targets, 0, {
-        tier,
-        suppressedTiers: params.suppressedTiers,
-        ignoreScore: true,
-      });
-      for (const target of eligible) {
-        deliveries.push({
-          alertKey,
-          channel: "telegram",
-          targetKey: `telegram:${target.chatId}:${target.threadId ?? ""}`,
-          tier,
-          biasLogId: null,
-          payload: {
-            html,
-            buttons,
-            chatId: target.chatId,
-            ...(target.threadId ? { threadId: target.threadId } : {}),
-          },
-        });
-      }
+  }
+
+  if (params.targets.length === 0) return deliveries;
+  const telegramEvents = selectClusterDigestEvents({
+    events: params.events,
+    targets: params.targets,
+    suppressedTiers: params.suppressedTiers,
+  });
+  if (telegramEvents.length === 0) return deliveries;
+
+  // Telegram: một tin gộp cho mỗi target, chỉ gồm cụm mạnh nhất mỗi side.
+  const groups = new Map<string, { target: RadarTelegramTarget; events: ClusterEvent[] }>();
+  for (const event of telegramEvents) {
+    const eligible = selectRadarTelegramTargets(params.targets, 0, {
+      tier: classifyClusterAlertTier(event),
+      suppressedTiers: params.suppressedTiers,
+      ignoreScore: true,
+    });
+    for (const target of eligible) {
+      const targetKey = `telegram:${target.chatId}:${target.threadId ?? ""}`;
+      const group = groups.get(targetKey) ?? { target, events: [] };
+      group.events.push(event);
+      groups.set(targetKey, group);
     }
+  }
+  const stamp = at.toISOString().slice(0, 16);
+  for (const [targetKey, group] of groups) {
+    const tiers = group.events.map((event) => classifyClusterAlertTier(event));
+    const tier: RadarAlertTier = tiers.includes("ACTIONABLE") ? "ACTIONABLE" : "WATCH";
+    deliveries.push({
+      alertKey: `${CLUSTER_DIGEST_ALERT_PREFIX}${stamp}|${targetKey}`,
+      channel: "telegram",
+      targetKey,
+      tier,
+      biasLogId: null,
+      payload: {
+        html: buildClusterDigestHtml(group.events, params.market, {
+          baseUrl: params.baseUrl,
+          now: at,
+        }),
+        buttons: buildClusterDigestButtons(group.events, params.baseUrl),
+        chatId: group.target.chatId,
+        ...(group.target.threadId ? { threadId: group.target.threadId } : {}),
+      },
+    });
   }
 
   return deliveries;
@@ -1736,12 +2030,13 @@ export async function dispatchClusterAlerts(
   });
   const keys = new Set(kept.map((item) => item.key));
   const opts = alertOptions();
-  const cooldownStart = Date.now() - (opts.cooldownHours ?? CLUSTER_ALERT_COOLDOWN_HOURS) * 3_600_000;
-  const cooling = new Set(
-    kept.filter((item) => Date.parse(item.at) >= cooldownStart).map((item) => item.symbol)
-  );
+  const nowMs = Date.now();
+  const cooldownStart = nowMs - (opts.cooldownHours ?? CLUSTER_ALERT_COOLDOWN_HOURS) * 3_600_000;
+  const repeatSince = nowMs - KEEP_DAYS * 86_400_000;
   const candidates = selectClusterAlertEvents(events, keys, day).filter(
-    (event) => !cooling.has(clusterMemberKey(event))
+    (event) =>
+      !isClusterCooling(event, kept, cooldownStart, nowMs) &&
+      !isClusterRepeatAlert(event, kept, repeatSince, nowMs)
   );
   if (candidates.length === 0) return 0;
 
@@ -1770,11 +2065,23 @@ export async function dispatchClusterAlerts(
     return 0;
   }
 
-  const queuedKeys = new Set(deliveries.map((delivery) => delivery.alertKey));
+  // Tin Telegram gộp có alertKey riêng, nên dedupe từng sự kiện dựa trên việc
+  // sự kiện có được gửi qua webhook hoặc có mặt trong tin gộp hay không.
+  const telegramEvents = canTelegram
+    ? selectClusterDigestEvents({ events: candidates, targets, suppressedTiers })
+    : [];
+  const handledEvents = new Set<ClusterEvent>(
+    candidates.filter((event) => Boolean(url) || telegramEvents.includes(event))
+  );
   for (const event of candidates) {
-    const key = clusterAlertKey(event, day);
-    if (!queuedKeys.has(key)) continue;
-    kept.push({ key, at: queuedAt.toISOString(), symbol: clusterMemberKey(event) });
+    if (!handledEvents.has(event)) continue;
+    kept.push({
+      key: clusterAlertKey(event, day),
+      at: queuedAt.toISOString(),
+      symbol: clusterMemberKey(event),
+      ...(event.leader ? { leader: event.leader } : {}),
+      members: event.members.map((member) => member.toUpperCase()),
+    });
   }
   try {
     await io.writeSent(kept.slice(-MAX_SENT), CLUSTER_KEY);

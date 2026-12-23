@@ -4,6 +4,7 @@ import {
   buildClusterAlertHtml,
   buildClusterAlertText,
   buildClusterDeliveries,
+  buildClusterDigestHtml,
   buildClusterWebhookPayload,
   buildRadarAlertButtons,
   buildRadarAlertHtml,
@@ -12,6 +13,9 @@ import {
   buildRadarTelegramTargets,
   buildStateAlertButtons,
   buildStateAlertHtml,
+  dedupeClusterEvents,
+  isClusterCooling,
+  selectClusterTelegramEvents,
   buildRadarWebhookPayload,
   catalystAlertKey,
   clusterAlertKey,
@@ -806,7 +810,7 @@ describe("cluster alert — payload webhook/HTML/deep link", () => {
       targetKey: "webhook",
     });
     expect(deliveries[1]).toMatchObject({
-      alertKey: "gainer|ai-abc123|new|2026-11-23",
+      alertKey: "cluster-digest|2026-11-23T07:32|telegram:-100111:42",
       channel: "telegram",
       targetKey: "telegram:-100111:42",
       payload: {
@@ -814,7 +818,7 @@ describe("cluster alert — payload webhook/HTML/deep link", () => {
         threadId: 42,
         buttons: [
           {
-            text: "Mở cụm Radar",
+            text: "Mở cụm AI",
             url: "https://coins.run.place/radar?side=gainer&cluster=ai-abc123",
           },
         ],
@@ -884,14 +888,12 @@ describe("cluster alert — payload webhook/HTML/deep link", () => {
 
     expect(deliveries.filter((delivery) => delivery.channel === "webhook")).toHaveLength(4);
     // R2: Telegram mặc định chỉ nhận ACTIONABLE (new/leader-change);
-    // strengthening/weakening là WATCH nên chỉ vào webhook.
+    // strengthening/weakening là WATCH nên chỉ vào webhook. Các cụm ACTIONABLE
+    // trong cùng một lượt được gộp vào 1 tin Telegram cho mỗi target.
     const telegram = deliveries.filter((delivery) => delivery.channel === "telegram");
-    expect(telegram).toHaveLength(2 * targets.length);
-    expect(new Set(telegram.map((delivery) => delivery.alertKey))).toEqual(
-      new Set([
-        "gainer|ai-abc123|new|2026-11-23",
-        "gainer|ai-abc123|leader-change|2026-11-23",
-      ])
+    expect(telegram).toHaveLength(targets.length);
+    expect(telegram.every((delivery) => delivery.alertKey.startsWith("cluster-digest|"))).toBe(
+      true
     );
 
     const keys = new Set(deliveries.map((delivery) => delivery.alertKey));
@@ -901,6 +903,8 @@ describe("cluster alert — payload webhook/HTML/deep link", () => {
         "gainer|ai-abc123|leader-change|2026-11-23",
         "gainer|ai-abc123|strengthening|2026-11-23",
         "gainer|def-456|weakening|2026-11-23",
+        "cluster-digest|2026-11-23T07:32|telegram:-100111:42",
+        "cluster-digest|2026-11-23T07:32|telegram:-100222:",
       ].sort()
     );
 
@@ -912,10 +916,83 @@ describe("cluster alert — payload webhook/HTML/deep link", () => {
       };
       expect(["-100111", "-100222"]).toContain(payload.chatId);
       expect(payload.html).toContain("RADAR CLUSTER");
+      // Cùng side chỉ cụm mạnh nhất vào Telegram; các sự kiện còn lại vào webhook.
+      expect(payload.html).toContain("Cụm mới");
+      expect(payload.buttons).toHaveLength(1);
       expect(payload.buttons?.[0]?.url).toMatch(
         /^https:\/\/coins\.run\.place\/radar\?side=gainer&cluster=/
       );
     }
+  });
+
+  it("bỏ cụm trùng giữa các side: cùng member + cùng loại sự kiện chỉ giữ cụm mạnh nhất", () => {
+    const gainer = newClusterEvent({ side: "gainer", avgChangePct: 3.5, clusterId: "c1" });
+    const loser = newClusterEvent({ side: "loser", avgChangePct: -5.2, clusterId: "c1" });
+    const unusual = newClusterEvent({ side: "unusual", avgChangePct: 4.1, clusterId: "c1" });
+    const deduped = dedupeClusterEvents([gainer, loser, unusual]);
+    expect(deduped).toHaveLength(1);
+    expect(deduped[0].side).toBe("loser");
+
+    const picked = selectClusterAlertEvents([gainer, loser, unusual], new Set(), "2026-11-23");
+    expect(picked.map((event) => event.side)).toEqual(["loser"]);
+  });
+
+  it("mỗi side chỉ đưa cụm mạnh nhất vào tin Telegram; cụm yếu hơn vẫn vào webhook", () => {
+    const weaker = newClusterEvent({ clusterId: "weak", label: "WEAK", avgChangePct: 3.2 });
+    const stronger = newClusterEvent({ clusterId: "strong", label: "STRONG", avgChangePct: 9.5 });
+    expect(selectClusterTelegramEvents([weaker, stronger])).toEqual([stronger]);
+
+    const deliveries = buildClusterDeliveries({
+      events: [weaker, stronger],
+      market,
+      day: "2026-11-23",
+      webhook: true,
+      targets: [{ chatId: "-100111" }],
+      baseUrl: "https://coins.run.place",
+      at: new Date("2026-11-23T07:32:40.000Z"),
+    });
+    expect(deliveries.filter((delivery) => delivery.channel === "webhook")).toHaveLength(2);
+    const telegram = deliveries.filter((delivery) => delivery.channel === "telegram");
+    expect(telegram).toHaveLength(1);
+    const html = String((telegram[0].payload as { html?: string }).html);
+    expect(html).toContain("STRONG");
+    expect(html).not.toContain("WEAK");
+  });
+
+  it("buildClusterDigestHtml gộp nhiều cụm, escape HTML và ghi giờ UTC+7", () => {
+    const html = buildClusterDigestHtml(
+      [
+        newClusterEvent({ label: "AI & <b>", avgChangePct: 4.25 }),
+        newClusterEvent({ clusterId: "def-456", label: "DeFi", side: "loser", avgChangePct: -5.5, direction: "down" }),
+      ],
+      market,
+      { now: new Date("2026-11-23T07:32:40.000Z") }
+    );
+    expect(html).toContain("RADAR CLUSTER");
+    expect(html).toContain("2 cụm đáng chú ý");
+    expect(html).toContain("AI &amp; &lt;b&gt;");
+    expect(html).toContain("DeFi");
+    expect(html).toContain("14:32 UTC+7");
+  });
+
+  it("cooldown theo leader hoặc member trùng ≥50%", () => {
+    const event = newClusterEvent({ leader: "WIF", members: ["WIF", "TAO", "NEW"] });
+    const now = Date.parse("2026-11-23T08:00:00.000Z");
+    const prior = {
+      key: "gainer|old|new|2026-11-23",
+      at: new Date("2026-11-23T07:00:00.000Z").toISOString(),
+      symbol: "gainer|WIF,TAO,FET",
+    };
+    expect(isClusterCooling(event, [prior], now - 6 * 3_600_000, now)).toBe(true);
+
+    const leaderOnly = newClusterEvent({ leader: "WIF", members: ["WIF", "AAA", "BBB", "CCC"] });
+    const priorLeader = {
+      ...prior,
+      leader: "WIF",
+      members: ["WIF", "TAO", "FET"],
+    };
+    expect(isClusterCooling(leaderOnly, [priorLeader], now - 6 * 3_600_000, now)).toBe(true);
+    expect(isClusterCooling(leaderOnly, [priorLeader], now - 30 * 60_000, now)).toBe(false);
   });
 
   it("chỉ webhook hoặc chỉ telegram theo kênh bật", () => {
@@ -1431,9 +1508,13 @@ describe("dispatchClusterAlerts — outbox trước, dedupe sau", () => {
       "telegram",
       "webhook",
     ]);
-    expect(new Set(deliveries.map((delivery) => delivery.alertKey))).toEqual(
-      new Set([clusterAlertKey(event, today)])
-    );
+    const webhook = deliveries.filter((delivery) => delivery.channel === "webhook");
+    const telegram = deliveries.filter((delivery) => delivery.channel === "telegram");
+    expect(webhook.map((delivery) => delivery.alertKey)).toEqual([
+      clusterAlertKey(event, today),
+    ]);
+    expect(telegram).toHaveLength(1);
+    expect(telegram[0].alertKey.startsWith("cluster-digest|")).toBe(true);
 
     const written = mocks.writeSent.mock.calls[0][0] as SentAlert[];
     expect(written.map((row) => row.key)).toEqual([clusterAlertKey(event, today)]);
@@ -1495,9 +1576,13 @@ describe("dispatchClusterAlerts — outbox trước, dedupe sau", () => {
     await dispatchClusterAlerts([oldEvent, newEvent], market, mocks.deps);
 
     const deliveries = mocks.enqueue.mock.calls[0][0] as RadarOutboxDelivery[];
-    expect(new Set(deliveries.map((delivery) => delivery.alertKey))).toEqual(
-      new Set([clusterAlertKey(newEvent, today)])
-    );
+    expect(
+      new Set(
+        deliveries
+          .filter((delivery) => delivery.channel === "webhook")
+          .map((delivery) => delivery.alertKey)
+      )
+    ).toEqual(new Set([clusterAlertKey(newEvent, today)]));
     expect(deliveries.some((delivery) => delivery.alertKey === already.key)).toBe(false);
 
     const written = mocks.writeSent.mock.calls[0][0] as SentAlert[];
@@ -1521,6 +1606,48 @@ describe("dispatchClusterAlerts — outbox trước, dedupe sau", () => {
     );
     expect(sent).toBe(0);
     expect(mocks.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("cụm new lặp lại ở ngày khác trong 7 ngày (như 12toaw) → không gửi lại", async () => {
+    const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
+    const prior: SentAlert = {
+      key: `gainer|cluster-mixed-12toaw0|new|${old.slice(0, 10)}`,
+      at: old,
+      symbol: "cluster-mixed-12toaw0",
+    };
+    const event = newClusterEvent({
+      clusterId: "cluster-mixed-12toaw0",
+      leader: "DOGE",
+      members: ["DOGE", "TAO"],
+      size: 3,
+      avgChangePct: 4.2,
+    });
+    const mocks = makeDeps({ sent: [prior] });
+
+    const sent = await dispatchClusterAlerts([event], market, mocks.deps);
+
+    expect(sent).toBe(0);
+    expect(mocks.enqueue).not.toHaveBeenCalled();
+    expect(mocks.writeSent).not.toHaveBeenCalled();
+  });
+
+  it("cụm new khác member và khác clusterId vẫn gửi dù có cụm cũ trong 7 ngày", async () => {
+    const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
+    const prior: SentAlert = {
+      key: `gainer|cluster-mixed-12toaw0|new|${old.slice(0, 10)}`,
+      at: old,
+      symbol: "cluster-mixed-12toaw0",
+    };
+    const event = newClusterEvent({
+      clusterId: "cluster-ai-newid",
+      leader: "AAA",
+      members: ["AAA", "BBB", "CCC"],
+    });
+    const mocks = makeDeps({ sent: [prior] });
+
+    await dispatchClusterAlerts([event], market, mocks.deps);
+
+    expect(mocks.enqueue).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1810,6 +1937,52 @@ describe("alert trạng thái qua outbox + Telegram Radar", () => {
 
     expect(writeQuiet).toHaveBeenCalledTimes(1);
     expect(writeQuiet.mock.calls[0]?.[0].map((row) => row.symbol)).toEqual(["ALT"]);
+  });
+
+  it("R5: bật digest gộp entry-zone/missed-entry vào 1 tin Telegram, invalidation vẫn gửi riêng", async () => {
+    process.env.RADAR_ALERT_DIGEST = "1";
+    try {
+      const mocks = makeDeps();
+      const entry = state({ symbol: "AAA", price: 100, score: 80 });
+      const missed = state({ symbol: "BBB", price: 103, score: 80 });
+      const inv = state({ symbol: "CCC", price: 94, score: 10 });
+
+      const sent = await dispatchStateAlerts([entry, missed, inv], market, mocks.deps);
+
+      expect(sent).toBe(2);
+      const deliveries = mocks.enqueue.mock.calls[0][0] as RadarOutboxDelivery[];
+      const digest = deliveries.filter((delivery) =>
+        delivery.alertKey.startsWith("state-digest|")
+      );
+      expect(digest).toHaveLength(1);
+      expect(digest[0]).toMatchObject({
+        channel: "telegram",
+        targetKey: "telegram:-100999:",
+        tier: "ACTIONABLE",
+        biasLogId: null,
+        payload: { chatId: "-100999" },
+      });
+      const html = String((digest[0].payload as { html?: string }).html);
+      expect(html).toContain("RADAR STATE");
+      expect(html).toContain("$AAA");
+      expect(html).toContain("$BBB");
+      expect(html).not.toContain("$CCC");
+      expect(html).toContain("Giá vào vùng entry");
+      expect(html).toContain("Bỏ lỡ vùng entry");
+
+      const invalidation = deliveries.filter((delivery) =>
+        delivery.alertKey.includes("|invalidation|")
+      );
+      expect(invalidation).toHaveLength(1);
+      expect(invalidation[0].alertKey).toBe(stateAlertKey(inv, "invalidation"));
+      expect(mocks.writeSent.mock.calls[0][0].map((row) => row.key)).toEqual([
+        stateAlertKey(entry, "entry-zone"),
+        stateAlertKey(missed, "missed-entry"),
+        stateAlertKey(inv, "invalidation"),
+      ]);
+    } finally {
+      delete process.env.RADAR_ALERT_DIGEST;
+    }
   });
 
   it("R2: tier bị precision khoá thì entry-zone không gửi, invalidation vẫn gửi", async () => {

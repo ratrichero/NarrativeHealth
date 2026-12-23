@@ -48,7 +48,14 @@ export async function GET() {
     ]);
     return NextResponse.json({
       success: true,
-      data: { ...data, precision, dailyCap: config.config.alertDailyCap, usage, recent },
+      data: {
+        ...data,
+        precision,
+        dailyCap: config.config.alertDailyCap,
+        clusterDailyCap: config.config.alertClusterDailyCap,
+        usage,
+        recent,
+      },
     });
   } catch (error) {
     console.error("[RADAR-ALERT-METRICS] GET /api/admin/radar/alert-stats", error);

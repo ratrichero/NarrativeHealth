@@ -7,6 +7,7 @@ import { deliverTelegramMessage } from "@/lib/services/alert-delivery.service";
 import {
   buildRadarAlertFailureText,
   DEFAULT_RADAR_ALERT_DAILY_CAP,
+  DEFAULT_RADAR_CLUSTER_ALERT_DAILY_CAP,
   RADAR_ALERT_OUTBOX_BACKOFF_SECONDS,
   RADAR_ALERT_OUTBOX_BATCH,
   RADAR_ALERT_OUTBOX_MAX_ATTEMPTS,
@@ -14,10 +15,12 @@ import {
   RADAR_OUTBOX_SEND_TIMEOUT_MS,
   drainRadarAlertOutbox,
   enqueueRadarOutbox,
+  isClusterOutboxAlertKey,
   isOverDailyCap,
   nextRadarOutboxAttempt,
   productionDeps,
   radarAlertDailyCap,
+  radarClusterAlertDailyCap,
   radarOutboxLeaseMs,
   type RadarOutboxDeps,
   type RadarOutboxRow,
@@ -30,7 +33,11 @@ jest.mock("@/lib/services/alert-delivery.service", () => ({
   deliverTelegramMessage: jest.fn(),
 }));
 
-const mockRadarConfig = { alertDailyCap: 30, alertWebhookUrl: "https://hook.test/radar" };
+const mockRadarConfig = {
+  alertDailyCap: 30,
+  alertClusterDailyCap: 8,
+  alertWebhookUrl: "https://hook.test/radar",
+};
 jest.mock("@/lib/settings/radar-config", () => ({
   readRadarRuntimeConfig: jest.fn(async () => ({ config: mockRadarConfig })),
   peekRadarRuntimeConfig: jest.fn(() => mockRadarConfig),
@@ -81,6 +88,7 @@ function harness(
   options: {
     rows?: RadarOutboxRow[];
     sentToday?: number;
+    clusterSentToday?: number;
     send?: RadarOutboxSendResult;
     activeDeliveries?: boolean;
     activeError?: boolean;
@@ -90,6 +98,7 @@ function harness(
   const deps: RadarOutboxDeps = {
     claimDue: jest.fn(async () => options.rows ?? [row()]),
     countSentToday: jest.fn(async () => options.sentToday ?? 0),
+    countClusterSentToday: jest.fn(async () => options.clusterSentToday ?? 0),
     send: jest.fn(async () => options.send ?? { ok: true }),
     markSent: jest.fn(async (id: number, attempts: number) => {
       events.push({ type: "sent", id, attempts });
@@ -144,6 +153,23 @@ describe("cap tin/ngày/kênh", () => {
     expect(isOverDailyCap(11, 12)).toBe(false);
     expect(isOverDailyCap(12, 12)).toBe(true);
     expect(isOverDailyCap(999, 0)).toBe(false);
+  });
+
+  it("cap cụm riêng: mặc định 8, 0 = không giới hạn, rác/âm dùng mặc định", () => {
+    expect(radarClusterAlertDailyCap("")).toBe(DEFAULT_RADAR_CLUSTER_ALERT_DAILY_CAP);
+    expect(radarClusterAlertDailyCap("0")).toBe(0);
+    expect(radarClusterAlertDailyCap("5")).toBe(5);
+    expect(radarClusterAlertDailyCap("abc")).toBe(DEFAULT_RADAR_CLUSTER_ALERT_DAILY_CAP);
+    expect(radarClusterAlertDailyCap("-3")).toBe(DEFAULT_RADAR_CLUSTER_ALERT_DAILY_CAP);
+  });
+
+  it("nhận diện alertKey cụm: key sự kiện side|... và tin cụm gộp", () => {
+    expect(isClusterOutboxAlertKey("gainer|cluster-x|new|2026-11-23")).toBe(true);
+    expect(isClusterOutboxAlertKey("loser|cluster-x|new|2026-11-23")).toBe(true);
+    expect(isClusterOutboxAlertKey("unusual|cluster-x|new|2026-11-23")).toBe(true);
+    expect(isClusterOutboxAlertKey("cluster-digest|2026-11-23T08:00|telegram:-1:")).toBe(true);
+    expect(isClusterOutboxAlertKey("WIF|continuation|2026-11-23")).toBe(false);
+    expect(isClusterOutboxAlertKey("digest|2026-11-23T08:00|telegram:-1:")).toBe(false);
   });
 });
 
@@ -581,6 +607,64 @@ describe("cap áp khi drain", () => {
       { type: "sent", id: 1, attempts: 1 },
       { type: "suppressed", id: 2, error: "daily cap 12 reached for telegram:-100:42" },
     ]);
+  });
+
+  it("cap cụm riêng: tin cụm vượt cap 8 bị SUPPRESSED, tin thường vẫn gửi", async () => {
+    const { deps, events } = harness({
+      sentToday: 0,
+      clusterSentToday: 8,
+      rows: [
+        row({
+          id: 1,
+          alertKey: "cluster-digest|2026-11-23T08:00|telegram:-100:42",
+          tier: "ACTIONABLE",
+          payload: { html: "<b>RADAR CLUSTER</b>" },
+        }),
+        row({ id: 2, alertKey: "WIF|continuation|2026-11-23", tier: "ACTIONABLE" }),
+      ],
+    });
+
+    const result = await drainRadarAlertOutbox({ now: NOW, deps, clusterCap: 8 });
+
+    expect(result).toEqual({ due: 2, sent: 1, retried: 0, failed: 0, suppressed: 1 });
+    expect(events).toEqual([
+      {
+        type: "suppressed",
+        id: 1,
+        error: "cluster daily cap 8 reached for telegram:-100:42",
+      },
+      { type: "sent", id: 2, attempts: 1 },
+    ]);
+    expect(deps.countClusterSentToday).toHaveBeenCalledTimes(1);
+    expect(deps.countSentToday).toHaveBeenCalledTimes(1);
+  });
+
+  it("cap cụm đọc từ radar.config (Admin) khi không truyền options.clusterCap", async () => {
+    mockRadarConfig.alertClusterDailyCap = 3;
+    try {
+      const { deps, events } = harness({
+        sentToday: 0,
+        clusterSentToday: 3,
+        rows: [
+          row({
+            id: 1,
+            alertKey: "cluster-digest|2026-11-23T08:00|telegram:-100:42",
+            tier: "ACTIONABLE",
+          }),
+        ],
+      });
+
+      const result = await drainRadarAlertOutbox({ now: NOW, deps });
+
+      expect(result).toEqual({ due: 1, sent: 0, retried: 0, failed: 0, suppressed: 1 });
+      expect(events[0]).toMatchObject({
+        type: "suppressed",
+        error: "cluster daily cap 3 reached for telegram:-100:42",
+      });
+      expect(deps.countSentToday).not.toHaveBeenCalled();
+    } finally {
+      mockRadarConfig.alertClusterDailyCap = 8;
+    }
   });
 
   it("không có dòng tới hạn → không làm gì", async () => {

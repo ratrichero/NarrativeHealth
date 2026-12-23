@@ -22,6 +22,8 @@ import {
 } from "@/lib/services/alert-delivery.service";
 
 export const RADAR_ALERT_DAILY_CAP_ENV = "RADAR_ALERT_DAILY_CAP";
+/** Cap riêng cho tin cụm (gộp) — để cụm không chiếm hết cap chung. */
+export const RADAR_CLUSTER_ALERT_DAILY_CAP_ENV = "RADAR_CLUSTER_ALERT_DAILY_CAP";
 /** Key app_settings chứa dedupe alert row (mảng SentAlert). */
 export const RADAR_ALERTS_SENT_KEY = "radar.alerts.sent";
 /** Key app_settings chứa dedupe alert cấp cụm. */
@@ -30,6 +32,8 @@ export const RADAR_CLUSTER_ALERTS_SENT_KEY = "radar.alerts.clusters.sent";
 export const RADAR_STATE_ALERTS_SENT_KEY = "radar.alerts.invalidations.sent";
 /** Số tin tối đa/kênh/ngày; 0 = không giới hạn. */
 export const DEFAULT_RADAR_ALERT_DAILY_CAP = 30;
+/** Số tin cụm tối đa/kênh/ngày; 0 = không giới hạn. */
+export const DEFAULT_RADAR_CLUSTER_ALERT_DAILY_CAP = 8;
 /** Số lần thử tối đa trước khi chuyển FAILED (lần đầu + 3 lần retry). */
 export const RADAR_ALERT_OUTBOX_MAX_ATTEMPTS = 4;
 /** Chờ sau lần lỗi thứ 1, 2, 3 (giây). Lần 4 → FAILED. */
@@ -96,6 +100,8 @@ export interface RadarOutboxDeps {
   /** `leaseMs` phải phủ hết batch — xem `radarOutboxLeaseMs`. */
   claimDue: (now: number, limit: number, leaseMs: number) => Promise<RadarOutboxRow[]>;
   countSentToday: (targetKey: string, now: number) => Promise<number>;
+  /** Số tin cụm đã gửi hôm nay cho target — dùng cap cụm riêng. */
+  countClusterSentToday?: (targetKey: string, now: number) => Promise<number>;
   send: (row: RadarOutboxRow) => Promise<RadarOutboxSendResult>;
   markSent: (id: number, attempts: number, at: number) => Promise<void>;
   markRetry: (id: number, attempts: number, nextAt: number, error: string) => Promise<void>;
@@ -145,6 +151,23 @@ export function isOverDailyCap(sentToday: number, cap: number): boolean {
   return cap > 0 && sentToday >= cap;
 }
 
+/** Cap tin cụm/ngày/kênh từ env; thiếu/hỏng → mặc định 8; 0 = không giới hạn. */
+export function radarClusterAlertDailyCap(
+  raw: string | undefined = process.env[RADAR_CLUSTER_ALERT_DAILY_CAP_ENV]
+): number {
+  if (raw === undefined || raw.trim() === "") return DEFAULT_RADAR_CLUSTER_ALERT_DAILY_CAP;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) return DEFAULT_RADAR_CLUSTER_ALERT_DAILY_CAP;
+  return Math.min(100, Math.floor(value));
+}
+
+/** Alert cụm trong outbox: key sự kiện (`side|...`) hoặc tin cụm gộp. */
+export function isClusterOutboxAlertKey(alertKey: string): boolean {
+  if (alertKey.startsWith("cluster-digest|")) return true;
+  const prefix = alertKey.split("|", 1)[0];
+  return prefix === "gainer" || prefix === "loser" || prefix === "unusual";
+}
+
 /** Nội dung cảnh báo vận hành khi một dòng outbox chuyển FAILED. */
 export function buildRadarAlertFailureText(
   row: RadarOutboxRow,
@@ -170,6 +193,19 @@ async function readAlertDailyCap(): Promise<number> {
     return config.alertDailyCap;
   } catch {
     return radarAlertDailyCap();
+  }
+}
+
+/** Cap cụm hiệu lực: DB/Admin (radar.config) > env > mặc định 8. */
+async function readClusterAlertDailyCap(): Promise<number> {
+  try {
+    const { config } = await readRadarRuntimeConfig();
+    if (typeof config.alertClusterDailyCap === "number" && Number.isFinite(config.alertClusterDailyCap)) {
+      return config.alertClusterDailyCap;
+    }
+    return radarClusterAlertDailyCap();
+  } catch {
+    return radarClusterAlertDailyCap();
   }
 }
 
@@ -302,6 +338,22 @@ export function productionDeps(): RadarOutboxDeps {
         WHERE target_key = ${targetKey}
           AND status = 'SENT'
           AND (tier IS NULL OR tier <> 'URGENT')
+          AND NOT (split_part(alert_key, '|', 1) IN ('gainer', 'loser', 'unusual')
+            OR alert_key LIKE 'cluster-digest|%')
+          AND sent_at >= (date_trunc('day', ${new Date(now)}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh')
+      `);
+      return Number(rowsOf(result)[0]?.sent ?? 0);
+    },
+
+    countClusterSentToday: async (targetKey, now) => {
+      const result = await db.execute(sql`
+        SELECT count(*)::int AS sent
+        FROM radar_alert_outbox
+        WHERE target_key = ${targetKey}
+          AND status = 'SENT'
+          AND (tier IS NULL OR tier <> 'URGENT')
+          AND (split_part(alert_key, '|', 1) IN ('gainer', 'loser', 'unusual')
+            OR alert_key LIKE 'cluster-digest|%')
           AND sent_at >= (date_trunc('day', ${new Date(now)}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh')
       `);
       return Number(rowsOf(result)[0]?.sent ?? 0);
@@ -438,12 +490,14 @@ export async function drainRadarAlertOutbox(
     now?: number;
     limit?: number;
     cap?: number;
+    clusterCap?: number;
     deps?: Partial<RadarOutboxDeps>;
   } = {}
 ): Promise<RadarOutboxDrainResult> {
   const now = options.now ?? Date.now();
   const deps: RadarOutboxDeps = { ...productionDeps(), ...options.deps };
   const cap = options.cap ?? (await readAlertDailyCap());
+  const clusterCap = options.clusterCap ?? (await readClusterAlertDailyCap());
   const limit = options.limit ?? RADAR_ALERT_OUTBOX_BATCH;
   const rows = await deps.claimDue(now, limit, radarOutboxLeaseMs(limit));
   const result: RadarOutboxDrainResult = {
@@ -459,17 +513,26 @@ export async function drainRadarAlertOutbox(
     // URGENT có ngân sách riêng — không bị cap chặn và không chiếm slot của
     // ACTIONABLE/WATCH (countSentToday bỏ dòng URGENT), nên slot cap không bị
     // lấp bằng tin yếu. Claim cũng xếp URGENT lên đầu batch.
-    if (
-      row.tier !== "URGENT" &&
-      isOverDailyCap(await deps.countSentToday(row.targetKey, now), cap)
-    ) {
-      console.warn(
-        `[RADAR-ALERT] Cap ngày ${cap} đã đạt cho ${row.targetKey} — bỏ alert ` +
-          `${row.alertKey} (id=${row.id}, tier=${row.tier ?? "?"})`
-      );
-      await deps.markSuppressed(row.id, `daily cap ${cap} reached for ${row.targetKey}`);
-      result.suppressed += 1;
-      continue;
+    if (row.tier !== "URGENT") {
+      const isCluster = isClusterOutboxAlertKey(row.alertKey);
+      const rowCap = isCluster ? clusterCap : cap;
+      const sentToday = isCluster
+        ? deps.countClusterSentToday
+          ? await deps.countClusterSentToday(row.targetKey, now)
+          : 0
+        : await deps.countSentToday(row.targetKey, now);
+      if (isOverDailyCap(sentToday, rowCap)) {
+        const reason = isCluster
+          ? `cluster daily cap ${rowCap} reached for ${row.targetKey}`
+          : `daily cap ${rowCap} reached for ${row.targetKey}`;
+        console.warn(
+          `[RADAR-ALERT] ${isCluster ? "Cap cụm" : "Cap ngày"} ${rowCap} đã đạt cho ${row.targetKey} — bỏ alert ` +
+            `${row.alertKey} (id=${row.id}, tier=${row.tier ?? "?"})`
+        );
+        await deps.markSuppressed(row.id, reason);
+        result.suppressed += 1;
+        continue;
+      }
     }
 
     const sent: RadarOutboxSendResult = await deps.send(row).catch((error) => ({
