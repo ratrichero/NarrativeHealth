@@ -38,6 +38,17 @@ interface OutboxUsageRow {
   targetKey: string;
   cappedSent: number;
   urgentSent: number;
+  clusterSent: number;
+}
+
+interface ClusterSuppressionReason {
+  reason: string;
+  count: number;
+}
+
+interface ClusterAlertsByDay {
+  day: string;
+  count: number;
 }
 
 interface RecentOutboxRow {
@@ -59,8 +70,13 @@ interface AlertStatsPayload {
   deliverySamples: number;
   deliveryP95Seconds: number | null;
   dailyCap?: number;
+  clusterDailyCap?: number;
+  clusterHighDailyCap?: number;
+  clusterLowDailyCap?: number;
   usage?: OutboxUsageRow[];
   recent?: RecentOutboxRow[];
+  clusterSuppressionReasons?: ClusterSuppressionReason[];
+  clusterAlertsByDay?: ClusterAlertsByDay[];
   precision: {
     windowDays: number;
     cells: PrecisionCell[];
@@ -155,6 +171,22 @@ export function RadarAlertQualityCard() {
                       : ""
                   }`
                 : "· hôm nay chưa gửi tin nào"}
+            </p>
+            <p className="mt-1 text-[11px] text-slate-400">
+              Cap cụm:{" "}
+              <span className="font-semibold tabular-nums text-slate-200">
+                {data.clusterDailyCap === undefined
+                  ? "—"
+                  : data.clusterDailyCap === 0
+                    ? "không giới hạn"
+                    : `${data.clusterDailyCap} tin/kênh`}
+              </span>{" "}
+              (quan trọng {data.clusterHighDailyCap ?? "—"} · cập nhật {data.clusterLowDailyCap ?? "—"}){" "}
+              {Array.isArray(data.usage) && data.usage.length > 0
+                ? `· hôm nay: ${data.usage
+                    .map((u) => `${u.targetKey} ${u.clusterSent}`)
+                    .join(" · ")}`
+                : "· hôm nay chưa gửi tin cụm nào"}
             </p>
             {(Array.isArray(data.byTier) ? data.byTier : []).length === 0 ? (
               <p className="mt-1 text-xs text-slate-500">Chưa có alert nào trong cửa sổ.</p>
@@ -298,6 +330,43 @@ export function RadarAlertQualityCard() {
               </div>
             </div>
           ) : null}
+
+          <div>
+            <h4 className="text-xs font-semibold text-slate-200">Lý do chặn cụm (7 ngày)</h4>
+            {!Array.isArray(data.clusterSuppressionReasons) ||
+            data.clusterSuppressionReasons.length === 0 ? (
+              <p className="mt-1 text-xs text-slate-500">Chưa có tin cụm nào bị chặn.</p>
+            ) : (
+              <div className="mt-1 flex flex-wrap gap-2">
+                {data.clusterSuppressionReasons.map((row) => (
+                  <span
+                    key={row.reason}
+                    className="rounded-full border border-slate-700 bg-slate-950/60 px-2 py-0.5 text-[11px] text-slate-300"
+                  >
+                    {row.reason}: {row.count}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div>
+            <h4 className="text-xs font-semibold text-slate-200">Tin cụm theo ngày (7 ngày)</h4>
+            {!Array.isArray(data.clusterAlertsByDay) || data.clusterAlertsByDay.length === 0 ? (
+              <p className="mt-1 text-xs text-slate-500">Chưa có tin cụm nào được gửi.</p>
+            ) : (
+              <div className="mt-1 flex flex-wrap gap-2">
+                {data.clusterAlertsByDay.map((row) => (
+                  <span
+                    key={row.day}
+                    className="rounded-full border border-slate-700 bg-slate-950/60 px-2 py-0.5 text-[11px] text-slate-300"
+                  >
+                    {row.day}: {row.count}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

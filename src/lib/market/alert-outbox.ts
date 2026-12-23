@@ -102,6 +102,8 @@ export interface RadarOutboxDeps {
   countSentToday: (targetKey: string, now: number) => Promise<number>;
   /** Số tin cụm đã gửi hôm nay cho target — dùng cap cụm riêng. */
   countClusterSentToday?: (targetKey: string, now: number) => Promise<number>;
+  countClusterHighSentToday?: (targetKey: string, now: number) => Promise<number>;
+  countClusterLowSentToday?: (targetKey: string, now: number) => Promise<number>;
   send: (row: RadarOutboxRow) => Promise<RadarOutboxSendResult>;
   markSent: (id: number, attempts: number, at: number) => Promise<void>;
   markRetry: (id: number, attempts: number, nextAt: number, error: string) => Promise<void>;
@@ -168,6 +170,15 @@ export function isClusterOutboxAlertKey(alertKey: string): boolean {
   return prefix === "gainer" || prefix === "loser" || prefix === "unusual";
 }
 
+export function isHighClusterAlert(alertKey: string, tier: string | null | undefined): boolean {
+  const key = String(alertKey ?? "");
+  if (key.startsWith("cluster-digest|")) {
+    return tier === "URGENT" || tier === "ACTIONABLE";
+  }
+  const type = key.split("|")[2]?.trim().toLowerCase();
+  return type === "new" || type === "leader-change";
+}
+
 /** Nội dung cảnh báo vận hành khi một dòng outbox chuyển FAILED. */
 export function buildRadarAlertFailureText(
   row: RadarOutboxRow,
@@ -209,6 +220,36 @@ async function readClusterAlertDailyCap(): Promise<number> {
   }
 }
 
+async function readClusterHighAlertDailyCap(): Promise<number> {
+  try {
+    const { config } = await readRadarRuntimeConfig();
+    if (typeof config.alertClusterHighDailyCap === "number" && Number.isFinite(config.alertClusterHighDailyCap)) {
+      return config.alertClusterHighDailyCap;
+    }
+    if (typeof config.alertClusterDailyCap === "number" && Number.isFinite(config.alertClusterDailyCap)) {
+      return config.alertClusterDailyCap;
+    }
+    return 8;
+  } catch {
+    return 8;
+  }
+}
+
+async function readClusterLowAlertDailyCap(): Promise<number> {
+  try {
+    const { config } = await readRadarRuntimeConfig();
+    if (typeof config.alertClusterLowDailyCap === "number" && Number.isFinite(config.alertClusterLowDailyCap)) {
+      return config.alertClusterLowDailyCap;
+    }
+    if (typeof config.alertClusterDailyCap === "number" && Number.isFinite(config.alertClusterDailyCap)) {
+      return config.alertClusterDailyCap;
+    }
+    return 4;
+  } catch {
+    return 4;
+  }
+}
+
 /**
  * Thời điểm thử lại: ưu tiên `retry_after` của Telegram (429); nếu không có thì
  * backoff 30s → 2m → 10m. `failedAttempts` là số lần đã lỗi sau lần này.
@@ -238,8 +279,10 @@ export function nextRadarOutboxAttempt(
  */
 export async function enqueueRadarOutbox(
   deliveries: RadarOutboxDelivery[],
-  now: number = Date.now()
+  now: number = Date.now(),
+  options?: { skipClusterCap?: boolean }
 ): Promise<number> {
+  void options;
   if (deliveries.length === 0) return 0;
   const inserted = await db
     .insert(radarAlertOutbox)
@@ -354,6 +397,46 @@ export function productionDeps(): RadarOutboxDeps {
           AND (tier IS NULL OR tier <> 'URGENT')
           AND (split_part(alert_key, '|', 1) IN ('gainer', 'loser', 'unusual')
             OR alert_key LIKE 'cluster-digest|%')
+          AND sent_at >= (date_trunc('day', ${new Date(now)}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh')
+      `);
+      return Number(rowsOf(result)[0]?.sent ?? 0);
+    },
+
+    countClusterHighSentToday: async (targetKey, now) => {
+      const result = await db.execute(sql`
+        SELECT count(*)::int AS sent
+        FROM radar_alert_outbox
+        WHERE target_key = ${targetKey}
+          AND status = 'SENT'
+          AND (tier IS NULL OR tier <> 'URGENT')
+          AND (split_part(alert_key, '|', 1) IN ('gainer', 'loser', 'unusual')
+            OR alert_key LIKE 'cluster-digest|%')
+          AND (
+            (split_part(alert_key, '|', 1) IN ('gainer', 'loser', 'unusual')
+              AND split_part(alert_key, '|', 3) IN ('new', 'leader-change'))
+            OR (alert_key LIKE 'cluster-digest|%'
+              AND tier IN ('URGENT', 'ACTIONABLE'))
+          )
+          AND sent_at >= (date_trunc('day', ${new Date(now)}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh')
+      `);
+      return Number(rowsOf(result)[0]?.sent ?? 0);
+    },
+
+    countClusterLowSentToday: async (targetKey, now) => {
+      const result = await db.execute(sql`
+        SELECT count(*)::int AS sent
+        FROM radar_alert_outbox
+        WHERE target_key = ${targetKey}
+          AND status = 'SENT'
+          AND (tier IS NULL OR tier <> 'URGENT')
+          AND (split_part(alert_key, '|', 1) IN ('gainer', 'loser', 'unusual')
+            OR alert_key LIKE 'cluster-digest|%')
+          AND NOT (
+            (split_part(alert_key, '|', 1) IN ('gainer', 'loser', 'unusual')
+              AND split_part(alert_key, '|', 3) IN ('new', 'leader-change'))
+            OR (alert_key LIKE 'cluster-digest|%'
+              AND tier IN ('URGENT', 'ACTIONABLE'))
+          )
           AND sent_at >= (date_trunc('day', ${new Date(now)}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh')
       `);
       return Number(rowsOf(result)[0]?.sent ?? 0);
@@ -491,6 +574,7 @@ export async function drainRadarAlertOutbox(
     limit?: number;
     cap?: number;
     clusterCap?: number;
+    skipClusterCap?: boolean;
     deps?: Partial<RadarOutboxDeps>;
   } = {}
 ): Promise<RadarOutboxDrainResult> {
@@ -498,6 +582,9 @@ export async function drainRadarAlertOutbox(
   const deps: RadarOutboxDeps = { ...productionDeps(), ...options.deps };
   const cap = options.cap ?? (await readAlertDailyCap());
   const clusterCap = options.clusterCap ?? (await readClusterAlertDailyCap());
+  const clusterHighCap = options.clusterCap ?? (await readClusterHighAlertDailyCap());
+  const clusterLowCap = options.clusterCap ?? (await readClusterLowAlertDailyCap());
+  const skipClusterCap = options.skipClusterCap === true;
   const limit = options.limit ?? RADAR_ALERT_OUTBOX_BATCH;
   const rows = await deps.claimDue(now, limit, radarOutboxLeaseMs(limit));
   const result: RadarOutboxDrainResult = {
@@ -515,12 +602,26 @@ export async function drainRadarAlertOutbox(
     // lấp bằng tin yếu. Claim cũng xếp URGENT lên đầu batch.
     if (row.tier !== "URGENT") {
       const isCluster = isClusterOutboxAlertKey(row.alertKey);
-      const rowCap = isCluster ? clusterCap : cap;
-      const sentToday = isCluster
-        ? deps.countClusterSentToday
-          ? await deps.countClusterSentToday(row.targetKey, now)
-          : 0
-        : await deps.countSentToday(row.targetKey, now);
+      const isHighCluster = isCluster && isHighClusterAlert(row.alertKey, row.tier);
+      const rowCap = isCluster
+        ? isHighCluster
+          ? clusterHighCap
+          : clusterLowCap
+        : cap;
+      const sentToday =
+        skipClusterCap && isCluster
+          ? 0
+          : isCluster
+            ? (isHighCluster
+                ? deps.countClusterHighSentToday
+                : deps.countClusterLowSentToday)
+              ? await (isHighCluster
+                  ? deps.countClusterHighSentToday!(row.targetKey, now)
+                  : deps.countClusterLowSentToday!(row.targetKey, now))
+              : deps.countClusterSentToday
+                ? await deps.countClusterSentToday(row.targetKey, now)
+                : 0
+            : await deps.countSentToday(row.targetKey, now);
       if (isOverDailyCap(sentToday, rowCap)) {
         const reason = isCluster
           ? `cluster daily cap ${rowCap} reached for ${row.targetKey}`

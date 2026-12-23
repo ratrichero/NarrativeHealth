@@ -99,6 +99,8 @@ function harness(
     claimDue: jest.fn(async () => options.rows ?? [row()]),
     countSentToday: jest.fn(async () => options.sentToday ?? 0),
     countClusterSentToday: jest.fn(async () => options.clusterSentToday ?? 0),
+    countClusterHighSentToday: jest.fn(async () => options.clusterSentToday ?? 0),
+    countClusterLowSentToday: jest.fn(async () => 0),
     send: jest.fn(async () => options.send ?? { ok: true }),
     markSent: jest.fn(async (id: number, attempts: number) => {
       events.push({ type: "sent", id, attempts });
@@ -635,7 +637,7 @@ describe("cap áp khi drain", () => {
       },
       { type: "sent", id: 2, attempts: 1 },
     ]);
-    expect(deps.countClusterSentToday).toHaveBeenCalledTimes(1);
+    expect(deps.countClusterHighSentToday).toHaveBeenCalledTimes(1);
     expect(deps.countSentToday).toHaveBeenCalledTimes(1);
   });
 

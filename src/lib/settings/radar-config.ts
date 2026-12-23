@@ -48,6 +48,18 @@ export interface RadarRuntimeConfig {
   alertDailyCap: number;
   /** Cap riêng cho tin cụm mỗi ngày mỗi kênh (0 = không giới hạn). */
   alertClusterDailyCap: number;
+  /** Cap cho cụm mới/đổi leader (quan trọng hơn). */
+  alertClusterHighDailyCap: number;
+  /** Cap cho cụm tăng/giảm độ mạnh (nhiễu hơn). */
+  alertClusterLowDailyCap: number;
+  /** Ngưỡng biên độ tối thiểu của cụm để gửi alert (%). */
+  alertClusterMinMovePct: number;
+  /** Số coin tối thiểu của cụm để gửi alert. */
+  alertClusterMinSize: number;
+  /** Nhãn cụm bị tắt, cách nhau bằng dấu phẩy. */
+  alertClusterMutedLabels: string;
+  /** Tự điều chỉnh ngưỡng cụm theo mức dùng cap. */
+  alertClusterAutoTune: boolean;
   // Catalyst (RADAR-06)
   catalystTriggerVolumeZ: number;
   catalystTriggerVolumeRatio: number;
@@ -73,7 +85,7 @@ export interface RadarConfigField {
   label: string;
   hint: string;
   group: RadarConfigGroup;
-  type: "int" | "float" | "bool" | "url" | "targets";
+  type: "int" | "float" | "bool" | "url" | "targets" | "text";
   min?: number;
   max?: number;
   step?: number;
@@ -239,6 +251,63 @@ export const RADAR_CONFIG_FIELDS: RadarConfigField[] = [
     type: "int",
     min: 0,
     max: 100,
+  },
+  {
+    key: "alertClusterHighDailyCap",
+    env: "RADAR_CLUSTER_HIGH_ALERT_DAILY_CAP",
+    label: "Cap cụm quan trọng/ngày/kênh",
+    hint: "Cap cho cụm mới và đổi leader. 0 = không giới hạn.",
+    group: "alert",
+    type: "int",
+    min: 0,
+    max: 100,
+  },
+  {
+    key: "alertClusterLowDailyCap",
+    env: "RADAR_CLUSTER_LOW_ALERT_DAILY_CAP",
+    label: "Cap cụm cập nhật/ngày/kênh",
+    hint: "Cap cho cụm tăng/giảm độ mạnh. 0 = không giới hạn.",
+    group: "alert",
+    type: "int",
+    min: 0,
+    max: 100,
+  },
+  {
+    key: "alertClusterMinMovePct",
+    env: "RADAR_CLUSTER_MIN_MOVE_PCT",
+    label: "Biên độ tối thiểu của cụm (%)",
+    hint: "Cụm có |TB 24h| nhỏ hơn ngưỡng này bị bỏ.",
+    group: "alert",
+    type: "float",
+    min: 0,
+    max: 100,
+    step: 0.5,
+  },
+  {
+    key: "alertClusterMinSize",
+    env: "RADAR_CLUSTER_MIN_SIZE",
+    label: "Số coin tối thiểu của cụm",
+    hint: "Cụm nhỏ hơn số này bị bỏ.",
+    group: "alert",
+    type: "int",
+    min: 3,
+    max: 20,
+  },
+  {
+    key: "alertClusterMutedLabels",
+    env: "RADAR_CLUSTER_MUTED_LABELS",
+    label: "Nhãn cụm bị tắt",
+    hint: "Danh sách nhãn cụm, cách nhau bằng dấu phẩy. Để trống = không tắt nhãn nào.",
+    group: "alert",
+    type: "text",
+  },
+  {
+    key: "alertClusterAutoTune",
+    env: "RADAR_CLUSTER_AUTO_TUNE",
+    label: "Tự điều chỉnh ngưỡng cụm",
+    hint: "Bật để tự tăng/giảm biên độ tối thiểu theo mức dùng cap.",
+    group: "alert",
+    type: "bool",
   },
   {
     key: "alertMinConfirmations",
@@ -432,6 +501,24 @@ export function envRadarConfig(env: NodeJS.ProcessEnv = process.env): RadarRunti
       100,
       Math.floor(num("RADAR_CLUSTER_ALERT_DAILY_CAP", 8))
     ),
+    alertClusterHighDailyCap: Math.min(
+      100,
+      Math.floor(num("RADAR_CLUSTER_HIGH_ALERT_DAILY_CAP", 8))
+    ),
+    alertClusterLowDailyCap: Math.min(
+      100,
+      Math.floor(num("RADAR_CLUSTER_LOW_ALERT_DAILY_CAP", 4))
+    ),
+    alertClusterMinMovePct: Math.min(
+      100,
+      Math.max(0, num("RADAR_CLUSTER_MIN_MOVE_PCT", 3))
+    ),
+    alertClusterMinSize: Math.min(
+      20,
+      Math.max(3, Math.floor(num("RADAR_CLUSTER_MIN_SIZE", 3)))
+    ),
+    alertClusterMutedLabels: String(env.RADAR_CLUSTER_MUTED_LABELS ?? "").trim(),
+    alertClusterAutoTune: flag("RADAR_CLUSTER_AUTO_TUNE", false),
     catalystTriggerVolumeZ: num("CATALYST_TRIGGER_VOLUME_Z", 2),
     catalystTriggerVolumeRatio: num("CATALYST_TRIGGER_VOLUME_RATIO", 2.2),
     catalystTriggerAbsChangePct: num("CATALYST_TRIGGER_ABS_CHANGE_PCT", 10),
@@ -490,6 +577,10 @@ export function coerceFieldValue(
       throw new RadarConfigError(`${spec.label}: URL phải bắt đầu bằng http(s)://.`);
     }
     return value.slice(0, 500);
+  }
+  if (spec.type === "text") {
+    if (raw === null || raw === undefined) return "";
+    return String(raw).trim().slice(0, 500);
   }
   const value = typeof raw === "number" ? raw : Number(raw);
   if (!Number.isFinite(value)) throw new RadarConfigError(`${spec.label}: phải là số.`);

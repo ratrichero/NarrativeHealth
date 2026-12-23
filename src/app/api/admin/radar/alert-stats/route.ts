@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import {
   readRadarAlertDailyUsage,
   readRadarAlertStats,
+  readRadarClusterAlertsByDay,
+  readRadarClusterSuppressionReasons,
   readRecentRadarOutbox,
 } from "@/lib/market/alert-stats";
 import { readAlertPrecision } from "@/lib/market/alert-precision";
@@ -21,7 +23,8 @@ export const dynamic = "force-dynamic";
 // dòng outbox gần nhất với trạng thái + lý do) để Admin thấy alert bị chặn/lỗi.
 export async function GET() {
   try {
-    const [data, precision, config, usage, recent] = await Promise.all([
+    const [data, precision, config, usage, recent, clusterSuppressionReasons, clusterAlertsByDay] =
+    await Promise.all([
       readRadarAlertStats(7),
       readAlertPrecision(30).catch((error) => {
         console.warn(
@@ -45,6 +48,20 @@ export async function GET() {
         );
         return [];
       }),
+      readRadarClusterSuppressionReasons(7).catch((error) => {
+        console.warn(
+          "[RADAR-ALERT-STATS] không đọc được lý do chặn cụm:",
+          error instanceof Error ? error.message : error
+        );
+        return [];
+      }),
+      readRadarClusterAlertsByDay(7).catch((error) => {
+        console.warn(
+          "[RADAR-ALERT-STATS] không đọc được lịch sử cụm:",
+          error instanceof Error ? error.message : error
+        );
+        return [];
+      }),
     ]);
     return NextResponse.json({
       success: true,
@@ -53,8 +70,12 @@ export async function GET() {
         precision,
         dailyCap: config.config.alertDailyCap,
         clusterDailyCap: config.config.alertClusterDailyCap,
+        clusterHighDailyCap: config.config.alertClusterHighDailyCap,
+        clusterLowDailyCap: config.config.alertClusterLowDailyCap,
         usage,
         recent,
+        clusterSuppressionReasons,
+        clusterAlertsByDay,
       },
     });
   } catch (error) {

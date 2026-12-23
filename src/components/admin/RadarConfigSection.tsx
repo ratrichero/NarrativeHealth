@@ -17,7 +17,7 @@ export interface RadarConfigField {
   label: string;
   hint: string;
   group: "cluster" | "alert" | "catalyst" | "scheduler";
-  type: "int" | "float" | "bool" | "url" | "targets";
+  type: "int" | "float" | "bool" | "url" | "targets" | "text";
   min?: number;
   max?: number;
   step?: number;
@@ -249,6 +249,7 @@ function sameAsEnv(field: RadarConfigField, value: unknown, envValue: unknown): 
   if (field.type === "bool") return Boolean(value) === Boolean(envValue);
   if (field.type === "targets") return canonicalTargets(value) === canonicalTargets(envValue);
   if (field.type === "url") return String(value ?? "").trim() === String(envValue ?? "").trim();
+  if (field.type === "text") return String(value ?? "").trim() === String(envValue ?? "").trim();
   return Number(value) === Number(envValue);
 }
 
@@ -277,6 +278,8 @@ export function buildRadarConfigPayload(
     } else if (field.type === "targets") {
       value = parseTargetsDraft(field, raw);
     } else if (field.type === "url") {
+      value = String(raw ?? "").trim();
+    } else if (field.type === "text") {
       value = String(raw ?? "").trim();
     } else {
       const text = String(raw ?? "").trim();
@@ -312,6 +315,7 @@ export function RadarConfigSection() {
   const [unpinned, setUnpinned] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [testingWebhook, setTestingWebhook] = useState(false);
+  const [testingCluster, setTestingCluster] = useState(false);
   const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   const { data, isLoading, error } = useQuery<RadarConfigPayload>({
@@ -428,6 +432,31 @@ export function RadarConfigSection() {
     }
   };
 
+  const testCluster = async () => {
+    setTestingCluster(true);
+    setMessage(null);
+    try {
+      const res = await fetch("/api/admin/radar/config/test-cluster", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const json = await res.json();
+      if (!json.success) throw new Error(json.error ?? "Không gửi được tin cụm.");
+      setMessage({
+        kind: "ok",
+        text: `Đã gửi tin cụm thử (${json.data?.dispatched ?? 0} tin).`,
+      });
+    } catch (err) {
+      setMessage({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Không gửi được tin cụm.",
+      });
+    } finally {
+      setTestingCluster(false);
+    }
+  };
+
   const resetToEnv = () => {
     if (!data) return;
     setEdited(toDraft({ ...data, config: data.env }));
@@ -518,6 +547,18 @@ export function RadarConfigSection() {
               <Send className="h-3.5 w-3.5" />
             )}
             Gửi webhook thử
+          </button>
+          <button
+            onClick={() => void testCluster()}
+            disabled={testingCluster || saving}
+            className="flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-60"
+          >
+            {testingCluster ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Send className="h-3.5 w-3.5" />
+            )}
+            Gửi tin cụm thử
           </button>
           <button
             onClick={resetToEnv}
@@ -626,6 +667,14 @@ export function RadarConfigSection() {
                       type="url"
                       value={String(value)}
                       placeholder="https://…"
+                      onChange={(e) => updateDraft(field, e.target.value)}
+                      className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100 placeholder:text-slate-600"
+                    />
+                  ) : field.type === "text" ? (
+                    <input
+                      type="text"
+                      value={String(value)}
+                      placeholder="Nhãn cụm cách nhau bằng dấu phẩy"
                       onChange={(e) => updateDraft(field, e.target.value)}
                       className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100 placeholder:text-slate-600"
                     />

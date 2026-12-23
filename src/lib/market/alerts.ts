@@ -14,7 +14,7 @@ import type { Bias } from "@/lib/market/scoring";
 import { matchCatalystsForSymbol } from "@/lib/catalyst/matching";
 import { readRecentCatalystFacts } from "@/lib/catalyst/store";
 import type { CatalystFact } from "@/lib/catalyst/types";
-import { peekRadarRuntimeConfig, readRadarRuntimeConfig } from "@/lib/settings/radar-config";
+import { peekRadarRuntimeConfig, readRadarRuntimeConfig, updateRadarRuntimeConfig } from "@/lib/settings/radar-config";
 import { buildSetup, type SetupLevels } from "@/lib/market/setup";
 import {
   escapeTelegramHtml,
@@ -675,9 +675,25 @@ export const CLUSTER_ALERT_MIN_SIZE = 3;
 export const CLUSTER_ALERT_MIN_MOVE_PCT = 3;
 /** Cooldown theo nhóm member: cụm cùng member chỉ báo một lần trong 6 giờ. */
 export const CLUSTER_ALERT_COOLDOWN_HOURS = 6;
+/** Mức trùng thành viên để coi là cụm lặp (0–1). */
+export const CLUSTER_REPEAT_OVERLAP_THRESHOLD = 0.8;
+let clusterAutoTuneLastAt = 0;
+
+export function clusterAlertMinSize(): number {
+  const value = peekRadarRuntimeConfig().alertClusterMinSize;
+  return Number.isFinite(value) && value >= 3 ? Math.floor(value) : CLUSTER_ALERT_MIN_SIZE;
+}
+
+export function clusterAlertMinMovePct(): number {
+  const value = peekRadarRuntimeConfig().alertClusterMinMovePct;
+  return Number.isFinite(value) && value >= 0 ? value : CLUSTER_ALERT_MIN_MOVE_PCT;
+}
 
 export function isClusterAlertWorthwhile(event: ClusterEvent): boolean {
-  return event.size >= CLUSTER_ALERT_MIN_SIZE && Math.abs(event.avgChangePct) >= CLUSTER_ALERT_MIN_MOVE_PCT;
+  return (
+    event.size >= clusterAlertMinSize() &&
+    Math.abs(event.avgChangePct) >= clusterAlertMinMovePct()
+  );
 }
 
 /** Khoá nhận diện cụm theo tập member (bất kể clusterId đổi khi member đổi nhẹ). */
@@ -768,7 +784,7 @@ export function isClusterRepeatAlert(
   since: number,
   now: number = Date.now()
 ): boolean {
-  if (event.type !== "new") return false;
+  if (event.type !== "new" && event.type !== "leader-change") return false;
   const members = new Set(event.members.map((member) => member.toUpperCase()));
   for (const entry of sent) {
     const at = Date.parse(entry.at);
@@ -776,13 +792,10 @@ export function isClusterRepeatAlert(
     const keyClusterId = String(entry.key ?? "").split("|")[1];
     if (keyClusterId === event.clusterId || entry.symbol === event.clusterId) return true;
     const previous = sentClusterMembers(entry);
-    if (
-      members.size > 0 &&
-      previous.length === members.size &&
-      previous.every((member) => members.has(member))
-    ) {
-      return true;
-    }
+    if (members.size === 0 || previous.length === 0) continue;
+    const overlap = previous.filter((member) => members.has(member)).length;
+    const union = new Set([...members, ...previous]).size;
+    if (union > 0 && overlap / union >= CLUSTER_REPEAT_OVERLAP_THRESHOLD) return true;
   }
   return false;
 }
@@ -1986,7 +1999,7 @@ export interface ClusterAlertDeps {
 export async function dispatchClusterAlerts(
   events: ClusterEvent[],
   market: RadarMarketContext,
-  deps: Partial<ClusterAlertDeps> = {}
+  deps: Partial<ClusterAlertDeps> & { force?: boolean } = {}
 ): Promise<number> {
   if (process.env.NODE_ENV === "test" || process.env.RADAR_DEMO === "1") return 0;
   if (events.length === 0) return 0;
@@ -2030,13 +2043,30 @@ export async function dispatchClusterAlerts(
   });
   const keys = new Set(kept.map((item) => item.key));
   const opts = alertOptions();
+  const mutedLabels = new Set(
+    String(peekRadarRuntimeConfig().alertClusterMutedLabels ?? "")
+      .split(",")
+      .map((label) => label.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const activeEvents =
+    mutedLabels.size === 0
+      ? events
+      : events.filter(
+          (event) => !mutedLabels.has(String(event.label ?? "").trim().toLowerCase())
+        );
+
   const nowMs = Date.now();
   const cooldownStart = nowMs - (opts.cooldownHours ?? CLUSTER_ALERT_COOLDOWN_HOURS) * 3_600_000;
   const repeatSince = nowMs - KEEP_DAYS * 86_400_000;
-  const candidates = selectClusterAlertEvents(events, keys, day).filter(
-    (event) =>
-      !isClusterCooling(event, kept, cooldownStart, nowMs) &&
-      !isClusterRepeatAlert(event, kept, repeatSince, nowMs)
+  const candidates = (deps.force
+    ? selectClusterAlertEvents(activeEvents, new Set(), day)
+    : selectClusterAlertEvents(activeEvents, keys, day)
+  ).filter((event) =>
+    deps.force
+      ? true
+      : !isClusterCooling(event, kept, cooldownStart, nowMs) &&
+        !isClusterRepeatAlert(event, kept, repeatSince, nowMs)
   );
   if (candidates.length === 0) return 0;
 
@@ -2055,7 +2085,9 @@ export async function dispatchClusterAlerts(
   if (deliveries.length === 0) return 0;
 
   try {
-    const inserted = await io.enqueue(deliveries, queuedAt.getTime());
+    const inserted = await io.enqueue(deliveries, queuedAt.getTime(), {
+      skipClusterCap: Boolean(deps.force),
+    });
     if (inserted === 0) return 0;
   } catch (error) {
     console.warn(
@@ -2083,6 +2115,23 @@ export async function dispatchClusterAlerts(
       members: event.members.map((member) => member.toUpperCase()),
     });
   }
+  if (peekRadarRuntimeConfig().alertClusterAutoTune && !deps.force) {
+    const nowMs = Date.now();
+    if (nowMs - clusterAutoTuneLastAt > 30 * 60 * 1000) {
+      const current = peekRadarRuntimeConfig().alertClusterMinMovePct;
+      let next = current;
+      if (candidates.length > 8) next = Math.min(10, current + 0.5);
+      else if (candidates.length < 2) next = Math.max(1, current - 0.5);
+      if (next !== current) {
+        await updateRadarRuntimeConfig(
+          { alertClusterMinMovePct: next },
+          "auto-tune"
+        ).catch(() => {});
+        clusterAutoTuneLastAt = nowMs;
+      }
+    }
+  }
+
   try {
     await io.writeSent(kept.slice(-MAX_SENT), CLUSTER_KEY);
   } catch (error) {

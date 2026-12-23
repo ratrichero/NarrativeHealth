@@ -127,6 +127,16 @@ export interface RadarDailyUsageRow {
   clusterSent: number;
 }
 
+export interface RadarClusterSuppressionReason {
+  reason: string;
+  count: number;
+}
+
+export interface RadarClusterAlertsByDay {
+  day: string;
+  count: number;
+}
+
 /** Dòng outbox gần nhất (mới → cũ) để Admin thấy alert bị chặn/lỗi và lý do. */
 export async function readRecentRadarOutbox(limit = 50): Promise<RadarOutboxRecentRow[]> {
   const take = Math.min(200, Math.max(1, Math.floor(limit)));
@@ -198,4 +208,50 @@ export async function readRadarAlertStats(windowDays = 7): Promise<RadarAlertSta
     detectedAt: isoOrNull(row.detected_at),
   }));
   return summarizeRadarAlertStats(rows, days);
+}
+
+/** Lý do chặn tin cụm trong cửa sổ gần nhất (7 ngày). */
+export async function readRadarClusterSuppressionReasons(
+  windowDays = 7
+): Promise<RadarClusterSuppressionReason[]> {
+  const days = Math.min(90, Math.max(1, Math.floor(windowDays)));
+  const result = await db.execute(sql`
+    SELECT coalesce(nullif(last_error, ''), 'không rõ') AS reason,
+           count(*)::int AS count
+    FROM radar_alert_outbox
+    WHERE status = 'SUPPRESSED'
+      AND created_at >= now() - ${days} * interval '1 day'
+      AND (split_part(alert_key, '|', 1) IN ('gainer', 'loser', 'unusual')
+           OR alert_key LIKE 'cluster-digest|%')
+    GROUP BY 1
+    ORDER BY count DESC, reason ASC
+    LIMIT 10
+  `);
+  return rowsOf(result).map((row) => ({
+    reason: String(row.reason ?? "không rõ"),
+    count: Number(row.count ?? 0),
+  }));
+}
+
+/** Số tin cụm đã gửi theo ngày (UTC+7) trong cửa sổ gần nhất. */
+export async function readRadarClusterAlertsByDay(
+  windowDays = 7
+): Promise<RadarClusterAlertsByDay[]> {
+  const days = Math.min(90, Math.max(1, Math.floor(windowDays)));
+  const result = await db.execute(sql`
+    SELECT (sent_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS day,
+           count(*)::int AS count
+    FROM radar_alert_outbox
+    WHERE status = 'SENT'
+      AND sent_at IS NOT NULL
+      AND created_at >= now() - ${days} * interval '1 day'
+      AND (split_part(alert_key, '|', 1) IN ('gainer', 'loser', 'unusual')
+           OR alert_key LIKE 'cluster-digest|%')
+    GROUP BY 1
+    ORDER BY 1 ASC
+  `);
+  return rowsOf(result).map((row) => ({
+    day: String(row.day ?? ""),
+    count: Number(row.count ?? 0),
+  }));
 }
