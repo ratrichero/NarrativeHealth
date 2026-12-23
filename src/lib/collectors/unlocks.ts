@@ -44,7 +44,7 @@
 
 import { db } from "@/db";
 import { eventRisks, coins } from "@/db/schema";
-import { eq, and, sql } from "drizzle-orm";
+import { eq, and, sql, inArray, notInArray, like, or } from "drizzle-orm";
 import { recordUnlockSyncState } from "@/lib/catalyst/unlock-sync-state";
 
 export interface UnlockSyncSummary {
@@ -409,8 +409,24 @@ export function mapDefillamaDataset(
   }
 
   const entries: UnlockEntry[] = [];
-  for (const [eventDate, bucket] of [...buckets.entries()].sort()) {
-    const pct = maxSupply !== null ? (bucket.total / maxSupply) * 100 : null;
+  const sortedBuckets = [...buckets.entries()].sort(([a], [b]) => a.localeCompare(b));
+  const pctOf = (amount: number): number | null =>
+    maxSupply !== null ? (amount / maxSupply) * 100 : null;
+
+  // Unlock nhỏ rải rác hằng ngày (LOW, <1% max supply/ngày) như TIA tạo 45 dòng
+  // trong 45 ngày; P4 cộng bonus theo số event active nên bị nhiễu. Khi có
+  // từ 7 ngày LOW trở lên, gộp các ngày LOW theo tháng (1 dòng/tháng, ngày 1,
+  // hết hạn ngày 1 tháng sau) để key ổn định giữa các lượt sync trong tháng.
+  const isLowDay = ([, bucket]: [string, DayBucket]): boolean => {
+    const pct = pctOf(bucket.total);
+    return pct !== null && pct < 1;
+  };
+  const lowDays = sortedBuckets.filter(isLowDay);
+  const collapseLow = lowDays.length >= 7;
+  const normalBuckets = collapseLow ? sortedBuckets.filter((item) => !isLowDay(item)) : sortedBuckets;
+
+  for (const [eventDate, bucket] of normalBuckets) {
+    const pct = pctOf(bucket.total);
     const risk = riskFromPct(pct);
     const types = [...bucket.types].sort().join("/") || "token";
     const shownRecipients = bucket.recipients.slice(0, 5).join(", ");
@@ -431,6 +447,61 @@ export function mapDefillamaDataset(
         .toISOString()
         .slice(0, 10),
     });
+  }
+
+  if (collapseLow) {
+    interface MonthBucket {
+      total: number;
+      count: number;
+      types: Set<string>;
+      recipients: string[];
+      recipientSeen: Set<string>;
+    }
+    const months = new Map<string, MonthBucket>();
+    for (const [eventDate, bucket] of lowDays) {
+      const monthKey = eventDate.slice(0, 7);
+      let month = months.get(monthKey);
+      if (!month) {
+        month = { total: 0, count: 0, types: new Set(), recipients: [], recipientSeen: new Set() };
+        months.set(monthKey, month);
+      }
+      month.total += bucket.total;
+      month.count += 1;
+      for (const type of bucket.types) month.types.add(type);
+      for (const recipient of bucket.recipients) {
+        if (month.recipientSeen.has(recipient)) continue;
+        month.recipientSeen.add(recipient);
+        month.recipients.push(recipient);
+      }
+    }
+
+    for (const [monthKey, month] of [...months.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      const [yearStr, monStr] = monthKey.split("-");
+      const year = Number(yearStr);
+      const mon = Number(monStr);
+      const nextMonth = new Date(Date.UTC(year, mon, 1)).toISOString().slice(0, 10);
+      const eventDate = `${monthKey}-01`;
+      const pct = pctOf(month.total);
+      const risk = riskFromPct(pct);
+      const types = [...month.types].sort().join("/") || "token";
+      const shownRecipients = month.recipients.slice(0, 5).join(", ");
+      const more = month.recipients.length > 5 ? ` +${month.recipients.length - 5}` : "";
+      const description =
+        `${formatTokenAmount(month.total)} tokens${
+          pct !== null ? ` (${pct.toFixed(2)}% of max supply)` : ""
+        } → ${shownRecipients}${more} (DefiLlama emissions; gộp ${month.count} ngày LOW trong tháng ${monthKey})`;
+
+      entries.push({
+        symbol: upper,
+        title: `${upper} recurring ${types} unlock (${monthKey})`.slice(0, 200),
+        eventDate,
+        riskLevel: risk.level,
+        riskScore: risk.score,
+        description: description.slice(0, 500),
+        sourceUrl: "https://defillama.com/unlocks",
+        expiresAt: nextMonth,
+      });
+    }
   }
 
   return entries;
@@ -622,8 +693,8 @@ export function mapPatternPlusRows(
     const amount = Number(row.amount);
     if (!Number.isFinite(amount) || amount <= 0) continue;
     const pctRaw = Number(row.pct_total ?? row.pct_circulating);
-    // PatternPlus trả tỉ lệ 0–1 (0.0176 = 1.76%).
-    const pct = Number.isFinite(pctRaw) && pctRaw > 0 ? pctRaw * 100 : null;
+    // PatternPlus trả sẵn đơn vị phần trăm (VD 1.5819 = 1.58% total supply).
+    const pct = Number.isFinite(pctRaw) && pctRaw > 0 ? pctRaw : null;
     const risk = riskFromPct(pct);
     const types = (row.types ?? []).map((t) => t.toLowerCase()).filter(Boolean);
     const categories = (row.categories ?? []).map((c) => c.trim()).filter(Boolean);
@@ -849,6 +920,9 @@ async function runSyncTokenUnlocks(
   // hai bản ghi event_risks trùng, và insert trùng externalId trong cùng một
   // chunk làm upsert catalyst lỗi.
   const seen = new Set<string>();
+  // Theo dõi dòng provider đã ghi để dọn dòng cũ (VD 45 dòng TIA trước khi gộp
+  // theo tháng) sau khi sync sạch, tránh P4 vẫn cộng bonus từ dữ liệu cũ.
+  const syncedDatesByCoin = new Map<number, Set<string>>();
 
   for (const entry of entries) {
     const symbol = entry.symbol?.trim().toUpperCase();
@@ -914,8 +988,45 @@ async function runSyncTokenUnlocks(
         await db.insert(eventRisks).values(values);
       }
       summary.upserted++;
+      let dates = syncedDatesByCoin.get(coin.id);
+      if (!dates) {
+        dates = new Set<string>();
+        syncedDatesByCoin.set(coin.id, dates);
+      }
+      dates.add(eventDate);
     } catch (error) {
       summary.errors.push(`${symbol}: ${error instanceof Error ? error.message : "Unknown"}`);
+    }
+  }
+
+  // Dọn dòng unlock do provider sinh trước đây nhưng không còn trong lịch hiện
+  // tại (chỉ chạy khi lượt sync không có lỗi để tránh xoá nhầm khi nguồn lỗi).
+  if (summary.errors.length === 0) {
+    for (const [coinId, dates] of syncedDatesByCoin) {
+      try {
+        await db
+          .update(eventRisks)
+          .set({ isActive: false })
+          .where(
+            and(
+              eq(eventRisks.coinId, coinId),
+              eq(eventRisks.eventType, "TOKEN_UNLOCK"),
+              eq(eventRisks.isActive, true),
+              notInArray(eventRisks.eventDate, [...dates]),
+              or(
+                inArray(eventRisks.sourceUrl, [
+                  "https://defillama.com/unlocks",
+                  "https://xrp-insights.com/xrp-radar/escrow",
+                ]),
+                like(eventRisks.sourceUrl, "https://pattern.plus/token/%")
+              )
+            )
+          );
+      } catch (error) {
+        summary.errors.push(
+          `prune ${coinId}: ${error instanceof Error ? error.message : "Unknown"}`
+        );
+      }
     }
   }
 

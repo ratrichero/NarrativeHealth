@@ -65,7 +65,7 @@ describe("mapPatternPlusRows", () => {
         symbol: "IO",
         name: "io.net",
         amount: 10_100_000,
-        pct_total: 0.0126,
+        pct_total: 1.26,
         categories: ["Investors"],
         types: ["cliff"],
       },
@@ -93,6 +93,7 @@ describe("mapPatternPlusRows", () => {
     expect(entries[0].symbol).toBe("IO");
     expect(entries[0].eventDate).toBe("2027-01-01");
     expect(entries[0].riskLevel).toBe("MEDIUM");
+    expect(entries[0].riskScore).toBe(50);
     expect(entries[0].description).toContain("1.26% of total supply");
     expect(entries[0].description).toContain("Data: PatternPlus");
     expect(entries[0].sourceUrl).toBe("https://pattern.plus/token/io-io-net");
@@ -194,6 +195,62 @@ describe("mapDefillamaDataset", () => {
     expect(entries.map((e) => e.eventDate)).toEqual(["2026-12-23"]);
     expect(entries[0].description).toContain("TON Believers Fund");
     expect(entries[0].riskLevel).toBe("LOW");
+  });
+
+  it("gộp unlock LOW rải rác hằng ngày theo tháng khi có ≥ 7 ngày LOW", () => {
+    const start = Date.parse("2026-12-23T00:00:00Z");
+    const events = Array.from({ length: 10 }, (_, i) => ({
+      timestamp: Math.floor((start + i * 86_400_000) / 1000),
+      cliffAllocations: [
+        {
+          recipient: "R&D & Ecosystem",
+          category: "ecosystem",
+          unlockType: "cliff",
+          amount: 100_000,
+        },
+      ],
+    }));
+    const entries = mapDefillamaDataset(
+      "TIA",
+      {
+        supplyMetrics: { maxSupply: 1_000_000_000 },
+        metadata: { unlockEvents: events },
+      },
+      NOW,
+      45
+    );
+    // 9 ngày trong tháng 12 (23–31) + 1 ngày tháng 1.
+    expect(entries.map((e) => e.eventDate)).toEqual(["2026-12-01", "2027-01-01"]);
+    const dec = entries[0];
+    expect(dec.title).toBe("TIA recurring cliff unlock (2026-12)");
+    expect(dec.riskLevel).toBe("LOW");
+    expect(dec.expiresAt).toBe("2027-01-01");
+    expect(dec.description).toContain("900,000 tokens");
+    expect(dec.description).toContain("0.09% of max supply");
+    expect(dec.description).toContain("gộp 9 ngày LOW");
+    expect(entries[1].expiresAt).toBe("2027-02-01");
+  });
+
+  it("không gộp khi dưới 7 ngày LOW (giữ từng ngày)", () => {
+    const start = Date.parse("2026-12-23T00:00:00Z");
+    const events = Array.from({ length: 4 }, (_, i) => ({
+      timestamp: Math.floor((start + i * 86_400_000) / 1000),
+      cliffAllocations: [
+        { recipient: "Team", category: "insiders", unlockType: "cliff", amount: 100_000 },
+      ],
+    }));
+    const entries = mapDefillamaDataset(
+      "XYZ",
+      { supplyMetrics: { maxSupply: 1_000_000_000 }, metadata: { unlockEvents: events } },
+      NOW,
+      45
+    );
+    expect(entries.map((e) => e.eventDate)).toEqual([
+      "2026-12-23",
+      "2026-12-24",
+      "2026-12-25",
+      "2026-12-26",
+    ]);
   });
 
   it("bỏ toàn bộ dataset incentivesOnly", () => {
