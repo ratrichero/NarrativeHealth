@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from "@jest/globals";
 import {
+  CLUSTER_PRECISION_MIN_SAMPLE,
   PRECISION_MIN_SAMPLE,
   summarizeAlertPrecision,
   suppressedTelegramTiers,
@@ -80,7 +81,34 @@ describe("summarizeAlertPrecision", () => {
 
   it("không có dữ liệu → cells/coverage rỗng", () => {
     const summary = summarizeAlertPrecision([], []);
-    expect(summary).toEqual({ windowDays: 30, cells: [], coverage: [] });
+    expect(summary).toEqual({
+      windowDays: 30,
+      cells: [],
+      coverage: [],
+      clusterCells: [],
+      clusterCoverage: [],
+    });
+  });
+
+  it("tách clusterCells/clusterCoverage, không trộn với alert row", () => {
+    const summary = summarizeAlertPrecision(
+      [{ tier: "ACTIONABLE", horizon: "24h", n: 10, wins: 6, avgEdgePct: 1 }],
+      [{ tier: "ACTIONABLE", sent: 10, linked: 10 }],
+      30,
+      [
+        {
+          tier: "ACTIONABLE",
+          horizon: "24h",
+          n: CLUSTER_PRECISION_MIN_SAMPLE,
+          wins: 4,
+          avgEdgePct: -2,
+        },
+      ],
+      [{ tier: "CLUSTER", sent: 25, linked: 20 }]
+    );
+    expect(summary.cells[0].belowCoinFlip).toBe(false);
+    expect(summary.clusterCells[0].belowCoinFlip).toBe(true);
+    expect(summary.clusterCoverage).toEqual([{ tier: "CLUSTER", sent: 25, linked: 20 }]);
   });
 });
 
@@ -94,6 +122,26 @@ describe("suppressedTelegramTiers (R2)", () => {
     ]);
     expect([...suppressedTelegramTiers(summary)]).toEqual(["ACTIONABLE", "WATCH"]);
     expect([...suppressedTelegramTiers(null)]).toEqual([]);
+  });
+
+  it("clusterCells khoá tier khi đủ ngưỡng cụm 30, chưa đủ thì thả", () => {
+    const thin = summarizeAlertPrecision([], [], 30, [
+      { tier: "ACTIONABLE", horizon: "4h", n: 29, wins: 2, avgEdgePct: -1 },
+    ]);
+    expect(thin.clusterCells[0].reliable).toBe(false);
+    expect([...suppressedTelegramTiers(thin)]).toEqual([]);
+
+    const enough = summarizeAlertPrecision([], [], 30, [
+      {
+        tier: "ACTIONABLE",
+        horizon: "4h",
+        n: CLUSTER_PRECISION_MIN_SAMPLE,
+        wins: 2,
+        avgEdgePct: -1,
+      },
+    ]);
+    expect(enough.clusterCells[0].reliable).toBe(true);
+    expect([...suppressedTelegramTiers(enough)]).toEqual(["ACTIONABLE"]);
   });
 });
 

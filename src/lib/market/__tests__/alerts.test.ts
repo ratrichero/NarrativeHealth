@@ -14,6 +14,9 @@ import {
   buildStateAlertButtons,
   buildStateAlertHtml,
   dedupeClusterEvents,
+  CLUSTER_AUTO_TUNE_MAX_WRITES_PER_DAY,
+  CLUSTER_AUTO_TUNE_MIN_INTERVAL_MS,
+  planClusterAutoTune,
   isClusterCooling,
   selectClusterTelegramEvents,
   buildRadarWebhookPayload,
@@ -41,6 +44,7 @@ import {
   stateAlertKey,
   type AlertOptions,
   type ClusterAlertDeps,
+  type ClusterAutoTuneState,
   type RadarSubscriberTargetSource,
   type RadarTelegramTarget,
   type SentAlert,
@@ -48,6 +52,7 @@ import {
   type StateAlertInput,
 } from "@/lib/market/alerts";
 import type { ClusterEvent } from "@/lib/market/cluster-history";
+import { clusterAlertEventKey } from "@/lib/market/cluster-alert-outcome";
 import type { RadarRow, RadarMarketContext } from "@/lib/market/radar";
 import type { CatalystFact } from "@/lib/catalyst/types";
 import {
@@ -59,6 +64,7 @@ import { readActiveRadarSubscribers } from "@/lib/radar/subscribers";
 import {
   peekRadarRuntimeConfig,
   readRadarRuntimeConfig,
+  updateRadarRuntimeConfig,
   type RadarRuntimeConfig,
 } from "@/lib/settings/radar-config";
 import { readAlertPrecision } from "@/lib/market/alert-precision";
@@ -96,6 +102,7 @@ jest.mock("@/db", () => {
 // chỉ kiểm tra delivery nào được dựng cho từng lane.
 jest.mock("@/lib/settings/radar-config", () => ({
   readRadarRuntimeConfig: jest.fn(async () => ({})),
+  updateRadarRuntimeConfig: jest.fn(async () => ({})),
   peekRadarRuntimeConfig: jest.fn(() => ({
     alertMinScore: 75,
     alertMinEntry: 50,
@@ -1135,6 +1142,8 @@ describe("dispatchRadarAlerts — lane fast chỉ gửi URGENT", () => {
     jest.mocked(readAlertPrecision).mockResolvedValueOnce({
       windowDays: 30,
       coverage: [],
+      clusterCells: [],
+      clusterCoverage: [],
       cells: [
         {
           tier: "ACTIONABLE",
@@ -1485,9 +1494,33 @@ describe("dispatchClusterAlerts — outbox trước, dedupe sau", () => {
       order.push("drain");
       return { sent: 2 } as Awaited<ReturnType<typeof drainRadarAlertOutbox>>;
     });
+    const recordClusters = jest.fn(async (rows: unknown[]) => rows.length);
+    const claimAutoTune = jest.fn(async () => false);
+    const readAutoTuneState = jest.fn(async (): Promise<ClusterAutoTuneState | null> => null);
+    const recordAutoTuneBlocked = jest.fn(async () => {});
 
-    const deps = { readSent, enqueue, writeSent, drain } as unknown as ClusterAlertDeps;
-    return { deps, order, readSent, enqueue, writeSent, drain };
+    const deps = {
+      readSent,
+      enqueue,
+      writeSent,
+      drain,
+      recordClusters,
+      claimAutoTune,
+      readAutoTuneState,
+      recordAutoTuneBlocked,
+    } as unknown as ClusterAlertDeps;
+    return {
+      deps,
+      order,
+      readSent,
+      enqueue,
+      writeSent,
+      drain,
+      recordClusters,
+      claimAutoTune,
+      readAutoTuneState,
+      recordAutoTuneBlocked,
+    };
   }
 
   it("enqueue trước, chỉ ghi dedupe cluster sau khi enqueue thành công, rồi mới drain", async () => {
@@ -1515,6 +1548,13 @@ describe("dispatchClusterAlerts — outbox trước, dedupe sau", () => {
     ]);
     expect(telegram).toHaveLength(1);
     expect(telegram[0].alertKey.startsWith("cluster-digest|")).toBe(true);
+    expect(telegram[0].payload.clusterEventKeys).toEqual([
+      clusterAlertEventKey(event),
+    ]);
+
+    const logged = mocks.recordClusters.mock.calls[0][0] as Array<{ channels: string[] }>;
+    expect(logged).toHaveLength(1);
+    expect(logged[0].channels.sort()).toEqual(["telegram", "webhook"]);
 
     const written = mocks.writeSent.mock.calls[0][0] as SentAlert[];
     expect(written.map((row) => row.key)).toEqual([clusterAlertKey(event, today)]);
@@ -1648,6 +1688,154 @@ describe("dispatchClusterAlerts — outbox trước, dedupe sau", () => {
     await dispatchClusterAlerts([event], market, mocks.deps);
 
     expect(mocks.enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it("auto-tune chỉ ghi config khi DB giành được suất", async () => {
+    const now = Date.parse("2026-12-23T10:00:00.000Z");
+    jest.spyOn(Date, "now").mockReturnValue(now);
+    jest.mocked(peekRadarRuntimeConfig).mockReturnValue({
+      ...clusterRuntime,
+      alertClusterAutoTune: true,
+      alertClusterMinMovePct: 3,
+    } as unknown as RadarRuntimeConfig);
+    const updateMock = jest.mocked(updateRadarRuntimeConfig);
+    updateMock.mockClear();
+
+    const events = Array.from({ length: 9 }, (_, index) =>
+      newClusterEvent({
+        clusterId: `cluster-${index}`,
+        leader: `LEAD${index}`,
+        members: [`A${index}`, `B${index}`, `C${index}`],
+      })
+    );
+
+    const denied = makeDeps();
+    await dispatchClusterAlerts(events, market, denied.deps);
+    expect(denied.claimAutoTune).toHaveBeenCalledWith(now, 3.5);
+    expect(updateMock).not.toHaveBeenCalled();
+
+    expect(denied.recordAutoTuneBlocked).toHaveBeenCalledWith({
+      at: now,
+      blockedBy: "claim-rejected",
+      current: 3,
+      next: 3.5,
+      candidateCount: 9,
+    });
+
+    const allowed = makeDeps();
+    allowed.claimAutoTune.mockResolvedValue(true);
+    await dispatchClusterAlerts(events, market, allowed.deps);
+    expect(allowed.claimAutoTune).toHaveBeenCalledWith(now, 3.5);
+    expect(updateMock).toHaveBeenCalledWith({ alertClusterMinMovePct: 3.5 }, "auto-tune");
+    expect(allowed.recordAutoTuneBlocked).not.toHaveBeenCalled();
+  });
+
+  it("auto-tune đang trong 2 giờ hoặc hết lượt ngày → ghi lý do bị chặn, không claim", async () => {
+    const now = Date.parse("2026-12-23T10:00:00.000Z");
+    jest.spyOn(Date, "now").mockReturnValue(now);
+    jest.mocked(peekRadarRuntimeConfig).mockReturnValue({
+      ...clusterRuntime,
+      alertClusterAutoTune: true,
+      alertClusterMinMovePct: 3,
+    } as unknown as RadarRuntimeConfig);
+    const updateMock = jest.mocked(updateRadarRuntimeConfig);
+    updateMock.mockClear();
+
+    const events = Array.from({ length: 9 }, (_, index) =>
+      newClusterEvent({
+        clusterId: `cluster-blocked-${index}`,
+        leader: `LEADB${index}`,
+        members: [`X${index}`, `Y${index}`, `Z${index}`],
+      })
+    );
+
+    const interval = makeDeps();
+    interval.readAutoTuneState.mockResolvedValue({
+      lastWriteAt: now - 60_000,
+      day: "2026-12-23",
+      dayCount: 1,
+    });
+    await dispatchClusterAlerts(events, market, interval.deps);
+    expect(interval.claimAutoTune).not.toHaveBeenCalled();
+    expect(interval.recordAutoTuneBlocked).toHaveBeenCalledWith({
+      at: now,
+      blockedBy: "interval",
+      current: 3,
+      next: 3.5,
+      candidateCount: 9,
+    });
+
+    const capped = makeDeps();
+    capped.readAutoTuneState.mockResolvedValue({
+      lastWriteAt: now - CLUSTER_AUTO_TUNE_MIN_INTERVAL_MS,
+      day: "2026-12-23",
+      dayCount: CLUSTER_AUTO_TUNE_MAX_WRITES_PER_DAY,
+    });
+    await dispatchClusterAlerts(
+      events.map((event) => ({ ...event, clusterId: `${event.clusterId}-cap` })),
+      market,
+      capped.deps
+    );
+    expect(capped.claimAutoTune).not.toHaveBeenCalled();
+    expect(capped.recordAutoTuneBlocked).toHaveBeenCalledWith({
+      at: now,
+      blockedBy: "daily-cap",
+      current: 3,
+      next: 3.5,
+      candidateCount: 9,
+    });
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("planClusterAutoTune — giới hạn tần suất ghi", () => {
+  const now = Date.parse("2026-12-23T10:00:00.000Z");
+
+  it("chỉ tăng/giảm khi có áp lực candidate, kẹp trong 1–10", () => {
+    expect(planClusterAutoTune({ current: 3, candidateCount: 9, now }).next).toBe(3.5);
+    expect(planClusterAutoTune({ current: 3, candidateCount: 1, now }).next).toBe(2.5);
+    expect(planClusterAutoTune({ current: 10, candidateCount: 20, now }).next).toBe(10);
+    expect(planClusterAutoTune({ current: 1, candidateCount: 0, now }).next).toBe(1);
+    expect(planClusterAutoTune({ current: 3, candidateCount: 4, now })).toMatchObject({
+      shouldWrite: false,
+      blockedBy: "no-change",
+    });
+  });
+
+  it("chặn ghi trong khoảng 2 giờ kể từ lần ghi trước", () => {
+    const plan = planClusterAutoTune({
+      current: 3,
+      candidateCount: 9,
+      now,
+      state: { lastWriteAt: now - CLUSTER_AUTO_TUNE_MIN_INTERVAL_MS + 1, day: "2026-12-23", dayCount: 1 },
+    });
+    expect(plan).toMatchObject({ shouldWrite: false, blockedBy: "interval" });
+
+    const due = planClusterAutoTune({
+      current: 3,
+      candidateCount: 9,
+      now,
+      state: { lastWriteAt: now - CLUSTER_AUTO_TUNE_MIN_INTERVAL_MS, day: "2026-12-22", dayCount: 2 },
+    });
+    expect(due.shouldWrite).toBe(true);
+  });
+
+  it("chặn khi đã đủ số lần ghi/ngày, sang ngày mới thì mở lại", () => {
+    const capped = planClusterAutoTune({
+      current: 3,
+      candidateCount: 9,
+      now,
+      state: { lastWriteAt: now - CLUSTER_AUTO_TUNE_MIN_INTERVAL_MS, day: "2026-12-23", dayCount: CLUSTER_AUTO_TUNE_MAX_WRITES_PER_DAY },
+    });
+    expect(capped).toMatchObject({ shouldWrite: false, blockedBy: "daily-cap" });
+
+    const nextDay = planClusterAutoTune({
+      current: 3,
+      candidateCount: 9,
+      now,
+      state: { lastWriteAt: now - CLUSTER_AUTO_TUNE_MIN_INTERVAL_MS, day: "2026-12-22", dayCount: CLUSTER_AUTO_TUNE_MAX_WRITES_PER_DAY },
+    });
+    expect(nextDay.shouldWrite).toBe(true);
   });
 });
 
@@ -1989,6 +2177,8 @@ describe("alert trạng thái qua outbox + Telegram Radar", () => {
     jest.mocked(readAlertPrecision).mockResolvedValueOnce({
       windowDays: 30,
       coverage: [],
+      clusterCells: [],
+      clusterCoverage: [],
       cells: [
         {
           tier: "ACTIONABLE",

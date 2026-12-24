@@ -20,6 +20,8 @@ export const DEFAULT_PRECISION_WINDOW_DAYS = 30;
 export const PRECISION_MAX_WINDOW_DAYS = 90;
 /** Dưới mẫu này chưa gắn cờ "kém hơn tung đồng xu" (CI quá rộng). */
 export const PRECISION_MIN_SAMPLE = 20;
+/** Mẫu tối thiểu cho precision alert cụm — cao hơn row để tránh khoá tier quá sớm. */
+export const CLUSTER_PRECISION_MIN_SAMPLE = 30;
 
 const TIER_ORDER = ["URGENT", "ACTIONABLE", "WATCH", "UNKNOWN"] as const;
 const HORIZON_ORDER = ["1h", "4h", "24h", "3d", "7d"] as const;
@@ -58,6 +60,9 @@ export interface AlertPrecisionSummary {
   windowDays: number;
   cells: AlertPrecisionCell[];
   coverage: AlertPrecisionCoverage[];
+  /** Alert cụm: đo từ outcome cụm thật (không trộn với alert row). */
+  clusterCells: AlertPrecisionCell[];
+  clusterCoverage: AlertPrecisionCoverage[];
 }
 
 function tierRank(tier: string): number {
@@ -79,12 +84,10 @@ function round2OrNull(value: number | null): number | null {
   return Math.round(value * 100) / 100;
 }
 
-/** Gộp aggregate thô thành precision theo tier × horizon + kèm coverage. */
-export function summarizeAlertPrecision(
+function summarizeCells(
   aggregates: AlertPrecisionAggregate[],
-  coverage: AlertPrecisionCoverage[] = [],
-  windowDays = DEFAULT_PRECISION_WINDOW_DAYS
-): AlertPrecisionSummary {
+  minSample: number = PRECISION_MIN_SAMPLE
+): AlertPrecisionCell[] {
   const cells: AlertPrecisionCell[] = [];
   for (const cell of aggregates) {
     if (!cell || typeof cell.tier !== "string" || typeof cell.horizon !== "string") continue;
@@ -92,7 +95,7 @@ export function summarizeAlertPrecision(
     if (!Number.isFinite(n) || n <= 0) continue;
     const wins = Math.min(n, Math.max(0, Number(cell.wins) || 0));
     const interval = wilsonScoreInterval(wins, n);
-    const reliable = n >= PRECISION_MIN_SAMPLE;
+    const reliable = n >= minSample;
     cells.push({
       tier: cell.tier,
       horizon: cell.horizon,
@@ -113,8 +116,11 @@ export function summarizeAlertPrecision(
       a.tier.localeCompare(b.tier) ||
       a.horizon.localeCompare(b.horizon)
   );
+  return cells;
+}
 
-  const coverageRows = coverage
+function summarizeCoverage(coverage: AlertPrecisionCoverage[]): AlertPrecisionCoverage[] {
+  return coverage
     .filter((row) => row && typeof row.tier === "string")
     .map((row) => ({
       tier: row.tier,
@@ -122,8 +128,23 @@ export function summarizeAlertPrecision(
       linked: Math.max(0, Math.floor(Number(row.linked) || 0)),
     }))
     .sort((a, b) => tierRank(a.tier) - tierRank(b.tier) || a.tier.localeCompare(b.tier));
+}
 
-  return { windowDays, cells, coverage: coverageRows };
+/** Gộp aggregate thô thành precision theo tier × horizon + kèm coverage. */
+export function summarizeAlertPrecision(
+  aggregates: AlertPrecisionAggregate[],
+  coverage: AlertPrecisionCoverage[] = [],
+  windowDays = DEFAULT_PRECISION_WINDOW_DAYS,
+  clusterAggregates: AlertPrecisionAggregate[] = [],
+  clusterCoverage: AlertPrecisionCoverage[] = []
+): AlertPrecisionSummary {
+  return {
+    windowDays,
+    cells: summarizeCells(aggregates),
+    coverage: summarizeCoverage(coverage),
+    clusterCells: summarizeCells(clusterAggregates, CLUSTER_PRECISION_MIN_SAMPLE),
+    clusterCoverage: summarizeCoverage(clusterCoverage),
+  };
 }
 
 /**
@@ -136,7 +157,12 @@ export function suppressedTelegramTiers(
   summary: AlertPrecisionSummary | null | undefined
 ): Set<string> {
   const suppressed = new Set<string>();
+  // Alert row dùng ngưỡng 20; alert cụm dùng ngưỡng riêng 30 (reliable đã tính
+  // theo CLUSTER_PRECISION_MIN_SAMPLE) để chưa đủ mẫu thì chưa khoá tier.
   for (const cell of summary?.cells ?? []) {
+    if (cell.reliable && cell.belowCoinFlip) suppressed.add(cell.tier);
+  }
+  for (const cell of summary?.clusterCells ?? []) {
     if (cell.reliable && cell.belowCoinFlip) suppressed.add(cell.tier);
   }
   return suppressed;
@@ -210,5 +236,92 @@ export async function readAlertPrecision(
     linked: Number(row.linked ?? 0),
   }));
 
-  return summarizeAlertPrecision(aggregates, coverage, days);
+  // Alert cụm: chỉ đếm tin Telegram SENT thật (digest mang clusterEventKeys)
+  // rồi join outcome cụm thật; outcome thiếu member bị loại khỏi precision.
+  const clusterCellResult = await db.execute(sql`
+    WITH sent_events AS (
+      SELECT DISTINCT jsonb_array_elements_text(o.payload->'clusterEventKeys') AS event_key
+      FROM radar_alert_outbox o
+      WHERE o.channel = 'telegram'
+        AND o.status = 'SENT'
+        AND o.alert_key LIKE 'cluster-digest|%'
+        AND o.payload->'clusterEventKeys' @> '[]'::jsonb
+        AND jsonb_typeof(o.payload->'clusterEventKeys') = 'array'
+        AND o.created_at >= now() - ${days} * interval '1 day'
+    )
+    SELECT coalesce(l.tier, 'UNKNOWN') AS tier,
+           c.horizon,
+           count(*)::int AS n,
+           sum(CASE WHEN c.win THEN 1 ELSE 0 END)::int AS wins,
+           avg(CASE WHEN l.direction = 'down' THEN -c.avg_return_pct
+                    ELSE c.avg_return_pct END)::float8 AS avg_edge_pct
+    FROM sent_events s
+    JOIN radar_cluster_alert_log l ON l.event_key = s.event_key
+    JOIN radar_cluster_alert_outcome c ON c.log_id = l.id
+    WHERE c.win IS NOT NULL
+      AND c.member_count > 0
+      AND c.measured_members = c.member_count
+    GROUP BY 1, 2
+  `).catch((error) => {
+    console.warn(
+      "[RADAR-ALERT-PRECISION] không đọc được precision cụm:",
+      error instanceof Error ? error.message : error
+    );
+    return [];
+  });
+
+  const clusterCoverageResult = await db.execute(sql`
+    WITH sent_events AS (
+      SELECT DISTINCT jsonb_array_elements_text(o.payload->'clusterEventKeys') AS event_key
+      FROM radar_alert_outbox o
+      WHERE o.channel = 'telegram'
+        AND o.status = 'SENT'
+        AND o.alert_key LIKE 'cluster-digest|%'
+        AND o.payload->'clusterEventKeys' @> '[]'::jsonb
+        AND jsonb_typeof(o.payload->'clusterEventKeys') = 'array'
+        AND o.created_at >= now() - ${days} * interval '1 day'
+    )
+    SELECT 'CLUSTER' AS tier,
+           count(*)::int AS sent,
+           count(*) FILTER (WHERE EXISTS (
+             SELECT 1
+             FROM radar_cluster_alert_log l
+             JOIN radar_cluster_alert_outcome c ON c.log_id = l.id
+             WHERE l.event_key = s.event_key
+               AND c.win IS NOT NULL
+               AND c.member_count > 0
+               AND c.measured_members = c.member_count
+           ))::int AS linked
+    FROM sent_events s
+  `).catch((error) => {
+    console.warn(
+      "[RADAR-ALERT-PRECISION] không đọc được coverage cụm:",
+      error instanceof Error ? error.message : error
+    );
+    return [];
+  });
+
+  const clusterAggregates = rowsOf(clusterCellResult).map<AlertPrecisionAggregate>((row) => ({
+    tier: String(row.tier ?? "UNKNOWN"),
+    horizon: String(row.horizon ?? ""),
+    n: Number(row.n ?? 0),
+    wins: Number(row.wins ?? 0),
+    avgEdgePct:
+      row.avg_edge_pct === null || row.avg_edge_pct === undefined
+        ? null
+        : Number(row.avg_edge_pct),
+  }));
+  const clusterCoverage = rowsOf(clusterCoverageResult).map<AlertPrecisionCoverage>((row) => ({
+    tier: String(row.tier ?? "UNKNOWN"),
+    sent: Number(row.sent ?? 0),
+    linked: Number(row.linked ?? 0),
+  }));
+
+  return summarizeAlertPrecision(
+    aggregates,
+    coverage,
+    days,
+    clusterAggregates,
+    clusterCoverage
+  );
 }

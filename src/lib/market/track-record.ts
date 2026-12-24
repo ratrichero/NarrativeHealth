@@ -33,6 +33,7 @@ import {
   type CohortMode,
 } from "@/lib/market/fast-lane";
 import { recordClusterSnapshots } from "@/lib/market/cluster-history";
+import { readClusterAlertHistory } from "@/lib/market/cluster-alert-outcome";
 import { recordBiasSnapshot } from "@/lib/market/bias-log";
 import { isBearishBias, isBullishBias } from "@/lib/market/ledger";
 import { getRadarSnapshot, type RadarMarketContext, type RadarRow } from "@/lib/market/radar";
@@ -457,7 +458,18 @@ export async function recordAllRadarCohorts(
   const clusterEvents = await recordClusterSnapshots(snapshots).catch(() => []);
   let clusterAlerts = 0;
   if (clusterEvents.length > 0) {
-    clusterAlerts = await dispatchClusterAlerts(clusterEvents, gainer.market).catch(() => 0);
+    // Giá member từ snapshot là entry thật cho outcome alert cụm.
+    const clusterMemberPrices: Record<string, number> = {};
+    for (const snapshot of snapshots) {
+      for (const row of snapshot.rows) {
+        if (Number.isFinite(row.price) && row.price > 0) {
+          clusterMemberPrices[row.symbol.toUpperCase()] = row.price;
+        }
+      }
+    }
+    clusterAlerts = await dispatchClusterAlerts(clusterEvents, gainer.market, {
+      memberPrices: clusterMemberPrices,
+    }).catch(() => 0);
   }
 
   // RADAR-BIAS-LOG: ghi MỌI row của 3 snapshot (không chỉ cohort 12/side) kèm
@@ -644,6 +656,7 @@ export async function evaluateRadarSignals(): Promise<TrackRecordResult> {
     return {
       summaries: [],
       clusterSummaries: [],
+      clusterAlertHistory: [],
       catalyst: [],
       recent: [],
       total: 0,
@@ -661,12 +674,13 @@ export async function evaluateRadarSignals(): Promise<TrackRecordResult> {
     bySymbol.set(signal.symbol, current === undefined ? at : Math.min(current, at));
   }
 
-  const [btcCandles, entries] = await Promise.all([
+  const [btcCandles, entries, clusterAlertHistory] = await Promise.all([
     fetchBinanceFuturesKlines("BTCUSDT", 500, "1h", firstAt).catch(() => []),
     mapLimit([...bySymbol.entries()], 6, async ([symbol, start]) => {
       const candles = await fetchBinanceFuturesKlines(`${symbol}USDT`, 200, "1h", start).catch(() => []);
       return [symbol, candles] as const;
     }),
+    readClusterAlertHistory(30).catch(() => []),
   ]);
   const candlesBySymbol = new Map(entries);
 
@@ -677,6 +691,7 @@ export async function evaluateRadarSignals(): Promise<TrackRecordResult> {
   const result: TrackRecordResult = {
     summaries: summarizeByBias(tracked),
     clusterSummaries: summarizeByCluster(tracked),
+    clusterAlertHistory,
     catalyst: compareCatalystOutcomesByBucket(tracked),
     recent: tracked.slice(0, MAX_RECENT),
     total: tracked.length,

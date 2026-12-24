@@ -137,6 +137,17 @@ export interface RadarClusterAlertsByDay {
   count: number;
 }
 
+export interface RadarClusterPriceFallback {
+  /** Số outcome đủ member đã đo trong cửa sổ. */
+  outcomes: number;
+  /** Tổng slot member trên các outcome đó. */
+  members: number;
+  /** Số slot phải dùng giá đóng cửa gần nhất thay vì giá snapshot. */
+  fallbackMembers: number;
+  /** fallbackMembers / members (%), null khi chưa có slot nào. */
+  fallbackRatePct: number | null;
+}
+
 /** Dòng outbox gần nhất (mới → cũ) để Admin thấy alert bị chặn/lỗi và lý do. */
 export async function readRecentRadarOutbox(limit = 50): Promise<RadarOutboxRecentRow[]> {
   const take = Math.min(200, Math.max(1, Math.floor(limit)));
@@ -254,4 +265,35 @@ export async function readRadarClusterAlertsByDay(
     day: String(row.day ?? ""),
     count: Number(row.count ?? 0),
   }));
+}
+
+/**
+ * Tỷ lệ member phải fallback sang giá đóng cửa gần nhất khi tính outcome cụm —
+ * đo chất lượng giá snapshot lúc alert. Lỗi bảng chưa migrate → ném để route bắt.
+ */
+export async function readRadarClusterPriceFallback(
+  windowDays = 30
+): Promise<RadarClusterPriceFallback> {
+  const days = Math.min(365, Math.max(1, Math.floor(windowDays)));
+  const result = await db.execute(sql`
+    SELECT count(*)::int AS outcomes,
+           COALESCE(sum(c.member_count), 0)::int AS members,
+           COALESCE(sum(c.fallback_members), 0)::int AS fallback_members
+    FROM radar_cluster_alert_outcome c
+    JOIN radar_cluster_alert_log l ON l.id = c.log_id
+    WHERE c.win IS NOT NULL
+      AND c.member_count > 0
+      AND c.measured_members = c.member_count
+      AND l.logged_at >= now() - ${days} * interval '1 day'
+  `);
+  const row = rowsOf(result)[0] ?? {};
+  const outcomes = Number(row.outcomes ?? 0);
+  const members = Number(row.members ?? 0);
+  const fallbackMembers = Number(row.fallback_members ?? 0);
+  return {
+    outcomes,
+    members,
+    fallbackMembers,
+    fallbackRatePct: members > 0 ? round2((fallbackMembers / members) * 100) : null,
+  };
 }

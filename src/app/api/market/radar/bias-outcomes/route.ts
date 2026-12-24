@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { recordBiasOutcomes } from "@/lib/market/bias-log";
+import {
+  pruneClusterAlertData,
+  recordClusterAlertOutcomes,
+} from "@/lib/market/cluster-alert-outcome";
 import { runtimeGuardResponse } from "@/lib/env/route-guard";
 import {
   authorizeSchedulerRequest,
@@ -35,11 +39,35 @@ export async function POST(request: NextRequest) {
 
   try {
     const data = await recordBiasOutcomes();
+    // RADAR-CLUSTER-OUTCOME: cùng job, tính outcome thật cho alert cụm.
+    // Lỗi bảng cụm chưa migrate không được làm hỏng outcome bias.
+    const clusterOutcomes = await recordClusterAlertOutcomes().catch((error) => {
+      console.warn(
+        "[RADAR-CLUSTER-OUTCOME] không tính được outcome cụm:",
+        error instanceof Error ? error.message : error
+      );
+      return null;
+    });
+    // Dọn log/outcome cụm quá hạn (mặc định 90 ngày). Lỗi dọn không chặn job.
+    const clusterPruned = await pruneClusterAlertData().catch((error) => {
+      console.warn(
+        "[RADAR-CLUSTER-OUTCOME] không dọn được dữ liệu cụm cũ:",
+        error instanceof Error ? error.message : error
+      );
+      return 0;
+    });
     console.log(
       `[RADAR-BIAS-LOG] outcomes candidates=${data.candidates} symbols=${data.symbols} ` +
-        `computed=${data.computed} inserted=${data.inserted}`
+        `computed=${data.computed} inserted=${data.inserted}` +
+        (clusterOutcomes
+          ? ` | cluster candidates=${clusterOutcomes.candidates} computed=${clusterOutcomes.computed} inserted=${clusterOutcomes.inserted}`
+          : "") +
+        ` | cluster pruned=${clusterPruned}`
     );
-    return NextResponse.json({ success: true, data });
+    return NextResponse.json({
+      success: true,
+      data: { ...data, clusterOutcomes, clusterPruned },
+    });
   } catch (error) {
     console.error("[RADAR-BIAS-LOG] POST /api/market/radar/bias-outcomes", error);
     return NextResponse.json(

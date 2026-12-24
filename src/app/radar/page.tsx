@@ -969,6 +969,74 @@ function TrackRecord({ currentPrices }: { currentPrices: Map<string, number> }) 
             </div>
           ) : null}
 
+          {data.clusterAlertHistory && data.clusterAlertHistory.length > 0 ? (
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-violet-200">
+                Alert cụm đã gửi — win rate theo hướng (30 ngày)
+              </p>
+              <div className="overflow-x-auto rounded-lg border border-violet-500/20">
+                <table className="w-full min-w-[520px] text-left text-xs">
+                  <thead className="bg-violet-500/5 text-slate-500">
+                    <tr>
+                      <th className="px-3 py-2 font-medium">Hướng</th>
+                      <th className="px-3 py-2 font-medium">Horizon</th>
+                      <th className="px-3 py-2 font-medium">N</th>
+                      <th className="px-3 py-2 font-medium">Win</th>
+                      <th className="px-3 py-2 font-medium">Hit rate</th>
+                      <th className="px-3 py-2 font-medium">Edge TB</th>
+                      <th className="px-3 py-2 font-medium">Edge vs BTC</th>
+                    </tr>
+                  </thead>
+                  <tbody className="text-slate-300">
+                    {data.clusterAlertHistory.map((cell) => (
+                      <tr
+                        key={`${cell.direction}|${cell.horizon}`}
+                        className="border-t border-violet-500/10"
+                      >
+                        <td className="px-3 py-2 font-medium text-slate-200">
+                          {cell.direction === "down" ? "Cụm giảm" : "Cụm tăng"}
+                        </td>
+                        <td className="px-3 py-2 text-slate-400">
+                          {HORIZONS.find((h) => h.id === cell.horizon)?.label ?? cell.horizon}
+                        </td>
+                        <td className="px-3 py-2 tabular-nums">{cell.n}</td>
+                        <td className="px-3 py-2 tabular-nums">
+                          {cell.wins}/{cell.n}
+                        </td>
+                        <td className="px-3 py-2 tabular-nums">
+                          {cell.hitRate === null ? "—" : `${cell.hitRate}%`}
+                        </td>
+                        <td
+                          className={cn(
+                            "px-3 py-2 tabular-nums",
+                            (cell.avgEdgePct ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"
+                          )}
+                        >
+                          {cell.avgEdgePct === null ? "—" : formatPct(cell.avgEdgePct)}
+                        </td>
+                        <td
+                          className={cn(
+                            "px-3 py-2 tabular-nums",
+                            (cell.avgRelativeEdgePct ?? 0) >= 0
+                              ? "text-emerald-400"
+                              : "text-rose-400"
+                          )}
+                        >
+                          {cell.avgRelativeEdgePct === null
+                            ? "—"
+                            : formatPct(cell.avgRelativeEdgePct)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Chỉ tính outcome đủ member (return trung bình equal-weight); cụm giảm đảo dấu return.
+              </p>
+            </div>
+          ) : null}
+
           {catalystGroups.map((group) => (
             <div
               key={`catalyst|${volumeBucketKey(group.minVolume)}`}

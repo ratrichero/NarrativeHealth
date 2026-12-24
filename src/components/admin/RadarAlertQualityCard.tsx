@@ -51,6 +51,21 @@ interface ClusterAlertsByDay {
   count: number;
 }
 
+interface ClusterPriceFallback {
+  outcomes: number;
+  members: number;
+  fallbackMembers: number;
+  fallbackRatePct: number | null;
+}
+
+interface ClusterAutoTuneBlocked {
+  at: number;
+  blockedBy: string;
+  current: number;
+  next: number;
+  candidateCount: number;
+}
+
 interface RecentOutboxRow {
   id: number;
   alertKey: string;
@@ -77,12 +92,22 @@ interface AlertStatsPayload {
   recent?: RecentOutboxRow[];
   clusterSuppressionReasons?: ClusterSuppressionReason[];
   clusterAlertsByDay?: ClusterAlertsByDay[];
+  clusterPriceFallback?: ClusterPriceFallback | null;
+  clusterAutoTuneBlocked?: ClusterAutoTuneBlocked | null;
   precision: {
     windowDays: number;
     cells: PrecisionCell[];
     coverage: CoverageRow[];
+    clusterCells?: PrecisionCell[];
+    clusterCoverage?: CoverageRow[];
   } | null;
 }
+
+const AUTO_TUNE_BLOCKED_REASON: Record<string, string> = {
+  interval: "chờ đủ 2 giờ giữa hai lần ghi",
+  "daily-cap": "đã đủ 4 lượt ghi/ngày",
+  "claim-rejected": "instance khác vừa giành suất ghi",
+};
 
 function fmtTimeUtc7(iso: string | null): string {
   if (!iso) return "—";
@@ -330,6 +355,109 @@ export function RadarAlertQualityCard() {
               </div>
             </div>
           ) : null}
+
+          <div>
+            <h4 className="text-xs font-semibold text-slate-200">
+              Precision alert cụm · outcome thật (return trung bình member)
+            </h4>
+            {!data.precision ||
+            !Array.isArray(data.precision.clusterCells) ||
+            data.precision.clusterCells.length === 0 ? (
+              <p className="mt-1 text-xs text-slate-500">
+                Chưa có tin cụm SENT nào có outcome đủ member để đo.
+                {data.precision?.clusterCoverage?.length
+                  ? ` Coverage: ${data.precision.clusterCoverage
+                      .map((row) => `${row.linked}/${row.sent}`)
+                      .join(" · ")}`
+                  : ""}
+              </p>
+            ) : (
+              <>
+                <div className="mt-1 overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="text-[10px] uppercase tracking-wide text-slate-500">
+                        <th className="py-1.5 pr-3 font-medium">Tier / horizon</th>
+                        <th className="py-1.5 pr-3 text-right font-medium">Win</th>
+                        <th className="py-1.5 pr-3 text-right font-medium">Hit rate</th>
+                        <th className="py-1.5 pr-3 text-right font-medium">CI 95%</th>
+                        <th className="py-1.5 font-medium">Cờ</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {data.precision.clusterCells.map((cell) => (
+                        <tr key={`cluster|${cell.tier}|${cell.horizon}`} className="text-slate-300">
+                          <td className="py-1.5 pr-3 font-medium text-slate-200">
+                            {cell.tier}/{cell.horizon}
+                          </td>
+                          <td className="py-1.5 pr-3 text-right tabular-nums">
+                            {cell.wins}/{cell.n}
+                          </td>
+                          <td className="py-1.5 pr-3 text-right tabular-nums">
+                            {fmtPct(cell.hitRate)}
+                          </td>
+                          <td className="py-1.5 pr-3 text-right tabular-nums">{fmtCi(cell)}</td>
+                          <td className="py-1.5 text-[11px]">
+                            {cell.belowCoinFlip ? (
+                              <span className="text-rose-300">dưới 50%</span>
+                            ) : cell.reliable ? (
+                              <span className="text-emerald-300">đủ mẫu</span>
+                            ) : (
+                              <span className="text-slate-500">mẫu mỏng</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {data.precision.clusterCoverage && data.precision.clusterCoverage.length > 0 ? (
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {data.precision.clusterCoverage.map((row) => (
+                      <span
+                        key={`cluster-coverage-${row.tier}`}
+                        className="rounded-full border border-slate-700 bg-slate-950/60 px-2 py-0.5 text-[11px] text-slate-300"
+                      >
+                        Cụm: {row.linked}/{row.sent}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+                {data.clusterPriceFallback && data.clusterPriceFallback.outcomes > 0 ? (
+                  <p className="mt-2 text-[11px] text-slate-400">
+                    Giá vào từ snapshot:{" "}
+                    <span className="font-semibold tabular-nums text-slate-200">
+                      {data.clusterPriceFallback.fallbackRatePct === null
+                        ? "—"
+                        : `${(100 - data.clusterPriceFallback.fallbackRatePct).toFixed(1)}%`}
+                    </span>{" "}
+                    · fallback giá đóng cửa {data.clusterPriceFallback.fallbackMembers}/
+                    {data.clusterPriceFallback.members} member ·{" "}
+                    {data.clusterPriceFallback.outcomes} outcome
+                  </p>
+                ) : null}
+              </>
+            )}
+          </div>
+
+          <div>
+            <h4 className="text-xs font-semibold text-slate-200">
+              Tự điều chỉnh ngưỡng cụm (auto-tune)
+            </h4>
+            {data.clusterAutoTuneBlocked ? (
+              <p className="mt-1 text-[11px] text-amber-200/90">
+                Đề xuất {data.clusterAutoTuneBlocked.current} → {data.clusterAutoTuneBlocked.next}%
+                {" "}({data.clusterAutoTuneBlocked.candidateCount} cụm) bị chặn lúc{" "}
+                {fmtTimeUtc7(new Date(data.clusterAutoTuneBlocked.at).toISOString())} ·{" "}
+                {AUTO_TUNE_BLOCKED_REASON[data.clusterAutoTuneBlocked.blockedBy] ??
+                  data.clusterAutoTuneBlocked.blockedBy}
+              </p>
+            ) : (
+              <p className="mt-1 text-[11px] text-slate-500">
+                Chưa có đề xuất nào bị chặn. Giới hạn: tối đa 1 lần ghi/2 giờ và 4 lần/ngày.
+              </p>
+            )}
+          </div>
 
           <div>
             <h4 className="text-xs font-semibold text-slate-200">Lý do chặn cụm (7 ngày)</h4>

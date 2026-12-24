@@ -187,9 +187,23 @@ export interface TrackRecordTtlEntry {
   samples: number;
 }
 
+export interface ClusterAlertHistoryCell {
+  direction: "up" | "down";
+  horizon: string;
+  n: number;
+  wins: number;
+  hitRate: number | null;
+  /** Edge theo hướng cụm (down đảo dấu return) — % trung bình. */
+  avgEdgePct: number | null;
+  /** Edge so với BTC, đã đảo dấu theo hướng cụm. */
+  avgRelativeEdgePct: number | null;
+}
+
 export interface TrackRecordResult {
   summaries: BiasSummary[];
   clusterSummaries?: ClusterPerformanceSummary[];
+  /** Win rate của alert cụm thật theo hướng × horizon. */
+  clusterAlertHistory?: ClusterAlertHistoryCell[];
   /**
    * RADAR-06-LEDGER: so sánh forward return của outlier có/không catalyst, một
    * entry cho mỗi bucket `minVolume` (không so chéo hai universe với nhau).

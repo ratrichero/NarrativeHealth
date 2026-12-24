@@ -3,12 +3,18 @@
 // và Telegram native nhiều chat/topic (RADAR-TG). Không cấu hình kênh nào =
 // no-op; lỗi kênh không chặn luồng radar.
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { appSettings } from "@/db/schema";
 import type { RadarRow, RadarMarketContext } from "@/lib/market/radar";
 import { isBearishBias, isBullishBias } from "@/lib/market/ledger";
 import type { ClusterEvent } from "@/lib/market/cluster-history";
+import {
+  buildClusterAlertLogRow,
+  clusterAlertEventKey,
+  recordClusterAlertLogs,
+  type ClusterAlertLogRow,
+} from "@/lib/market/cluster-alert-outcome";
 import { biasDirection } from "@/lib/market/bias-state";
 import type { Bias } from "@/lib/market/scoring";
 import { matchCatalystsForSymbol } from "@/lib/catalyst/matching";
@@ -677,7 +683,227 @@ export const CLUSTER_ALERT_MIN_MOVE_PCT = 3;
 export const CLUSTER_ALERT_COOLDOWN_HOURS = 6;
 /** Mức trùng thành viên để coi là cụm lặp (0–1). */
 export const CLUSTER_REPEAT_OVERLAP_THRESHOLD = 0.8;
-let clusterAutoTuneLastAt = 0;
+
+/** Auto-tune cụm: chặn ghi config quá thường xuyên, kể cả nhiều instance. */
+export const CLUSTER_AUTO_TUNE_STATE_KEY = "radar.cluster.autotune";
+export const CLUSTER_AUTO_TUNE_BLOCKED_KEY = "radar.cluster.autotune.blocked";
+/** Ghi nhận đề xuất bị chặn tối đa 1 lần/giờ nếu lý do và giá trị đề xuất không đổi. */
+export const CLUSTER_AUTO_TUNE_BLOCKED_LOG_INTERVAL_MS = 3_600_000;
+export const CLUSTER_AUTO_TUNE_MIN_INTERVAL_MS = 2 * 3_600_000;
+export const CLUSTER_AUTO_TUNE_MAX_WRITES_PER_DAY = 4;
+export const CLUSTER_AUTO_TUNE_MIN_PCT = 1;
+export const CLUSTER_AUTO_TUNE_MAX_PCT = 10;
+export const CLUSTER_AUTO_TUNE_STEP_PCT = 0.5;
+export const CLUSTER_AUTO_TUNE_HIGH_CANDIDATES = 8;
+export const CLUSTER_AUTO_TUNE_LOW_CANDIDATES = 2;
+
+export interface ClusterAutoTuneState {
+  lastWriteAt: number | null;
+  day: string | null;
+  dayCount: number;
+}
+
+export type ClusterAutoTuneBlockedReason = "interval" | "daily-cap" | "claim-rejected";
+
+export interface ClusterAutoTuneBlocked {
+  at: number;
+  blockedBy: ClusterAutoTuneBlockedReason;
+  current: number;
+  next: number;
+  candidateCount: number;
+}
+
+export function clusterAutoTuneDay(now: number): string {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+/**
+ * Quyết định bước auto-tune và kiểm tra giới hạn ghi (thuần, test được).
+ * Giới hạn: tối thiểu 2 giờ giữa hai lần ghi và tối đa 4 lần ghi/ngày.
+ */
+export function planClusterAutoTune(params: {
+  current: number;
+  candidateCount: number;
+  now?: number;
+  state?: Partial<ClusterAutoTuneState> | null;
+}): { next: number; shouldWrite: boolean; blockedBy: "no-change" | "interval" | "daily-cap" | null } {
+  const now = params.now ?? Date.now();
+  const current = Number.isFinite(params.current)
+    ? params.current
+    : CLUSTER_ALERT_MIN_MOVE_PCT;
+  let next = current;
+  if (params.candidateCount > CLUSTER_AUTO_TUNE_HIGH_CANDIDATES) {
+    next = Math.min(CLUSTER_AUTO_TUNE_MAX_PCT, current + CLUSTER_AUTO_TUNE_STEP_PCT);
+  } else if (params.candidateCount < CLUSTER_AUTO_TUNE_LOW_CANDIDATES) {
+    next = Math.max(CLUSTER_AUTO_TUNE_MIN_PCT, current - CLUSTER_AUTO_TUNE_STEP_PCT);
+  }
+  next = Math.round(next * 100) / 100;
+  if (next === current) return { next, shouldWrite: false, blockedBy: "no-change" };
+
+  const lastWriteAt = Number(params.state?.lastWriteAt);
+  if (
+    Number.isFinite(lastWriteAt) &&
+    lastWriteAt > 0 &&
+    now - lastWriteAt < CLUSTER_AUTO_TUNE_MIN_INTERVAL_MS
+  ) {
+    return { next, shouldWrite: false, blockedBy: "interval" };
+  }
+  if (
+    params.state?.day === clusterAutoTuneDay(now) &&
+    Number(params.state?.dayCount ?? 0) >= CLUSTER_AUTO_TUNE_MAX_WRITES_PER_DAY
+  ) {
+    return { next, shouldWrite: false, blockedBy: "daily-cap" };
+  }
+  return { next, shouldWrite: true, blockedBy: null };
+}
+
+function returnedRowsCount(result: unknown): number {
+  if (Array.isArray(result)) return result.length;
+  const rows = (result as { rows?: unknown } | null)?.rows;
+  return Array.isArray(rows) ? rows.length : 0;
+}
+
+function resultRows(result: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(result)) return result as Array<Record<string, unknown>>;
+  const rows = (result as { rows?: unknown } | null)?.rows;
+  return Array.isArray(rows) ? (rows as Array<Record<string, unknown>>) : [];
+}
+
+function parseJsonValue(raw: unknown): Record<string, unknown> | null {
+  if (raw && typeof raw === "object") return raw as Record<string, unknown>;
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** Đọc trạng thái auto-tune cụm từ DB (null nếu chưa có hoặc lỗi). */
+async function readClusterAutoTuneState(): Promise<ClusterAutoTuneState | null> {
+  try {
+    const result = await db.execute(sql`
+      SELECT value FROM app_settings WHERE key = ${CLUSTER_AUTO_TUNE_STATE_KEY} LIMIT 1
+    `);
+    const value = parseJsonValue(resultRows(result)[0]?.value);
+    if (!value) return null;
+    const lastWriteAt = Number(value.lastWriteAt);
+    return {
+      lastWriteAt: Number.isFinite(lastWriteAt) && lastWriteAt > 0 ? lastWriteAt : null,
+      day: typeof value.day === "string" ? value.day : null,
+      dayCount: Math.max(0, Math.floor(Number(value.dayCount) || 0)),
+    };
+  } catch (error) {
+    console.warn(
+      "[RADAR-ALERT] Không đọc được trạng thái auto-tune cụm:",
+      error instanceof Error ? error.message : String(error)
+    );
+    return null;
+  }
+}
+
+/** Đọc đề xuất auto-tune cụm gần nhất bị chặn (cho Admin). */
+export async function readClusterAutoTuneBlocked(): Promise<ClusterAutoTuneBlocked | null> {
+  try {
+    const result = await db.execute(sql`
+      SELECT value FROM app_settings WHERE key = ${CLUSTER_AUTO_TUNE_BLOCKED_KEY} LIMIT 1
+    `);
+    const value = parseJsonValue(resultRows(result)[0]?.value);
+    if (!value) return null;
+    const at = Number(value.at);
+    const blockedBy = String(value.blockedBy ?? "");
+    if (
+      !Number.isFinite(at) ||
+      at <= 0 ||
+      (blockedBy !== "interval" && blockedBy !== "daily-cap" && blockedBy !== "claim-rejected")
+    ) {
+      return null;
+    }
+    return {
+      at,
+      blockedBy,
+      current: Number(value.current),
+      next: Number(value.next),
+      candidateCount: Number(value.candidateCount),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Ghi nhận một đề xuất auto-tune bị giới hạn tần suất để Admin thấy. Có chèn
+ * throttled 1 giờ nếu lý do/giá trị đề xuất không đổi, nên không thành ghi DB
+ * mỗi lượt cohort.
+ */
+async function recordClusterAutoTuneBlocked(entry: ClusterAutoTuneBlocked): Promise<void> {
+  try {
+    const payload = JSON.stringify(entry);
+    await db.execute(sql`
+      INSERT INTO app_settings (key, value, updated_at)
+      VALUES (${CLUSTER_AUTO_TUNE_BLOCKED_KEY}, ${payload}::jsonb, now())
+      ON CONFLICT (key) DO UPDATE
+      SET value = EXCLUDED.value, updated_at = now()
+      WHERE COALESCE((app_settings.value->>'at')::bigint, 0) <= ${entry.at - CLUSTER_AUTO_TUNE_BLOCKED_LOG_INTERVAL_MS}
+        OR app_settings.value->>'blockedBy' <> ${entry.blockedBy}
+        OR COALESCE((app_settings.value->>'next')::double precision, -1) <> ${entry.next}
+    `);
+  } catch (error) {
+    console.warn(
+      "[RADAR-ALERT] Không ghi được đề xuất auto-tune cụm bị chặn:",
+      error instanceof Error ? error.message : String(error)
+    );
+  }
+}
+
+/**
+ * Giành suất ghi auto-tune bằng một câu SQL nguyên tử (DB là nguồn chặn
+ * chính, nên restart/multi-instance không thể ghi vượt giới hạn).
+ */
+async function claimClusterAutoTuneWrite(now: number, next: number): Promise<boolean> {
+  try {
+    const day = clusterAutoTuneDay(now);
+    const result = await db.execute(sql`
+      INSERT INTO app_settings (key, value, updated_at)
+      VALUES (
+        ${CLUSTER_AUTO_TUNE_STATE_KEY},
+        jsonb_build_object(
+          'lastWriteAt', ${now}::bigint,
+          'day', ${day},
+          'dayCount', 1,
+          'value', ${next}::double precision
+        ),
+        now()
+      )
+      ON CONFLICT (key) DO UPDATE
+      SET value = jsonb_build_object(
+            'lastWriteAt', ${now}::bigint,
+            'day', ${day},
+            'dayCount', CASE WHEN app_settings.value->>'day' = ${day}
+                             THEN COALESCE((app_settings.value->>'dayCount')::int, 0) + 1
+                             ELSE 1 END,
+            'value', ${next}::double precision
+          ),
+          updated_at = now()
+      WHERE COALESCE((app_settings.value->>'lastWriteAt')::bigint, 0) <= ${now - CLUSTER_AUTO_TUNE_MIN_INTERVAL_MS}
+        AND (
+          COALESCE(app_settings.value->>'day', '') <> ${day}
+          OR COALESCE((app_settings.value->>'dayCount')::int, 0) < ${CLUSTER_AUTO_TUNE_MAX_WRITES_PER_DAY}
+        )
+      RETURNING key
+    `);
+    return returnedRowsCount(result) > 0;
+  } catch (error) {
+    console.warn(
+      "[RADAR-ALERT] Không giành được suất auto-tune cụm:",
+      error instanceof Error ? error.message : String(error)
+    );
+    return false;
+  }
+}
 
 export function clusterAlertMinSize(): number {
   const value = peekRadarRuntimeConfig().alertClusterMinSize;
@@ -1972,6 +2198,7 @@ export function buildClusterDeliveries(params: {
           now: at,
         }),
         buttons: buildClusterDigestButtons(group.events, params.baseUrl),
+        clusterEventKeys: group.events.map(clusterAlertEventKey),
         chatId: group.target.chatId,
         ...(group.target.threadId ? { threadId: group.target.threadId } : {}),
       },
@@ -1987,6 +2214,14 @@ export interface ClusterAlertDeps {
   writeSent: (sent: SentAlert[], key?: string) => Promise<void>;
   enqueue: typeof enqueueRadarOutbox;
   drain: typeof drainRadarAlertOutbox;
+  /** Ghi log sự kiện cụm để đo outcome thật. */
+  recordClusters: (rows: ClusterAlertLogRow[]) => Promise<number>;
+  /** Giành suất ghi config auto-tune (mặc định dùng DB). */
+  claimAutoTune?: (now: number, next: number) => Promise<boolean>;
+  /** Đọc trạng thái auto-tune (mặc định dùng DB). */
+  readAutoTuneState?: () => Promise<ClusterAutoTuneState | null>;
+  /** Ghi nhận đề xuất auto-tune bị chặn (mặc định dùng DB). */
+  recordAutoTuneBlocked?: (entry: ClusterAutoTuneBlocked) => Promise<void>;
 }
 
 /**
@@ -1999,7 +2234,11 @@ export interface ClusterAlertDeps {
 export async function dispatchClusterAlerts(
   events: ClusterEvent[],
   market: RadarMarketContext,
-  deps: Partial<ClusterAlertDeps> & { force?: boolean } = {}
+  deps: Partial<ClusterAlertDeps> & {
+    force?: boolean;
+    /** Giá member từ snapshot lúc alert — entry thật cho outcome cụm. */
+    memberPrices?: Record<string, number>;
+  } = {}
 ): Promise<number> {
   if (process.env.NODE_ENV === "test" || process.env.RADAR_DEMO === "1") return 0;
   if (events.length === 0) return 0;
@@ -2009,6 +2248,7 @@ export async function dispatchClusterAlerts(
     writeSent,
     enqueue: enqueueRadarOutbox,
     drain: drainRadarAlertOutbox,
+    recordClusters: recordClusterAlertLogs,
     ...deps,
   };
 
@@ -2115,20 +2355,75 @@ export async function dispatchClusterAlerts(
       members: event.members.map((member) => member.toUpperCase()),
     });
   }
+
+  // RADAR-CLUSTER-OUTCOME: ghi sự kiện cụm đã alert (không ghi tin test).
+  if (!deps.force) {
+    const logRows = candidates
+      .filter((event) => handledEvents.has(event))
+      .map((event) =>
+        buildClusterAlertLogRow({
+          event,
+          tier: classifyClusterAlertTier(event),
+          channels: [
+            ...(url ? ["webhook"] : []),
+            ...(telegramEvents.includes(event) ? ["telegram"] : []),
+          ],
+          prices: deps.memberPrices ?? null,
+          btcPrice: market.btcPrice ?? null,
+          loggedAt: queuedAt,
+        })
+      );
+    if (logRows.length > 0) {
+      await io.recordClusters(logRows).catch((error) => {
+        console.warn(
+          "[RADAR-ALERT] Không ghi được log alert cụm:",
+          error instanceof Error ? error.message : String(error)
+        );
+        return 0;
+      });
+    }
+  }
+
   if (peekRadarRuntimeConfig().alertClusterAutoTune && !deps.force) {
     const nowMs = Date.now();
-    if (nowMs - clusterAutoTuneLastAt > 30 * 60 * 1000) {
-      const current = peekRadarRuntimeConfig().alertClusterMinMovePct;
-      let next = current;
-      if (candidates.length > 8) next = Math.min(10, current + 0.5);
-      else if (candidates.length < 2) next = Math.max(1, current - 0.5);
-      if (next !== current) {
+    const current = peekRadarRuntimeConfig().alertClusterMinMovePct;
+    const state = await (io.readAutoTuneState ?? readClusterAutoTuneState)().catch(
+      () => null
+    );
+    const plan = planClusterAutoTune({
+      current,
+      candidateCount: candidates.length,
+      now: nowMs,
+      state,
+    });
+    const recordBlocked = io.recordAutoTuneBlocked ?? recordClusterAutoTuneBlocked;
+    if (plan.shouldWrite) {
+      const claimed = await (io.claimAutoTune ?? claimClusterAutoTuneWrite)(
+        nowMs,
+        plan.next
+      ).catch(() => false);
+      if (claimed) {
         await updateRadarRuntimeConfig(
-          { alertClusterMinMovePct: next },
+          { alertClusterMinMovePct: plan.next },
           "auto-tune"
         ).catch(() => {});
-        clusterAutoTuneLastAt = nowMs;
+      } else {
+        await recordBlocked({
+          at: nowMs,
+          blockedBy: "claim-rejected",
+          current,
+          next: plan.next,
+          candidateCount: candidates.length,
+        }).catch(() => {});
       }
+    } else if (plan.blockedBy === "interval" || plan.blockedBy === "daily-cap") {
+      await recordBlocked({
+        at: nowMs,
+        blockedBy: plan.blockedBy,
+        current,
+        next: plan.next,
+        candidateCount: candidates.length,
+      }).catch(() => {});
     }
   }
 

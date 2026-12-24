@@ -1932,6 +1932,62 @@ export type NewRadarBiasLog = typeof radarBiasLog.$inferInsert;
 export type RadarBiasOutcomeRow = typeof radarBiasOutcome.$inferSelect;
 export type NewRadarBiasOutcome = typeof radarBiasOutcome.$inferInsert;
 
+// ==================== RADAR_CLUSTER_ALERT_OUTCOME ====================
+// Outcome thật cho alert cụm: log sự kiện đã alert + outcome equal-weight
+// theo horizon. Precision của alert cụm đọc từ hai bảng này, không bịa số.
+export const radarClusterAlertLog = pgTable(
+  "radar_cluster_alert_log",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    eventKey: varchar("event_key", { length: 240 }).notNull(),
+    loggedAt: timestamp("logged_at", { withTimezone: true }).notNull(),
+    side: varchar("side", { length: 16 }).notNull(),
+    clusterId: varchar("cluster_id", { length: 160 }).notNull(),
+    label: varchar("label", { length: 200 }).notNull(),
+    eventType: varchar("event_type", { length: 32 }).notNull(),
+    tier: varchar("tier", { length: 12 }),
+    direction: varchar("direction", { length: 8 }).notNull(),
+    avgChangePct: real("avg_change_pct").notNull(),
+    leader: varchar("leader", { length: 32 }),
+    members: jsonb("members").$type<string[]>().notNull(),
+    entryPrices: jsonb("entry_prices").$type<Record<string, number>>().notNull(),
+    btcPrice: real("btc_price"),
+    channels: jsonb("channels").$type<string[]>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique("radar_cluster_alert_log_event_unique").on(table.eventKey),
+    index("radar_cluster_alert_log_logged_idx").on(table.loggedAt),
+  ]
+);
+
+export const radarClusterAlertOutcome = pgTable(
+  "radar_cluster_alert_outcome",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    logId: bigint("log_id", { mode: "number" })
+      .notNull()
+      .references(() => radarClusterAlertLog.id, { onDelete: "cascade" }),
+    horizon: varchar("horizon", { length: 4 }).notNull(),
+    computedAt: timestamp("computed_at", { withTimezone: true }).notNull().defaultNow(),
+    avgReturnPct: real("avg_return_pct"),
+    avgRelativePct: real("avg_relative_pct"),
+    measuredMembers: integer("measured_members").notNull().default(0),
+    memberCount: integer("member_count").notNull().default(0),
+    fallbackMembers: integer("fallback_members").notNull().default(0),
+    win: boolean("win"),
+  },
+  (table) => [
+    unique("radar_cluster_alert_outcome_log_horizon_unique").on(table.logId, table.horizon),
+    index("radar_cluster_alert_outcome_horizon_idx").on(table.horizon),
+  ]
+);
+
+export type RadarClusterAlertLogRow = typeof radarClusterAlertLog.$inferSelect;
+export type NewRadarClusterAlertLog = typeof radarClusterAlertLog.$inferInsert;
+export type RadarClusterAlertOutcomeRow = typeof radarClusterAlertOutcome.$inferSelect;
+export type NewRadarClusterAlertOutcome = typeof radarClusterAlertOutcome.$inferInsert;
+
 // ==================== RADAR_ALERT_OUTBOX (RADAR-TG P2) ====================
 // Mỗi (alert, kênh, đích) là một dòng. Ghi PENDING TRƯỚC khi gửi để alert
 // không mất khi Telegram/webhook lỗi tạm thời; job drain thử lại theo backoff
