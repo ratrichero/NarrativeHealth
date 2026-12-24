@@ -277,14 +277,15 @@ export function createTelegramAdminDeps(): AdminBotDeps {
       return result.reply || "…không có phản hồi.";
     },
     startRefresh,
-    reply: async (chatId, threadId, text) => {
+    reply: async (chatId, threadId, text, buttonRows) => {
       const chunks = splitTelegramText(text);
       let allOk = true;
-      for (const chunk of chunks) {
+      for (let i = 0; i < chunks.length; i += 1) {
         const ok = await sendTelegramMessage({
           chatId,
           ...(threadId > 0 ? { threadId } : {}),
-          text: chunk,
+          text: chunks[i],
+          ...(buttonRows && i === chunks.length - 1 ? { buttonRows } : {}),
         });
         if (!ok) allOk = false;
       }

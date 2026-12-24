@@ -10,6 +10,8 @@
 //
 // Không viết logic DB/LLM ở đây: `AdminBotDeps` inject để test thuần.
 
+import type { TelegramInlineButton } from "@/lib/services/alert-delivery.service";
+
 export const TELEGRAM_ADMIN_CHAT_IDS_ENV = "TELEGRAM_ADMIN_CHAT_IDS";
 export const ADMIN_REFRESH_CONFIRM_TTL_MS = 5 * 60_000;
 const TELEGRAM_TEXT_LIMIT = 3900;
@@ -75,7 +77,38 @@ export interface AdminBotDeps {
   tool: (name: string, args: Record<string, unknown>) => Promise<unknown>;
   ask: (question: string) => Promise<string>;
   startRefresh: () => Promise<AdminRefreshStartResult>;
-  reply: (chatId: string, threadId: number, text: string) => Promise<boolean>;
+  reply: (
+    chatId: string,
+    threadId: number,
+    text: string,
+    buttons?: TelegramInlineButton[][]
+  ) => Promise<boolean>;
+}
+
+export function adminMenuRows(): TelegramInlineButton[][] {
+  return [
+    [
+      { text: "🩺 Trạng thái", callbackData: "admin:status" },
+      { text: "🧬 P3", callbackData: "admin:p3" },
+    ],
+    [
+      { text: "📜 Logs", callbackData: "admin:logs" },
+      { text: "📊 Top coin", callbackData: "admin:top" },
+    ],
+    [
+      { text: "🔄 Refresh", callbackData: "admin:refresh" },
+      { text: "❓ Help", callbackData: "admin:help" },
+    ],
+  ];
+}
+
+function refreshMenuRows(): TelegramInlineButton[][] {
+  return [
+    [
+      { text: "✅ Xác nhận refresh", callbackData: "admin:refresh:confirm" },
+      { text: "❌ Huỷ", callbackData: "admin:refresh:cancel" },
+    ],
+  ];
 }
 
 export interface AdminHandleResult {
@@ -161,13 +194,14 @@ export function formatTopResult(value: unknown): string {
 const HELP_TEXT = [
   "🤖 NarrativeHealth admin bot",
   "",
+  "Bấm nút menu bên dưới hoặc dùng lệnh:",
   "/status — trạng thái hệ thống, dữ liệu, cảnh báo",
   "/p3 — lượt P3 gần nhất + narrative lỗi",
   "/logs — 5 lượt scheduler gần nhất",
   "/top — top 3 coin theo composite",
   "/coin <SYMBOL> — health + metrics trong DB",
   "/narrative <tên> — health của narrative",
-  "/refresh — chạy refresh production (cần /refresh confirm)",
+  "/refresh — chạy refresh production (cần xác nhận)",
   "",
   "Gõ câu hỏi tự do để hỏi dữ liệu (vd: health của BTC hôm nay?).",
   "Không phải khuyến nghị đầu tư.",
@@ -193,7 +227,8 @@ export async function handleAdminMessage(
   const text = message.text.trim();
   if (!text) return { handled: false };
 
-  const reply = async (out: string) => deps.reply(chatId, threadId, out);
+  const reply = async (out: string, buttons: TelegramInlineButton[][] = adminMenuRows()) =>
+    deps.reply(chatId, threadId, out, buttons);
 
   const parsed = parseAdminCommand(text);
   if (!parsed) {
@@ -296,7 +331,7 @@ export async function handleAdminMessage(
       return { handled: true, command };
     }
     pendingRefresh.set(chatId, now + ADMIN_REFRESH_CONFIRM_TTL_MS);
-    await reply(refreshPrompt());
+    await reply(refreshPrompt(), refreshMenuRows());
     return { handled: true, command };
   }
 

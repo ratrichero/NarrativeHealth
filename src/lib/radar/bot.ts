@@ -11,7 +11,11 @@
 // alert — fan-out alert đọc các dòng ACTIVE như một kênh đích bình thường.
 
 import { timingSafeEqual } from "node:crypto";
-import { sendTelegramMessage } from "@/lib/services/alert-delivery.service";
+import {
+  answerTelegramCallbackQuery,
+  sendTelegramMessage,
+  type TelegramInlineButton,
+} from "@/lib/services/alert-delivery.service";
 import {
   clearRadarSubscriberMinScore,
   readRadarSubscriber,
@@ -175,13 +179,39 @@ export function extractBotMessage(update: unknown): TelegramBotMessage | null {
   };
 }
 
+export function radarMenuRows(): TelegramInlineButton[][] {
+  return [
+    [
+      { text: "📊 Xem trạng thái", callbackData: "radar:status" },
+      { text: "▶️ Bật cảnh báo", callbackData: "radar:start" },
+    ],
+    [
+      { text: "🛑 Tắt cảnh báo", callbackData: "radar:stop" },
+      { text: "❓ Hướng dẫn", callbackData: "radar:help" },
+    ],
+    [
+      { text: "🎯 Ngưỡng 60", callbackData: "radar:score:60" },
+      { text: "🎯 Ngưỡng 70", callbackData: "radar:score:70" },
+      { text: "🎯 Ngưỡng 80", callbackData: "radar:score:80" },
+    ],
+    [{ text: "♻️ Dùng ngưỡng chung", callbackData: "radar:score:reset" }],
+  ];
+}
+
 export interface TelegramBotDeps {
   upsert: typeof upsertRadarSubscriber;
   stop: typeof stopRadarSubscriber;
   read: typeof readRadarSubscriber;
   setMinScore: typeof setRadarSubscriberMinScore;
   clearMinScore: typeof clearRadarSubscriberMinScore;
-  reply: (chatId: string, threadId: number, text: string) => Promise<boolean>;
+  reply: (
+    chatId: string,
+    threadId: number,
+    text: string,
+    buttons?: TelegramInlineButton[][]
+  ) => Promise<boolean>;
+  /** Trả lời callback_query để tắt trạng thái chờ của nút bấm. */
+  answerCallback?: (callbackQueryId: string, text?: string) => Promise<unknown>;
 }
 
 export function telegramBotDeps(): TelegramBotDeps {
@@ -191,12 +221,15 @@ export function telegramBotDeps(): TelegramBotDeps {
     read: readRadarSubscriber,
     setMinScore: setRadarSubscriberMinScore,
     clearMinScore: clearRadarSubscriberMinScore,
-    reply: (chatId, threadId, text) =>
+    reply: (chatId, threadId, text, buttons) =>
       sendTelegramMessage({
         chatId,
         ...(threadId > 0 ? { threadId } : {}),
         text,
+        ...(buttons && buttons.length > 0 ? { buttonRows: buttons } : {}),
       }),
+    answerCallback: (callbackQueryId, text) =>
+      answerTelegramCallbackQuery({ callbackQueryId, ...(text ? { text } : {}) }),
   };
 }
 
@@ -204,6 +237,86 @@ export interface BotHandleResult {
   handled: boolean;
   command?: string;
   rateLimited?: boolean;
+}
+
+export interface TelegramBotCallback {
+  callbackId: string;
+  chatId: string;
+  threadId: number;
+  chatType: string | null;
+  title: string | null;
+  telegramUserId: string | null;
+  data: string;
+}
+
+/** Lấy callback_query từ nút inline; thiếu chat id hợp lệ → null. */
+export function extractBotCallback(update: unknown): TelegramBotCallback | null {
+  const query = (update as { callback_query?: unknown } | null)?.callback_query as
+    | {
+        id?: unknown;
+        data?: unknown;
+        from?: { id?: unknown };
+        message?: {
+          message_thread_id?: unknown;
+          chat?: { id?: unknown; type?: unknown; title?: unknown; username?: unknown };
+        };
+      }
+    | undefined;
+  if (!query || typeof query.id !== "string" || typeof query.data !== "string") return null;
+  const message = query.message;
+  const rawChatId = message?.chat?.id;
+  const chatId =
+    typeof rawChatId === "number" || typeof rawChatId === "string" ? String(rawChatId) : "";
+  if (!/^-?\d{1,20}$/.test(chatId)) return null;
+  const thread = Number(message?.message_thread_id);
+  return {
+    callbackId: query.id,
+    chatId,
+    threadId: Number.isInteger(thread) && thread > 0 ? thread : 0,
+    chatType: typeof message?.chat?.type === "string" ? message.chat.type : null,
+    title:
+      typeof message?.chat?.title === "string"
+        ? message.chat.title
+        : typeof message?.chat?.username === "string"
+          ? message.chat.username
+          : null,
+    telegramUserId:
+      typeof query.from?.id === "number" || typeof query.from?.id === "string"
+        ? String(query.from.id)
+        : null,
+    data: query.data,
+  };
+}
+
+type CallbackTarget =
+  | { scope: "radar"; command: string; args: string }
+  | { scope: "admin"; text: string };
+
+/** Ánh xạ callback_data của nút menu sang lệnh tương ứng. */
+export function mapCallbackData(data: string): CallbackTarget | null {
+  const radar: Record<string, { command: string; args: string }> = {
+    "radar:start": { command: "start", args: "" },
+    "radar:stop": { command: "stop", args: "" },
+    "radar:status": { command: "settings", args: "" },
+    "radar:help": { command: "help", args: "" },
+    "radar:score:reset": { command: "settings", args: "reset" },
+  };
+  if (radar[data]) return { scope: "radar", ...radar[data] };
+  const score = /^radar:score:(\d{1,3})$/.exec(data);
+  if (score) return { scope: "radar", command: "settings", args: score[1] };
+
+  const admin: Record<string, string> = {
+    "admin:help": "/help",
+    "admin:status": "/status",
+    "admin:p3": "/p3",
+    "admin:logs": "/logs",
+    "admin:top": "/top",
+    "admin:refresh": "/refresh",
+    "admin:refresh:confirm": "/refresh confirm",
+    "admin:refresh:cancel": "/refresh cancel",
+  };
+  if (admin[data]) return { scope: "admin", text: admin[data] };
+  return null;
 }
 
 function whereLabel(chatId: string, threadId: number): string {
@@ -226,6 +339,46 @@ export async function handleTelegramUpdate(
   /** Chỉ đường DM admin — inject để test; mặc định dựng deps DB/LLM khi cần. */
   adminDeps?: AdminBotDeps
 ): Promise<BotHandleResult> {
+  // Nút inline gửi callback_query thay cho lệnh gõ tay.
+  const callback = extractBotCallback(update);
+  if (callback) {
+    if (!limiter.allow(callback.chatId)) {
+      await deps.answerCallback?.(callback.callbackId, "Chậm lại một chút.").catch(() => undefined);
+      return { handled: true, command: "callback", rateLimited: true };
+    }
+    await deps.answerCallback?.(callback.callbackId).catch(() => undefined);
+    const target = mapCallbackData(callback.data);
+    if (!target) return { handled: false };
+
+    if (target.scope === "admin") {
+      if (!(callback.chatType === "private" && isAdminChat(callback.chatId))) {
+        return { handled: true, command: "callback" };
+      }
+      const admin = adminDeps ?? (await import("@/lib/telegram/admin-bot-database")).createTelegramAdminDeps();
+      const result = await handleAdminMessage(
+        { chatId: callback.chatId, threadId: callback.threadId, text: target.text },
+        admin
+      );
+      return {
+        handled: result.handled,
+        ...(result.command ? { command: result.command } : {}),
+      };
+    }
+
+    return handleRadarMessage(
+      {
+        chatId: callback.chatId,
+        threadId: callback.threadId,
+        chatType: callback.chatType,
+        title: callback.title,
+        telegramUserId: callback.telegramUserId,
+        text: "",
+      },
+      { command: target.command, args: target.args },
+      deps
+    );
+  }
+
   const message = extractBotMessage(update);
   if (!message) return { handled: false };
 
@@ -250,7 +403,16 @@ export async function handleTelegramUpdate(
     return { handled: true, command: parsed.command, rateLimited: true };
   }
 
+  return handleRadarMessage(message, parsed, deps);
+}
+
+async function handleRadarMessage(
+  message: TelegramBotMessage,
+  parsed: ParsedBotCommand,
+  deps: TelegramBotDeps
+): Promise<BotHandleResult> {
   const { chatId, threadId } = message;
+  const menu = radarMenuRows();
 
   if (parsed.command === "start") {
     const subscriber = await deps.upsert({
@@ -269,12 +431,29 @@ export async function handleTelegramUpdate(
           ? `Ngưỡng riêng: score ≥ ${subscriber.minScore}.`
           : "Dùng ngưỡng alert chung của hệ thống.",
         "",
-        "/settings — xem trạng thái",
-        "/stop — tắt cảnh báo",
+        "Chọn nút bên dưới hoặc dùng /settings, /stop.",
         "Không phải khuyến nghị đầu tư.",
-      ].join("\n")
+      ].join("\n"),
+      menu
     );
     return { handled: true, command: "start" };
+  }
+
+  if (parsed.command === "help") {
+    await deps.reply(
+      chatId,
+      threadId,
+      [
+        "🤖 Radar bot — chọn nút bên dưới để dùng nhanh.",
+        "",
+        "/start — bật cảnh báo Radar",
+        "/settings — xem trạng thái, đặt ngưỡng riêng",
+        "/stop — tắt cảnh báo",
+        "Không phải khuyến nghị đầu tư.",
+      ].join("\n"),
+      menu
+    );
+    return { handled: true, command: "help" };
   }
 
   if (parsed.command === "stop") {
@@ -284,7 +463,8 @@ export async function handleTelegramUpdate(
       threadId,
       subscriber
         ? `🛑 Đã tắt cảnh báo Radar cho ${whereLabel(chatId, threadId)}. Gửi /start để bật lại.`
-        : `Chat này chưa đăng ký nhận cảnh báo Radar. Gửi /start để bật.`
+        : `Chat này chưa đăng ký nhận cảnh báo Radar. Gửi /start để bật.`,
+      menu
     );
     return { handled: true, command: "stop" };
   }
@@ -296,7 +476,8 @@ export async function handleTelegramUpdate(
         await deps.reply(
           chatId,
           threadId,
-          "Chat này chưa đăng ký nhận cảnh báo Radar. Gửi /start trước, rồi /settings reset."
+          "Chat này chưa đăng ký nhận cảnh báo Radar. Gửi /start trước, rồi /settings reset.",
+          menu
         );
         return { handled: true, command: "settings" };
       }
@@ -304,7 +485,8 @@ export async function handleTelegramUpdate(
         await deps.reply(
           chatId,
           threadId,
-          `ℹ️ ${whereLabel(chatId, threadId)} đang dùng ngưỡng alert chung (chưa có ngưỡng riêng).`
+          `ℹ️ ${whereLabel(chatId, threadId)} đang dùng ngưỡng alert chung (chưa có ngưỡng riêng).`,
+          menu
         );
         return { handled: true, command: "settings" };
       }
@@ -315,7 +497,8 @@ export async function handleTelegramUpdate(
         threadId,
         cleared
           ? `✅ Đã xoá ngưỡng riêng cho ${whereLabel(chatId, threadId)}; quay lại ngưỡng alert chung. /settings để xem lại.`
-          : `Chat này chưa đăng ký nhận cảnh báo Radar. Gửi /start trước, rồi /settings reset.`
+          : `Chat này chưa đăng ký nhận cảnh báo Radar. Gửi /start trước, rồi /settings reset.`,
+        menu
       );
       return { handled: true, command: "settings" };
     }
@@ -326,7 +509,8 @@ export async function handleTelegramUpdate(
         await deps.reply(
           chatId,
           threadId,
-          "⚠️ Ngưỡng phải là số nguyên 0–100, hoặc /settings reset để về ngưỡng chung. Ví dụ: /settings 80"
+          "⚠️ Ngưỡng phải là số nguyên 0–100, hoặc /settings reset để về ngưỡng chung. Ví dụ: /settings 80",
+          menu
         );
         return { handled: true, command: "settings" };
       }
@@ -337,7 +521,8 @@ export async function handleTelegramUpdate(
         threadId,
         subscriber
           ? `✅ Đã đặt ngưỡng score ≥ ${minScore} cho ${whereLabel(chatId, threadId)}. /settings để xem lại.`
-          : "Chat này chưa đăng ký nhận cảnh báo Radar. Gửi /start trước, rồi /settings <0–100>."
+          : "Chat này chưa đăng ký nhận cảnh báo Radar. Gửi /start trước, rồi /settings <0–100>.",
+        menu
       );
       return { handled: true, command: "settings" };
     }
@@ -352,11 +537,9 @@ export async function handleTelegramUpdate(
         subscriber?.minScore != null
           ? `Ngưỡng riêng: score ≥ ${subscriber.minScore}`
           : "Ngưỡng: dùng cấu hình chung",
-        "Đặt ngưỡng riêng: /settings <0–100>",
-        "Xoá ngưỡng riêng: /settings reset",
-        "",
-        subscriber ? "/stop — tắt cảnh báo" : "/start — bật cảnh báo",
-      ].join("\n")
+        "Chọn nút bên dưới để đổi ngưỡng hoặc bật/tắt cảnh báo.",
+      ].join("\n"),
+      menu
     );
     return { handled: true, command: "settings" };
   }

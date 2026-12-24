@@ -276,6 +276,27 @@ describe("route admin trong handleTelegramUpdate", () => {
     expect(a.status).toHaveBeenCalledTimes(1);
   });
 
+  it("bấm nút menu admin gửi callback_query → chạy đúng lệnh admin", async () => {
+    const b = botDeps();
+    const a = fakeDeps();
+    const res = await handleTelegramUpdate(
+      {
+        update_id: 6,
+        callback_query: {
+          id: "cb-2",
+          data: "admin:p3",
+          from: { id: 393504616 },
+          message: { chat: { id: 393504616, type: "private", username: "ratrichero" } },
+        },
+      },
+      b,
+      createChatRateLimiter({ limit: 5 }),
+      a.deps
+    );
+    expect(res).toEqual({ handled: true, command: "p3" });
+    expect(a.p3).toHaveBeenCalledTimes(1);
+  });
+
   it("DM không nằm trong allowlist không được dùng bot admin", async () => {
     const b = botDeps();
     const a = fakeDeps();

@@ -49,7 +49,15 @@ function formatAlertText(p: AlertDeliveryPayload): string {
 
 export interface TelegramInlineButton {
   text: string;
-  url: string;
+  /** Nút mở URL (không cần callback). */
+  url?: string;
+  /** Nút bấm gửi callback_query về bot (tối đa 64 byte). */
+  callbackData?: string;
+}
+
+function inlineButtonPayload(button: TelegramInlineButton): Record<string, string> {
+  if (button.callbackData) return { text: button.text, callback_data: button.callbackData };
+  return { text: button.text, url: button.url ?? "" };
 }
 
 export interface TelegramMessageInput {
@@ -59,8 +67,10 @@ export interface TelegramMessageInput {
   /** Gửi dạng HTML (`parse_mode: HTML`). Truyền `html` hoặc `text`, không cả hai. */
   html?: string;
   text?: string;
-  /** Inline URL buttons — không cần callback/webhook bot. */
+  /** Inline buttons một hàng (URL hoặc callback_data). */
   buttons?: TelegramInlineButton[];
+  /** Nhiều hàng nút menu (URL hoặc callback_data). */
+  buttonRows?: TelegramInlineButton[][];
   /** Mặc định lấy `TELEGRAM_BOT_TOKEN`; cho phép truyền để test/nhiều bot. */
   token?: string | null;
   timeoutMs?: number;
@@ -108,9 +118,17 @@ export async function deliverTelegramMessage(
     link_preview_options: { is_disabled: true },
     ...(input.html ? { parse_mode: "HTML" } : {}),
     ...(Number.isInteger(threadId) && threadId > 0 ? { message_thread_id: threadId } : {}),
-    ...(input.buttons && input.buttons.length > 0
-      ? { reply_markup: { inline_keyboard: [input.buttons] } }
-      : {}),
+    ...(() => {
+      const rows =
+        input.buttonRows && input.buttonRows.length > 0
+          ? input.buttonRows
+          : input.buttons && input.buttons.length > 0
+            ? [input.buttons]
+            : null;
+      return rows
+        ? { reply_markup: { inline_keyboard: rows.map((row) => row.map(inlineButtonPayload)) } }
+        : {};
+    })(),
   };
 
   try {
@@ -151,6 +169,53 @@ export async function deliverTelegramMessage(
 /** Wrapper boolean cho caller cũ (guard/heartbeat/digest/radar P1). */
 export async function sendTelegramMessage(input: TelegramMessageInput): Promise<boolean> {
   return (await deliverTelegramMessage(input)).ok;
+}
+
+/** Trả lời callback_query để Telegram tắt trạng thái chờ trên nút bấm. */
+export async function answerTelegramCallbackQuery(input: {
+  callbackQueryId: string;
+  text?: string;
+  token?: string | null;
+}): Promise<boolean> {
+  const token = (input.token ?? process.env.TELEGRAM_BOT_TOKEN)?.trim();
+  if (!token || !input.callbackQueryId) return false;
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        callback_query_id: input.callbackQueryId,
+        ...(input.text ? { text: input.text } : {}),
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Đăng ký danh sách lệnh hiển thị trong nút Menu của bot. */
+export async function setTelegramBotCommands(
+  commands: { command: string; description: string }[],
+  options: { token?: string | null; scope?: Record<string, unknown> } = {}
+): Promise<boolean> {
+  const token = (options.token ?? process.env.TELEGRAM_BOT_TOKEN)?.trim();
+  if (!token || commands.length === 0) return false;
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/setMyCommands`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        commands,
+        ...(options.scope ? { scope: options.scope } : {}),
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 async function sendTelegram(text: string): Promise<boolean> {

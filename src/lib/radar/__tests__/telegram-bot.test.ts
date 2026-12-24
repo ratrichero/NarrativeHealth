@@ -71,7 +71,9 @@ function fakeDeps() {
     async (_chatId: string, _threadId = 0): Promise<RadarSubscriber | null> =>
       subscriber({ minScore: null })
   );
-  const reply = jest.fn(async (_chatId: string, _threadId: number, _text: string) => true);
+  const reply = jest.fn(
+    async (_chatId: string, _threadId: number, _text: string, _buttons?: unknown) => true
+  );
 
   const deps: TelegramBotDeps = { upsert, stop, read, setMinScore, clearMinScore, reply };
   return { deps, upsert, stop, read, setMinScore, clearMinScore, reply };
@@ -357,5 +359,36 @@ describe("handleTelegramUpdate", () => {
   it("update không phải message → bỏ qua", async () => {
     const { deps } = fakeDeps();
     expect(await handleTelegramUpdate({ update_id: 2 }, deps)).toEqual({ handled: false });
+  });
+
+  it("bấm nút menu radar gửi callback_query → chạy lệnh và trả lời có nút", async () => {
+    const { deps, setMinScore, reply } = fakeDeps();
+    const answered: string[] = [];
+    deps.answerCallback = async (id: string) => {
+      answered.push(id);
+      return true;
+    };
+
+    const result = await handleTelegramUpdate(
+      {
+        update_id: 9,
+        callback_query: {
+          id: "cb-1",
+          data: "radar:score:80",
+          from: { id: 42 },
+          message: {
+            message_thread_id: 7,
+            chat: { id: -1001234567890, type: "supergroup", title: "Radar VIP" },
+          },
+        },
+      },
+      deps,
+      createChatRateLimiter({ limit: 5 })
+    );
+
+    expect(result).toEqual({ handled: true, command: "settings" });
+    expect(answered).toEqual(["cb-1"]);
+    expect(setMinScore).toHaveBeenCalledWith("-1001234567890", 7, 80);
+    expect(Array.isArray(reply.mock.calls[0][3])).toBe(true);
   });
 });

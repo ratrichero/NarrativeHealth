@@ -18,6 +18,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { handleTelegramUpdate, createChatRateLimiter } from "../src/lib/radar/bot";
+import { setTelegramBotCommands } from "../src/lib/services/alert-delivery.service";
+import { parseAdminChatIds } from "../src/lib/telegram/admin-bot";
 
 const ONCE = process.argv.includes("--once");
 const TOKEN = (process.env.TELEGRAM_BOT_TOKEN ?? "").trim();
@@ -62,7 +64,7 @@ async function getUpdates(offset: number): Promise<unknown[]> {
     body: JSON.stringify({
       offset,
       timeout: ONCE ? 0 : 25,
-      allowed_updates: ["message"],
+      allowed_updates: ["message", "callback_query"],
     }),
     signal: AbortSignal.timeout(ONCE ? 15_000 : 40_000),
   });
@@ -72,11 +74,44 @@ async function getUpdates(offset: number): Promise<unknown[]> {
   return Array.isArray(body.result) ? body.result : [];
 }
 
+const RADAR_COMMANDS = [
+  { command: "start", description: "Bật cảnh báo Radar" },
+  { command: "settings", description: "Xem trạng thái và đặt ngưỡng" },
+  { command: "stop", description: "Tắt cảnh báo Radar" },
+  { command: "help", description: "Hướng dẫn dùng bot" },
+];
+
+const ADMIN_COMMANDS = [
+  { command: "status", description: "Trạng thái hệ thống" },
+  { command: "p3", description: "Lượt P3 gần nhất" },
+  { command: "logs", description: "5 lượt scheduler gần nhất" },
+  { command: "top", description: "Top 3 coin theo composite" },
+  { command: "coin", description: "Health + metrics của coin" },
+  { command: "narrative", description: "Health của narrative" },
+  { command: "refresh", description: "Chạy refresh production" },
+  { command: "help", description: "Hướng dẫn" },
+];
+
+async function registerCommands(): Promise<void> {
+  const okDefault = await setTelegramBotCommands(RADAR_COMMANDS, { token: TOKEN });
+  const adminIds = parseAdminChatIds();
+  let okAdmin = 0;
+  for (const chatId of adminIds) {
+    const ok = await setTelegramBotCommands(ADMIN_COMMANDS, {
+      token: TOKEN,
+      scope: { type: "chat", chat_id: chatId },
+    });
+    if (ok) okAdmin += 1;
+  }
+  log(`setMyCommands default=${okDefault ? "ok" : "fail"} adminChats=${okAdmin}/${adminIds.length}`);
+}
+
 async function main(): Promise<void> {
   if (!TOKEN) {
     console.error("[TELEGRAM-POLL] TELEGRAM_BOT_TOKEN chưa set");
     process.exit(1);
   }
+  await registerCommands();
   let offset = readOffset();
   log(`started mode=${ONCE ? "once" : "follow"} offset=${offset}`);
 
