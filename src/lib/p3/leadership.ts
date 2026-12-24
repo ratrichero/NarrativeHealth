@@ -1,11 +1,12 @@
 import { and, eq, inArray, lte } from "drizzle-orm";
 import { db } from "@/db";
-import { coinMetrics, coins, features, healthScores, marketPriceDaily, p3LeadershipMembers, p3NarrativeIntelligence } from "@/db/schema";
+import { coins, features, healthScores, marketPriceDaily, p3LeadershipMembers, p3NarrativeIntelligence } from "@/db/schema";
 import type { P3AvailabilityState, P3Window } from "./availability";
 import type { P3CalculationContext, P3CalculationResult, P3MetricResult } from "./context";
 import { normalizeResult } from "./context";
 import { persistP3Calculation, type P3PersistenceOutcome } from "./persistence";
-import { BTC_COINGECKO_ID, BTC_PERPETUAL_INSTRUMENT, P3_FUTURES_PRICE_SOURCE, P3_MARKET_CAP_SOURCE, calculateAssetReturn, type FuturesCloseObservation } from "./relative-strength";
+import { BTC_COINGECKO_ID, BTC_PERPETUAL_INSTRUMENT, P3_FUTURES_PRICE_SOURCE, calculateAssetReturn, type FuturesCloseObservation } from "./relative-strength";
+import { loadLatestMarketCaps } from "./market-cap";
 import { resolveP3Window } from "./windows";
 
 export const P3_LEADERSHIP_ALGORITHM_KEY = "leadership-concentration";
@@ -144,14 +145,14 @@ export async function loadLeadershipInputs(context: P3CalculationContext): Promi
   const startDate = dateLabel(new Date(resolved.startTarget.getTime() - 86400000));
   const endDate = dateLabel(resolved.endTarget);
   const priceRows = await db.select({ coinId: marketPriceDaily.coinId, date: marketPriceDaily.date, close: marketPriceDaily.close }).from(marketPriceDaily).where(and(inArray(marketPriceDaily.coinId, idsForPrices), eq(marketPriceDaily.source, P3_FUTURES_PRICE_SOURCE), lte(marketPriceDaily.date, endDate)));
-  const capRows = await db.select({ coinId: coinMetrics.coinId, marketCap: coinMetrics.marketCap }).from(coinMetrics).where(and(inArray(coinMetrics.coinId, coinIds), eq(coinMetrics.source, P3_MARKET_CAP_SOURCE), lte(coinMetrics.date, endDate)));
+  const marketCaps = await loadLatestMarketCaps(coinIds, endDate);
   const healthRows = await db.select({ coinId: healthScores.coinId, date: healthScores.date, health: healthScores.healthScore }).from(healthScores).where(and(inArray(healthScores.coinId, coinIds), lte(healthScores.date, endDate)));
   const featureConditions = [inArray(features.coinId, coinIds), lte(features.date, endDate)];
   if (context.featureVersionId != null) featureConditions.push(eq(features.versionId, context.featureVersionId));
   const featureRows = await db.select({ coinId: features.coinId, date: features.date, volumeScore: features.volumeScore }).from(features).where(and(...featureConditions));
   const pricesFor = (coinId: number): FuturesCloseObservation[] => priceRows.filter((row) => row.coinId === coinId && row.date >= startDate).map((row) => ({ date: String(row.date), close: Number(row.close) }));
   const btcReturn = btc && canonicalPerpetual(btc.instrument) && btc.instrument === BTC_PERPETUAL_INSTRUMENT ? calculateAssetReturn("7D", context.windowEnd, pricesFor(btc.id)) : { value: null };
-  const capEligible = new Set(capRows.filter((row) => row.marketCap != null && Number(row.marketCap) > 0).map((row) => row.coinId));
+  const capEligible = new Set(marketCaps.keys());
   const healthByCoin = latestByCoin(healthRows.map((row) => ({ ...row, date: String(row.date) })));
   const featureByCoin = latestByCoin(featureRows.map((row) => ({ ...row, date: String(row.date) })));
   const instrumentByCoin = new Map(coinRows.map((row) => [row.id, row.instrument]));

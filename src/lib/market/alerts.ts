@@ -432,6 +432,61 @@ export function buildRadarAlertButtons(
   return buttons;
 }
 
+/** Hướng lệnh hiển thị trong tin Telegram; bias trung tính → không có nhãn. */
+function tradeDirection(bias: Bias): { label: "LONG" | "SHORT" | null; direction: number } {
+  const direction = biasDirection(bias);
+  return {
+    label: direction === 1 ? "LONG" : direction === -1 ? "SHORT" : null,
+    direction,
+  };
+}
+
+/** Dòng kế hoạch vào lệnh cho tin digest (rõ bước: vào đâu, cắt lỗ, chốt lời). */
+function digestPlanHtmlLines(setup: StateAlertSetup | null | undefined): string[] {
+  if (!setup) return ["• Vào lệnh: chưa có vùng entry — chỉ theo dõi."];
+  const lines: string[] = [];
+  if (Number.isFinite(setup.entryLow) && Number.isFinite(setup.entryHigh)) {
+    lines.push(`• Vào lệnh: <b>${fmtPrice(setup.entryLow)}–${fmtPrice(setup.entryHigh)}</b>`);
+  }
+  const parts: string[] = [];
+  if (Number.isFinite(setup.stopLoss)) parts.push(`SL <b>${fmtPrice(setup.stopLoss)}</b>`);
+  if (Number.isFinite(setup.tp1)) parts.push(`TP1 <b>${fmtPrice(setup.tp1)}</b>`);
+  if (Number.isFinite(setup.tp2)) parts.push(`TP2 <b>${fmtPrice(setup.tp2)}</b>`);
+  if (
+    setup.riskRewardRatio !== null &&
+    setup.riskRewardRatio !== undefined &&
+    Number.isFinite(setup.riskRewardRatio)
+  ) {
+    parts.push(`R:R <b>${setup.riskRewardRatio}</b>`);
+  }
+  if (parts.length > 0) lines.push(`• ${parts.join(" · ")}`);
+  return lines;
+}
+
+/** Gợi ý hành động theo vị trí giá hiện tại so với vùng entry. */
+function zoneActionHint(
+  price: number,
+  setup: StateAlertSetup | null | undefined,
+  bias: Bias
+): string | null {
+  if (!setup || !Number.isFinite(price)) return null;
+  if (!Number.isFinite(setup.entryLow) || !Number.isFinite(setup.entryHigh)) return null;
+  const direction = biasDirection(bias);
+  if (direction === 0) return null;
+  const side = direction === 1 ? "LONG" : "SHORT";
+  if (price >= setup.entryLow && price <= setup.entryHigh) {
+    return `Giá đang trong vùng vào lệnh — có thể cân nhắc vào ${side}; đặt SL ngay khi vào lệnh.`;
+  }
+  if (direction === 1) {
+    return price > setup.entryHigh
+      ? "Giá đang trên vùng vào lệnh — chờ giá hồi về vùng, không đuổi giá."
+      : "Giá đang dưới vùng vào lệnh — chờ giá quay lại vùng.";
+  }
+  return price < setup.entryLow
+    ? "Giá đang dưới vùng vào lệnh — chờ giá hồi lên vùng, không đuổi giá."
+    : "Giá đang trên vùng vào lệnh — chờ giá quay lại vùng.";
+}
+
 function vnClock(date: Date): string {
   return new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Ho_Chi_Minh",
@@ -537,16 +592,18 @@ export function buildRadarDigestHtml(
     const tier = item.tier !== undefined ? item.tier : classifyAlertTier(row);
     const bullish = isBullishBias(row.bias);
     const setup = radarSetupLevels(row);
-    const plan =
-      setup !== null
-        ? ` · entry ${fmtPrice(setup.entryLow)}–${fmtPrice(setup.entryHigh)}`
-        : "";
+    const direction = tradeDirection(row.bias);
+    if (index > 0) lines.push("");
     lines.push(
-      `${index + 1}) ${bullish ? "🟢" : "🔴"} <b>$${esc(row.symbol)}</b> · ${esc(row.label)} · score <b>${row.score}</b>/100 · tier <b>${tier ?? "—"}</b>`
+      `${index + 1}) ${bullish ? "🟢" : "🔴"} <b>$${esc(row.symbol)}</b> · ${esc(row.label)}`,
+      `   Score <b>${row.score}</b>/100 · tier <b>${tier ?? "—"}</b>${
+        direction.label ? ` · ${direction.label}` : ""
+      }`,
+      `   Giá <b>${fmtPrice(row.price)}</b> · 24h ${signedPct(row.changePct)}`
     );
-    lines.push(
-      `   Giá <b>${fmtPrice(row.price)}</b> · 24h ${signedPct(row.changePct)}${plan}`
-    );
+    lines.push(...digestPlanHtmlLines(setup).map((line) => `   ${line}`));
+    const hint = zoneActionHint(row.price, setup, row.bias);
+    if (hint) lines.push(`   👉 ${hint}`);
   });
   lines.push(
     `Regime: ${esc(market.regime)} · BTC ${market.btcChangePct !== null ? signedPct(market.btcChangePct) : "—"}`,
@@ -1640,14 +1697,21 @@ export function buildStateDigestHtml(
   ];
   items.forEach(({ input, kind }, index) => {
     const setup = input.setup ?? null;
-    const entry =
-      setup && Number.isFinite(setup.entryLow) && Number.isFinite(setup.entryHigh)
-        ? `${fmtPrice(setup.entryLow)}–${fmtPrice(setup.entryHigh)}`
-        : "—";
+    const direction = tradeDirection(input.bias);
     const label = kind === "entry-zone" ? "Giá vào vùng entry" : "Bỏ lỡ vùng entry";
+    const icon = kind === "entry-zone" ? "🎯" : "⏭️";
+    if (index > 0) lines.push("");
     lines.push(
-      `${index + 1}) <b>$${esc(input.symbol)}</b> · ${label} · tín hiệu ${esc(input.bias)}`,
-      `   Giá <b>${fmtPrice(input.price)}</b> · entry ${entry}`
+      `${index + 1}) ${icon} <b>$${esc(input.symbol)}</b> · ${label} · tín hiệu ${esc(input.bias)}${
+        direction.label ? ` · ${direction.label}` : ""
+      }`,
+      `   Giá hiện tại <b>${fmtPrice(input.price)}</b>`
+    );
+    lines.push(...digestPlanHtmlLines(setup).map((line) => `   ${line}`));
+    lines.push(
+      kind === "entry-zone"
+        ? "   👉 Giá đã vào vùng — có thể vào lệnh theo kế hoạch; chờ nến xác nhận và đặt SL ngay."
+        : "   👉 Giá đã đi quá vùng — không đuổi giá. Chờ tín hiệu mới."
     );
   });
   lines.push(

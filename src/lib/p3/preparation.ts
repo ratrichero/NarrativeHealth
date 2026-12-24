@@ -15,7 +15,7 @@
  * - Reuse existing P3CalculationContext
  */
 
-import { and, eq, gte, lte, desc, inArray } from "drizzle-orm";
+import { and, eq, gte, lte, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import {
   coins,
@@ -39,6 +39,7 @@ import type { LeadershipConstituentInput } from "./leadership";
 import { loadRelativeStrengthInputs, type RSConstituentInput, type RSBenchmarkInput, P3_FUTURES_PRICE_SOURCE, BTC_COINGECKO_ID, BTC_PERPETUAL_INSTRUMENT, calculateAssetReturn, type FuturesCloseObservation } from "./relative-strength";
 import { resolveP3Membership, type P3MembershipResolution } from "./membership";
 import { rotationBootstrapPhase, type P3RotationBootstrapPhase } from "./rotation";
+import { loadLatestMarketCaps } from "./market-cap";
 
 // ---------------------------------------------------------------------------
 // Execution Context Configuration
@@ -221,39 +222,16 @@ async function prepareHistoricalConstituents(
 
   const coinsMap = new Map(coinsData.map((c) => [c.id, c]));
 
-  // Load market cap for eligibility (get latest available before windowEnd)
-  const metricsData = await db
-    .select({
-      coinId: coinMetrics.coinId,
-      marketCap: coinMetrics.marketCap,
-      date: coinMetrics.date,
-    })
-    .from(coinMetrics)
-    .where(
-      and(
-        inArray(coinMetrics.coinId, coinIds),
-        lte(coinMetrics.date, utcDateLabel(windowEnd))
-      )
-    )
-    .orderBy(desc(coinMetrics.date))
-    .limit(coinIds.length * 2); // Sufficient to get latest for each coin
-
-  // Extract latest market cap for each coin
-  const marketCapMap = new Map<number, number | null>();
-  for (const coinId of coinIds) {
-    const coinMetrics = metricsData
-      .filter((m) => m.coinId === coinId)
-      .sort((a, b) => b.date.localeCompare(a.date)); // Latest first
-    const latest = coinMetrics[0];
-    marketCapMap.set(coinId, latest?.marketCap ? parseFloat(latest.marketCap) : null);
-  }
+  // Market cap mới nhất hợp lệ tại/before windowEnd, xác định theo ngày (không
+  // phụ thuộc thứ tự dòng giữa các source coingecko/binance_futures).
+  const marketCaps = await loadLatestMarketCaps(coinIds, utcDateLabel(windowEnd));
 
   // Build constituent list with eligibility evaluation
   const constituents: P3Constituent[] = [...narrativeMembers]
     .sort((a, b) => a.coinId - b.coinId)
     .map((member) => {
       const coin = coinsMap.get(member.coinId);
-      const marketCap = marketCapMap.get(member.coinId);
+      const marketCap = marketCaps.get(member.coinId)?.marketCap ?? null;
 
       if (!coin) {
         return {

@@ -1431,6 +1431,38 @@ describe("R4 quiet window + R5 digest builder", () => {
     expect(html).toContain("14:32 UTC+7");
   });
 
+  it("buildRadarDigestHtml ghi rõ hướng lệnh, vùng vào, SL/TP và gợi ý hành động", () => {
+    const html = buildRadarDigestHtml(
+      [
+        {
+          row: row({
+            symbol: "RIVER",
+            bias: "continuation",
+            price: 1.21,
+            setup: {
+              direction: "BULLISH",
+              entryLow: 1.152,
+              entryHigh: 1.19,
+              stopLoss: 1.1,
+              tp1: 1.3,
+              tp2: 1.4,
+              riskRewardRatio: 2,
+            },
+          }),
+          tier: "ACTIONABLE",
+        },
+      ],
+      market
+    );
+    expect(html).toContain("LONG");
+    expect(html).toContain("Vào lệnh: <b>1.152–1.19</b>");
+    expect(html).toContain("SL <b>1.1</b>");
+    expect(html).toContain("TP1 <b>1.3</b>");
+    expect(html).toContain("TP2 <b>1.4</b>");
+    expect(html).toContain("R:R <b>2</b>");
+    expect(html).toContain("chờ giá hồi về vùng, không đuổi giá");
+  });
+
   it("RADAR_QUIET_SENT_KEY là key riêng, không trùng key dedupe cũ", () => {
     expect(RADAR_QUIET_SENT_KEY).toBe("radar.alerts.quiet");
   });
@@ -2157,6 +2189,12 @@ describe("alert trạng thái qua outbox + Telegram Radar", () => {
       expect(html).not.toContain("$CCC");
       expect(html).toContain("Giá vào vùng entry");
       expect(html).toContain("Bỏ lỡ vùng entry");
+      expect(html).toContain("LONG");
+      expect(html).toContain("Vào lệnh: <b>99–101</b>");
+      expect(html).toContain("SL <b>97</b>");
+      expect(html).toContain("TP1 <b>104</b> · TP2 <b>108</b> · R:R <b>2</b>");
+      expect(html).toContain("có thể vào lệnh theo kế hoạch");
+      expect(html).toContain("không đuổi giá");
 
       const invalidation = deliveries.filter((delivery) =>
         delivery.alertKey.includes("|invalidation|")

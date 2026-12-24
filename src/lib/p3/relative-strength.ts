@@ -1,17 +1,20 @@
 import { and, eq, gte, inArray, lte } from "drizzle-orm";
 import { db } from "@/db";
-import { coinMetrics, coins, marketPriceDaily } from "@/db/schema";
+import { coins, marketPriceDaily } from "@/db/schema";
 import type { P3AvailabilityState, P3Window } from "./availability";
 import type { P3CalculationContext, P3CalculationResult, P3MetricResult } from "./context";
 import { normalizeResult } from "./context";
 import { persistP3Calculation, type P3PersistenceOutcome } from "./persistence";
 import { resolveP3Window } from "./windows";
+import { loadLatestMarketCaps } from "./market-cap";
 
 export const P3_RS_ALGORITHM_KEY = "relative-strength";
 export const P3_RS_ALGORITHM_VERSION = "1";
 export const BTC_COINGECKO_ID = "bitcoin";
 export const BTC_PERPETUAL_INSTRUMENT = "BTCUSDT";
 export const P3_FUTURES_PRICE_SOURCE = "binance_futures";
+// Nguồn chuẩn ban đầu là CoinGecko; từ P6 market cap còn được ghi vào dòng
+// binance_futures, nên loader dùng market cap hợp lệ mới nhất trên mọi source.
 export const P3_MARKET_CAP_SOURCE = "coingecko";
 export const MIN_VALID_RS_CONSTITUENTS = 3;
 
@@ -164,8 +167,7 @@ export async function loadRelativeStrengthInputs(context: P3CalculationContext):
   const start = dateLabel(new Date(resolveP3Window("14D", context.windowEnd).startTarget.getTime() - DAY));
   const end = dateLabel(resolveP3Window("14D", context.windowEnd).endTarget);
   const priceRows = idsForData.length ? await db.select({ coinId: marketPriceDaily.coinId, date: marketPriceDaily.date, close: marketPriceDaily.close, source: marketPriceDaily.source }).from(marketPriceDaily).where(and(inArray(marketPriceDaily.coinId, idsForData), gte(marketPriceDaily.date, start), lte(marketPriceDaily.date, end), eq(marketPriceDaily.source, P3_FUTURES_PRICE_SOURCE))) : [];
-  const capRows = allIds.length ? await db.select({ coinId: coinMetrics.coinId, marketCap: coinMetrics.marketCap }).from(coinMetrics).where(and(inArray(coinMetrics.coinId, allIds), eq(coinMetrics.source, P3_MARKET_CAP_SOURCE), lte(coinMetrics.date, end))) : [];
-  const capEligible = new Set(capRows.filter((row) => row.marketCap != null && Number(row.marketCap) > 0).map((row) => row.coinId));
+  const capEligible = new Set((await loadLatestMarketCaps(allIds, end)).keys());
   const pricesFor = (coinId: number): FuturesCloseObservation[] => priceRows.filter((row) => row.coinId === coinId).map((row) => ({ date: String(row.date), close: Number(row.close) }));
   const instrumentById = new Map(coinRows.map((row) => [row.id, row.futures]));
   return {
