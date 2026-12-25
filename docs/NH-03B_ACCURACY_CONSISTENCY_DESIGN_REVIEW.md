@@ -51,6 +51,47 @@
   - Filter công khai: `pickKind = 'GENUINE'`, `hasSetup = true`, không phải tokenized equity.
 - `radar_cluster_alert_log` + outcome: alert-level precision. Ngoài phạm vi NH-03B trừ khi cần đối chiếu.
 
+### 2.4 Selected set algorithm (dùng chung cho mọi metric bias-log)
+
+Tất cả metric trên `radar_bias_log` phải dùng **cùng một tập row đã chọn**. Không được để mỗi metric tự lọc cửa sổ và tự áp giới hạn.
+
+Pseudocode:
+
+```sql
+-- 1. Tổng số row trong cửa sổ (để biết có bị cắt không)
+SELECT count(*)::int AS rows_total
+FROM radar_bias_log
+WHERE logged_at >= :since AND logged_at <= :until;
+
+-- 2. Chọn tối đa 500.000 row mới nhất theo (logged_at DESC, id DESC)
+--    (stable ordering; tie-break bằng id).
+WITH selected AS (
+  SELECT id, logged_at, symbol, side, bias, ...
+  FROM radar_bias_log
+  WHERE logged_at >= :since AND logged_at <= :until
+  ORDER BY logged_at DESC, id DESC
+  LIMIT :max_log_rows   -- mặc định 500.000
+)
+
+-- 3. Boundary row: row gần nhất TRƯỚC tập phân tích cho mỗi (symbol, side).
+--    Dùng cho episode continuity. KHÔNG cộng vào snapshot count của cửa sổ.
+, boundary AS (
+  SELECT DISTINCT ON (l.symbol, l.side)
+         l.symbol, l.side, l.logged_at, l.bias, l.id
+  FROM radar_bias_log l
+  JOIN (SELECT DISTINCT symbol, side FROM selected) s
+    ON s.symbol = l.symbol AND s.side = l.side
+  WHERE (l.logged_at, l.id) < (SELECT min(logged_at), min(id) FROM selected)
+     -- hoặc l.logged_at < :since khi không bị cắt
+  ORDER BY l.symbol, l.side, l.logged_at DESC, l.id DESC
+)
+
+-- 4. selected_log_rows = selected UNION boundary (boundary đánh dấu in_window=false)
+--    Mọi metric directional, latency, episode tham chiếu selected_log_rows.
+```
+
+Báo cáo bắt buộc: `rowsTotal`, `rowsScanned` (số selected in-window), `capped` (rowsTotal > rowsScanned), `boundaryRows` (số boundary). Boundary rows phục vụ episode continuity, **không** tính vào snapshot count của cửa sổ.
+
 ### 2.3 Trường hợp dùng làm “hướng dự đoán”
 
 - `bias` ∈ {continuation, flush-bounce, breakout, accumulation, exhaustion, breakdown} (và có thể neutral). Bullish: continuation/flush-bounce/breakout/accumulation. Bearish: exhaustion/breakdown. Neutral: không có win directional (chỉ lưu tham chiếu).
@@ -75,6 +116,7 @@
 - `directional_n` = số outcome hợp lệ trong nhóm.
 - `avg_return_pct`, `avg_relative_pct` (vs BTC), `avg_mfe_pct`, `avg_mae_pct` theo nhóm.
 - **Population khác nhau:** `directional_win_rate` loại neutral (win = null). `avg_return_pct` tính trên tất cả row có `close_pct` (kể cả neutral). Hai metric có thể dùng hai mẫu số khác nhau — phải ghi rõ trong UI/definitions, không để người đọc hiểu cùng mẫu.
+- **Mẫu số bắt buộc hiển thị:** `n_with_close` (row có `close_pct`), `n_directional` (row có `win IS NOT NULL`), `wins` (row `win = true`). API và UI phải thể hiện rõ mẫu số riêng của `avg_return_pct` và `directional_win_rate`.
 - `win_rate_by_side` = cùng metric nhưng nhóm thêm `side`.
 - `win_rate_by_regime` = nhóm thêm `regime`.
 - `win_rate_by_engine` = nhóm thêm `engine_version`.
@@ -92,6 +134,7 @@
 -- Directional win rate theo horizon × bias (chỉ row có outcome hợp lệ)
 SELECT o.horizon,
        l.bias,
+       count(*) FILTER (WHERE o.close_pct IS NOT NULL) AS n_with_close,
        count(*) FILTER (WHERE o.win IS NOT NULL) AS n_directional,
        count(*) FILTER (WHERE o.win = true) AS wins,
        round(100.0 * count(*) FILTER (WHERE o.win = true)
@@ -237,7 +280,7 @@ GROUP BY 1 ORDER BY 1;
 
 - `snapshot_count` = số row trong cửa sổ (đã có NH-03A).
 - `episode_count(G)` = số episode theo G (đã có NH-03A).
-- `effective_n_ratio(G)` = `episode_count / snapshot_count`.
+- `episode_to_snapshot_ratio(G)` (tên hiển thị; có thể dùng `episode_compression_ratio`) = `episode_count / snapshot_count`. Đây chỉ là tỷ lệ cấu trúc mức độ gom nhóm snapshot, **không** phải effective sample size và **không** chứng minh episode là quan sát thống kê độc lập.
 - `dominant_stream_share` = max count stream / tổng count.
 - `gap_distribution` = phân phối gap giữa snapshot liên tiếp (đã có NH-03A buckets).
 - `episode_touching_window`, `episodes_started_in_window`, `episodes_started_before_window` (đã có NH-03A).
@@ -284,7 +327,7 @@ Hướng B (mở rộng schema) nằm ngoài scope (task riêng nếu cần, duy
 ### 6.2 Câu hỏi nghiên cứu
 
 1. Directional win (giá đúng chiều bias) khác entry-aware win (entry khớp + TP trước SL) về bản chất như thế nào?
-2. Tỷ lệ entry fill là bao nhiêu; bao nhiêu snapshot không có entry zone?
+2. Tỷ lệ entry fill là bao nhiêu trong population track record?
 3. Có bias nào directional win cao nhưng entry-aware win thấp không? (chỉ mô tả, không claim so sánh mẫu).
 4. Giới hạn diễn giải: khi nào directional win không đủ để kết luận hiệu quả giao dịch?
 
@@ -292,12 +335,14 @@ Hướng B (mở rộng schema) nằm ngoài scope (task riêng nếu cần, duy
 
 - **Directional win**: `outcome.win` (đã có) — giá đi đúng chiều bias trong horizon.
 - **Entry-aware**: từ track record settled picks (population có setup):
-  - `entryFilled` = `backtestEntryFilled` (boolean | null).
+  - `entryFilled` = `backtestEntryFilled` (boolean | null). `null` = unknown, **không** tự tính thành unfilled.
   - `outcome` = `backtestOutcome` ∈ {TP1_WIN, TP2_WIN, SL_LOSS, …}.
-  - `exitRNet` = net R (computed).
+  - `backtestExitR` = gross R (stored).
+  - `exitRNet` = net R, **tính tại thời điểm đọc** bằng `computeNetR(backtestExitR, costR)` (reuse công thức hiện có; không tự bổ sung net R hay funding assumptions mới).
   - `backtestHorizonDays`, `backtestHitDay`, `backtestEvaluatedAt`.
   - Metric: fill rate, TP hit rate, SL hit rate, net R, MFE/MAE (nếu có).
-- **So sánh**: trình bày song song hai nguồn với population note; không claim so sánh trực tiếp.
+- **API trả gì:** endpoint trả `directionalSummary` (từ bias log) và `entryAwareReference`. Nếu trả summary thực tế, phải reuse track-record read model và công thức hiện có (không tự viết lại công thức settled pick). Nếu chỉ trả tham chiếu/link, phải ghi rõ trong contract. Population note bắt buộc.
+- **So sánh**: trình bày song song hai nguồn với population note; không claim so sánh trực tiếp. Không join gần đúng, không delta hai population.
 
 ### 6.4 Xác minh field trước implement
 
@@ -312,8 +357,9 @@ FROM radar_bias_outcome
 WHERE close_pct IS NOT NULL
 GROUP BY horizon;
 
--- Entry-aware: đọc từ track-record read model (không SQL trực tiếp ở đây);
--- endpoint NH-03B chỉ trả link/tham chiếu + population note, không trộn population.
+-- Entry-aware: reuse track-record read model (không SQL trực tiếp ở đây);
+-- endpoint NH-03B trả summary thực tế (reuse công thức hiện có) hoặc link tham chiếu,
+-- kèm population note. Không trộn population, không join gần đúng.
 ```
 
 ### 6.6 Rủi ro / lưu ý
@@ -334,7 +380,7 @@ GROUP BY horizon;
   - `directional`: `{ byHorizonBias, byHorizonSide, byHorizonRegime, byHorizonEngine }` (mỗi phần có n).
   - `latency`: reuse NH-03A + `excessDelay`, `lateCounts` (1h/6h/24h), `incompleteLatency`, `overduePending`, `topLateSymbols`, `recordingActivityByDay`.
   - `pseudoReplication`: `{ snapshots, episodesByG, dominantStreams, gapDistribution }` (counts only, không accuracy).
-  - `directionalVsEntryAware`: `{ directionalSummary, entryAwareReference, populationNote }`.
+  - `directionalVsEntryAware`: `{ directionalSummary, entryAwareReference, populationNote }`. `entryAwareReference` là summary thực tế reuse track-record read model (field gross/net phân biệt rõ) hoặc link tham chiếu — phải ghi rõ trong contract; không tự viết lại công thức settled pick.
   - `definitions`, `limitations`.
 - Không thêm param mới ngoài `days` (và test-only maxLogRows/maxDailySymbolRows như NH-03A).
 - Không expose endpoint public (admin only).
@@ -402,7 +448,7 @@ GROUP BY horizon;
 
 ## 12. Changelog các điểm đã sửa (theo phản biện Architect)
 
-1. **03B-3:** Bỏ hoàn toàn `episode_level_win_rate`, `sensitivity_range` của win rate và mọi episode accuracy. Chỉ giữ snapshot/episode counts, `effective_n_ratio`, `dominant_stream_share`, gap distribution và episode sensitivity theo G. Episode không coi là quan sát độc lập.
+1. **03B-3:** Bỏ hoàn toàn `episode_level_win_rate`, `sensitivity_range` của win rate và mọi episode accuracy. Chỉ giữ snapshot/episode counts, `episode_to_snapshot_ratio`, `dominant_stream_share`, gap distribution và episode sensitivity theo G. Episode không coi là quan sát độc lập.
 2. **03B-2:** Tách rõ RECORDED_UNVERIFIED (latency = logged_at → computed_at), INCOMPLETE (thời gian đến lần ghi nhận incomplete, không gọi là successful outcome latency), PENDING đã trưởng thành (`overdue_pending_seconds = asOf - (logged_at + horizon)`), IMMATURE (chưa đo late outcome). Không gộp vào một latency metric.
 3. SQL scheduler gap → đổi thành "outcome recording activity by day", giữ daily outcome count, first/last computed. Không suy ra downtime khi chưa có scheduler run log độc lập.
 4. **03B-1:** Ghi rõ directional win rate là snapshot-weighted descriptive metric, không phải independent prediction accuracy. Không Wilson CI, không profitability claim. Làm rõ population của `avg_return_pct` và `directional_win_rate`, đặc biệt với neutral.
@@ -412,5 +458,9 @@ GROUP BY horizon;
 8. Giữ API endpoint và card mới riêng bên dưới NH-03A. Không sửa NH-03A.
 9. Giữ nguyên giới hạn 500.000 row, stable ordering (logged_at, id), boundary row, rowsTotal/rowsScanned/capped và cùng một selected set cho tất cả metric.
 10. Cập nhật SQL pseudocode, API/UI contract, acceptance criteria và danh sách file tương ứng.
+11. HIGH-01: Bỏ câu hỏi đếm snapshot không có entry zone. Entry-aware metrics chỉ mô tả population track record. API làm rõ trả summary thực tế (reuse read model) hay reference/link. `entryFilled=null` là unknown. Phân biệt `backtestExitR` (gross) với `exitRNet` (computed qua `computeNetR`). Không join gần đúng, không delta hai population.
+12. HIGH-02: Bổ sung selected-set algorithm dùng chung (rowsTotal, chọn tối đa 500.000 row theo (logged_at DESC, id DESC), boundary row per (symbol, side), selected_log_rows, báo cáo rowsTotal/rowsScanned/capped/boundaryRows). Boundary rows không tính vào snapshot count.
+13. MEDIUM-03: Đổi tên hiển thị `effective_n_ratio` → `episode_to_snapshot_ratio` (hoặc `episode_compression_ratio`), ghi rõ chỉ là tỷ lệ cấu trúc, không phải effective sample size.
+14. MEDIUM-04: Thêm `n_with_close`, `n_directional`, `wins`; UI/API làm rõ mẫu số riêng của `avg_return_pct` và `directional_win_rate`.
 
 Không sửa source code, schema, migration, DB, scoring, outcome formula, alert, backtest hoặc middleware. Không implement, không deploy.
