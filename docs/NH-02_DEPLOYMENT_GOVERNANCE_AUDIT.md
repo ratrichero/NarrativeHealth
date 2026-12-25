@@ -5,9 +5,10 @@
   - Design approved (2026-12-24)
   - Implementation complete — 5 file: `scripts/deploy.sh`, `scripts/deploy/ci-gate.ts`,
     `scripts/__tests__/ci-gate.test.ts`, `docs/OPS_RUNBOOK.md`, tài liệu này
-  - Independent review complete (4 vòng) — **APPROVED: STAGING ONLY**
-  - Staging validation: 0/10 checklist hoàn thành
-  - Production deployment: chưa cho phép; NH-02 chưa đóng — chưa commit, chưa push
+  - Independent review complete (4 vòng) — APPROVED: STAGING ONLY
+  - Architect quyết định **bỏ staging**, cho phép deploy thẳng production (2026-12-25)
+  - Production deploy: **thành công** — commit `eb24755`, CI run `51717958621` (6/6), VPS đã xác minh
+  - NH-02: chờ Architect xác nhận đóng
 - Vai trò: GPT = Planner/Architect · Coding Agent = DeepSeek
 - Phạm vi: quy trình deploy từ SSH lên VPS và CI deployment gate
 
@@ -366,7 +367,10 @@ integration test chạy `deploy.sh` thật trong Git repo tạm (8 test). Quyế
 | LOW-01 | Trạng thái review trong tài liệu chưa đồng bộ | Cập nhật đầu tài liệu và phần lịch sử review (mục này) |
 | MEDIUM-01 | Integration test chưa phủ migration fail, PM2 partial fail, smoke timeout, FastAPI body sai, capture fail + `--force-ci` | Đưa vào 10 tình huống staging validation bên dưới |
 
-## 11. Staging validation checklist (0/10)
+## 11. Staging validation checklist — BỎ QUA
+
+Ngày 2026-12-25, Architect cho phép bỏ staging và deploy thẳng production. Bảng dưới
+đây giữ lại làm tham chiếu; không tình huống nào được chạy trên staging riêng.
 
 Staging phải có **DB riêng** và **PM2 process riêng**, không dùng chung production.
 Chưa kiểm chứng tình huống nào cho đến khi có staging host.
@@ -421,10 +425,30 @@ Architect đã cho phép bỏ staging, deploy thẳng production. Kết quả l�
   nhau 1s; mỗi lần ghi `try=n/15` vào `last-fastapi-probe.log`; vẫn fail-closed nếu hết
   lượt hoặc body sai. Thêm integration test cho tình huống port chưa mở.
 
-**Lưu ý vận hành:** sau khi đổi script này, lần deploy đầu phải chạy khi FastAPI đã
-ổn định; nếu PM2 restart báo lỗi giữa chừng, xem log service và không tự rollback.
+- **Deploy lần 3 (sau khi sửa probe, commit `eb24755`, CI run `51717958621` 6/6 xanh):**
+  **THÀNH CÔNG** (`rc=0`, 157s). Log: precheck OK → gate allow `eb24755` 6/6 →
+  fast-forward `8edd8cd5..eb24755b` → script đổi → re-exec → gate chạy lại lần 2 cho
+  `eb24755` (allow 6/6) → migration (`all migrations up to date`) → build Next OK →
+  PM2 restart `nextjs-dashboard` + `fastapi-backend` OK → smoke 3/3 PASS →
+  FastAPI probe OK ở **try=4/15** (try 1–3 exit 7) → ghi marker.
+- **Xác minh trên VPS sau deploy:** `HEAD=eb24755`, cây git sạch;
+  `last-deploy.env` có `PREV_COMMIT=eb24755b`, `LAST_RUN=2026-12-25T03:47:27+00:00`;
+  `ci-gate-last.json` tồn tại; không có `force-overrides.log`;
+  `http://127.0.0.1:3000/api/health` → `{"ok":true}` 200;
+  `http://127.0.0.1:8000/api/health` → `{"status":"ok","service":"narrative-health-dashboard"}` 200;
+  PM2: `nextjs-dashboard` (restarts=61), `fastapi-backend` (restarts=49) đều `online`.
+- Trước deploy, 2 file `.env.bak*` untracked trong repo VPS được **chuyển** (không xóa)
+  sang `/home/ubuntu/env-backups/` (quyền 700) để cây git sạch.
 
-## 12. Kế hoạch staging validation (chưa chạy)
+**Lưu ý vận hành:** nếu PM2 restart báo lỗi giữa chừng, xem log service và không tự
+rollback; deploy lần sau sẽ thấy marker cũ nên tự build/restart/migration lại.
+
+## 12. Kế hoạch staging validation — không thực hiện (đã bỏ staging)
+
+Mục này là kế hoạch lập trước đó; ngày 2026-12-25 Architect quyết định bỏ staging.
+Không chạy tình huống nào trong mục này. Các tình huống lỗi vận hành (migration fail,
+PM2 partial, smoke timeout, FastAPI body sai) vẫn chỉ được chứng minh ở mức unit +
+integration test giả lập (53 test), chưa thử trên môi trường vận hành thật.
 
 Tài liệu này là kế hoạch. Chưa chạy tình huống nào. Không dùng VPS production
 (`168.138.179.192`) cho bất kỳ bước nào dưới đây.
