@@ -1,7 +1,7 @@
-# NH-03B — Accuracy & Consistency Design Review
+# NH-03B — Accuracy & Consistency Design Review (REVISED)
 
-- Ngày: 2026-12-25
-- Trạng thái: **Design review — chờ Architect phản biện/duyệt** (chưa triển khai, chưa giao agent implement)
+- Ngày: 2026-12-25 (bản đầu) · Cập nhật: 2026-12-25 (sửa theo phản biện Architect)
+- Trạng thái: **Design review — chờ Architect review vòng cuối** (chưa triển khai, chưa giao agent implement)
 - Vai trò: Planner/Architect = người dùng; Coding Agent = Buffy
 - Phạm vi: đo lường và đánh giá độ tin cậy của prediction trên `radar_bias_log` + `radar_bias_outcome` (và các nguồn liên quan). **Không** tối ưu scoring, không đổi bias, không điều chỉnh threshold, không biến Radar thành hệ thống BUY/SELL.
 - Tiền đề: NH-03A đã CLOSED (commit `c94cfe9`, VPS verified). NH-03B **thiết kế trước**, chỉ đo lường.
@@ -9,45 +9,55 @@
 ## 0. Cách đọc tài liệu
 
 - §1 nguyên tắc và ràng buộc.
-- §2 nguồn dữ liệu.
+- §2 nguồn dữ liệu (đã xác minh với code thực tế).
 - §3–§6 bốn phần NH-03B (03B-1 … 03B-4), mỗi phần có: câu hỏi nghiên cứu, định nghĩa metric, SQL pseudocode, rủi ro.
 - §7 API/UI contract đề xuất.
 - §8 danh sách file dự kiến.
 - §9 giới hạn và những việc không làm.
 - §10 tiêu chí nghiệm thu thiết kế.
-- §11 câu hỏi mở cho Architect.
+- §11 câu hỏi mở còn lại.
+- §12 changelog các điểm đã sửa.
 
 ## 1. Nguyên tắc và ràng buộc
 
 1. **Measurement only.** Không sửa `scoring.ts`, công thức outcome trong `ledger.ts`/`bias-log.ts`, bias/score/threshold/prediction logic, P3–P6, backtest read-path, alert suppression/counterForecast, schema/migration/retention, middleware.
 2. **Read-only.** Chỉ SELECT trên bảng hiện có. Không ghi DB, không recompute outcome.
 3. **Không Wilson CI cho claim chính.** Quan sát tương quan (snapshot lặp) làm Wilson CI sai lệch. Báo cáo số đếm + tỷ lệ thô; nếu dùng CI phải cluster-robust/episode-level và ghi rõ.
-4. **Latency = `logged_at` → `computed_at`**, bao gồm horizon. Không gọi là thời gian xử lý thuần.
+4. **Latency = `logged_at` → `computed_at`**, bao gồm horizon. Không gọi là thời gian xử lý thuần. Tách theo trạng thái outcome (xem §4).
 5. **Outcome status giữ nguyên:** IMMATURE / PENDING / RECORDED_UNVERIFIED / INCOMPLETE; ERROR không gán cho row nào.
-6. **Snapshot ≠ prediction độc lập.** Episode là độ nhạy, không phải quan sát độc lập.
+6. **Snapshot ≠ prediction độc lập.** Episode chỉ đo cấu trúc dữ liệu và mức độ lặp, không phải quan sát độc lập thống kê, không tính accuracy theo episode.
 7. **Directional win ≠ entry-aware win.** `side` là universe (gainer/loser/unusual), không phải hướng dự đoán.
 8. **RECORDED_UNVERIFIED chưa chứng minh cửa sổ nến đầy đủ.**
 9. **Chưa được duyệt:** NH-03C, Wilson CI vận hành, outcome recompute, retention, migration.
 
 ## 2. Nguồn dữ liệu
 
-### 2.1 Bảng chính
+### 2.1 Bảng chính (xác minh schema tại `src/db/schema.ts`)
 
-- `radar_bias_log` (migration 0037): `id, logged_at, symbol, side, price, bias, prev_bias, bias_changed, score, entry_quality, composite, cluster*, btc_price, regime, engine_version, invalidation_price, …` (feature đầu vào).
+- `radar_bias_log` (migration 0037): `id, logged_at, symbol, side, price, bias, prev_bias, bias_changed, score, entry_quality, composite, cluster_id/label/size/leader/laggard, btc_price, regime, engine_version, invalidation_price, …` (feature đầu vào).
 - `radar_bias_outcome` (migration 0037): `id, log_id, horizon, computed_at, close_pct, btc_return_pct, relative_pct, mfe_pct, mae_pct, win, atr_multiple, invalidation_hit`. Unique `(log_id, horizon)`.
 
 ### 2.2 Nguồn liên quan (chỉ đọc, không join bắt buộc)
 
-- Track record settled picks (`backtest`): population có setup (entry zone, TP/SL). Dùng cho 03B-4.
+- Track record settled picks (`top_recommendation_picks` + `backtest_horizon_results`): population có setup (entry zone, TP/SL). Dùng cho 03B-4. Xác minh field thực tế tại `src/lib/backtest/track-record-read.ts`:
+  - `backtestStatus` ∈ {PENDING, settled outcomes}; settled rows có `backtestOutcome` ∈ {TP1_WIN, TP2_WIN, SL_LOSS} (và có thể khác).
+  - `backtestEntryFilled` (boolean | null): entry có khớp không.
+  - `backtestExitR` (number | null): gross R.
+  - `backtestHitDay` (number | null): ngày chạm.
+  - `backtestHorizonDays` (number | null): horizon đã chốt.
+  - `backtestEvaluatedAt` (Date | null): thời điểm chốt.
+  - `entryMid, stopLoss, tp1` (string | null): giá vào/SL/TP.
+  - `direction` (string): hướng pick.
+  - Filter công khai: `pickKind = 'GENUINE'`, `hasSetup = true`, không phải tokenized equity.
 - `radar_cluster_alert_log` + outcome: alert-level precision. Ngoài phạm vi NH-03B trừ khi cần đối chiếu.
 
 ### 2.3 Trường hợp dùng làm “hướng dự đoán”
 
-- `bias` ∈ {continuation, flush-bounce, breakout, accumulation, exhaustion, breakdown, neutral?}. Bullish: continuation/flush-bounce/breakout/accumulation. Bearish: exhaustion/breakdown. Neutral: không có win directional (chỉ lưu tham chiếu).
+- `bias` ∈ {continuation, flush-bounce, breakout, accumulation, exhaustion, breakdown} (và có thể neutral). Bullish: continuation/flush-bounce/breakout/accumulation. Bearish: exhaustion/breakdown. Neutral: không có win directional (chỉ lưu tham chiếu).
 - `win` trong outcome = đúng chiều bias (price up cho bullish, price down cho bearish) — directional, không xét entry.
 - `side` ∈ {gainer, loser, unusual} = universe tab, không phải hướng.
 
-## 3. 03B-1 — Directional accuracy theo horizon và bias
+## 3. 03B-1 — Directional metrics theo horizon và bias
 
 ### 3.1 Câu hỏi nghiên cứu
 
@@ -61,14 +71,22 @@
 ### 3.2 Định nghĩa metric
 
 - `directional_win_rate(horizon, bias)` = `count(win = true) / count(win is not null)` trong nhóm `(horizon, bias)`, chỉ trên row có outcome với `close_pct` khác null và `win` không null.
+- **Đây là snapshot-weighted descriptive metric**, không phải independent prediction accuracy. Không dùng để tuyên bố khả năng dự báo tổng quát. Không có Wilson CI. Không suy ra profitability.
 - `directional_n` = số outcome hợp lệ trong nhóm.
 - `avg_return_pct`, `avg_relative_pct` (vs BTC), `avg_mfe_pct`, `avg_mae_pct` theo nhóm.
+- **Population khác nhau:** `directional_win_rate` loại neutral (win = null). `avg_return_pct` tính trên tất cả row có `close_pct` (kể cả neutral). Hai metric có thể dùng hai mẫu số khác nhau — phải ghi rõ trong UI/definitions, không để người đọc hiểu cùng mẫu.
 - `win_rate_by_side` = cùng metric nhưng nhóm thêm `side`.
 - `win_rate_by_regime` = nhóm thêm `regime`.
 - `win_rate_by_engine` = nhóm thêm `engine_version`.
-- **Không** gọi là “accuracy” tuyệt đối; gọi là “directional win rate” và ghi rõ directional ≠ entry-aware.
 
-### 3.3 SQL pseudocode
+### 3.3 Breakdown engine_version và regime
+
+- Báo cáo **riêng theo từng chiều** (engine_version một bảng; regime một bảng), không tạo cross-product quá lớn.
+- Có `n` cho từng nhóm.
+- Giữ cả giá trị null/unknown (engine_version null → nhóm "unknown"; regime null → nhóm "unknown").
+- **Không suy luận causal engine performance:** engine cũ/mới có thể hoạt động ở giai đoạn thị trường khác nhau; win rate khác không chứng minh engine mới tốt hơn.
+
+### 3.4 SQL pseudocode
 
 ```sql
 -- Directional win rate theo horizon × bias (chỉ row có outcome hợp lệ)
@@ -78,7 +96,7 @@ SELECT o.horizon,
        count(*) FILTER (WHERE o.win = true) AS wins,
        round(100.0 * count(*) FILTER (WHERE o.win = true)
              / nullif(count(*) FILTER (WHERE o.win IS NOT NULL), 0), 2) AS win_rate_pct,
-       avg(o.close_pct) AS avg_return_pct,
+       avg(o.close_pct) AS avg_return_pct_all_with_close,
        avg(o.relative_pct) AS avg_relative_pct,
        avg(o.mfe_pct) AS avg_mfe_pct,
        avg(o.mae_pct) AS avg_mae_pct
@@ -92,12 +110,12 @@ ORDER BY o.horizon, l.bias;
 
 Biến thể: GROUP BY thêm `l.side`, `l.regime`, `l.engine_version`. Áp dụng cùng cutoff/capped như NH-03A (max 500.000 row mới nhất theo `(logged_at, id)`).
 
-### 3.4 Rủi ro / lưu ý
+### 3.5 Rủi ro / lưu ý
 
 - Outcome win là directional, không xét entry → không thay thế entry-aware.
-- Population `radar_bias_log` = mọi snapshot (kể cả lặp) → pseudo-replication (xem 03B-3).
+- Population `radar_bias_log` = mọi snapshot (kể cả lặp) → pseudo-replication (xem §5).
 - `close_pct` = close nến 1h gần mốc horizon → có thể lệch nếu cửa sổ nến thiếu (RECORDED_UNVERIFIED).
-- Không dùng Wilson CI cho win rate claim; báo n + tỷ lệ thô + (tùy chọn) CI cluster-robust theo episode.
+- Không dùng Wilson CI cho win rate claim; báo n + tỷ lệ thô.
 
 ## 4. 03B-2 — Độ trễ outcome và ảnh hưởng outcome tính muộn
 
@@ -109,22 +127,30 @@ Biến thể: GROUP BY thêm `l.side`, `l.regime`, `l.engine_version`. Áp dụn
 4. Outcome tính muộn có làm sai lệch so sánh giữa các horizon không?
 5. Có giai đoạn scheduler dừng (gap lớn trong `computed_at`) không?
 
-### 4.2 Định nghĩa metric
+### 4.2 Định nghĩa metric — tách theo trạng thái outcome
 
-- `latency_seconds` = `extract(epoch FROM (computed_at - logged_at))` (đã có NH-03A).
-- `excess_delay_seconds` = `latency_seconds - horizon_hours * 3600` (phần vượt quá horizon). Nếu < 0 → bất thường (outcome ghi sớm hơn horizon).
-- `late_outcome` = `excess_delay_seconds > threshold` (đề xuất threshold 1 giờ, 6 giờ, 24 giờ — báo cáo phân phối, không chốt).
-- `late_rate(horizon)` = số outcome late / tổng outcome của horizon.
-- `scheduler_gap`: khoảng cách giữa các `computed_at` liên tiếp (theo ngày) để phát hiện downtime.
+**Không gộp các trạng thái vào một latency metric.**
+
+| Trạng thái | Cách đo |
+| --- | --- |
+| RECORDED_UNVERIFIED (`close_pct != null`) | Latency = `logged_at` → `computed_at` (đã có NH-03A). |
+| INCOMPLETE (`close_pct == null`, có outcome) | Thời gian đến lần ghi nhận incomplete; **không** gọi là successful outcome latency. Ghi nhận riêng là `incomplete_recording_latency`. |
+| PENDING đã trưởng thành (không có outcome, đã qua horizon) | `overdue_pending_seconds = asOf - (logged_at + horizon_hours * 3600)`. Đo backlog chưa được xử lý. |
+| IMMATURE (chưa tới horizon) | Chưa đo late outcome. |
+
+- `excess_delay_seconds` = `latency_seconds - horizon_hours * 3600` (phần vượt quá horizon) cho RECORDED_UNVERIFIED.
+- `late_outcome` (chỉ cho RECORDED_UNVERIFIED) = `excess_delay_seconds > threshold`.
+- Late thresholds: báo cáo cả 1h, 6h, 24h excess delay dưới dạng **sensitivity buckets**, không chọn ngưỡng vận hành. Ghi chú: mốc 1h có thể bị ảnh hưởng bởi cách căn chỉnh nến 1h và thời điểm snapshot, nên không mặc định mọi outcome vượt quá 1h đều là lỗi scheduler.
+- `late_rate(horizon)` = số outcome late / tổng outcome của horizon (chỉ RECORDED_UNVERIFIED).
 - Breakdown: theo horizon, bias, side, symbol (top N symbol có latency cao), ngày.
 
 ### 4.3 SQL pseudocode
 
 ```sql
--- Excess delay theo horizon
+-- Latency theo horizon cho RECORDED_UNVERIFIED
 SELECT o.horizon,
        count(*) AS n,
-       min(o.computed_at - l.logged_at) AS min_latency,
+       min(extract(epoch FROM (o.computed_at - l.logged_at))) AS min_latency_s,
        percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM (o.computed_at - l.logged_at))) AS median_latency_s,
        percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM (o.computed_at - l.logged_at))) AS p95_latency_s,
        count(*) FILTER (WHERE extract(epoch FROM (o.computed_at - l.logged_at)) > h.hours*3600 + 3600) AS late_1h,
@@ -135,16 +161,45 @@ JOIN radar_bias_outcome o ON o.log_id = l.id
 JOIN (VALUES ('1h',1),('4h',4),('24h',24),('3d',72),('7d',168)) AS h(horizon,hours)
   ON h.horizon = o.horizon
 WHERE l.logged_at >= :since AND l.logged_at <= :until
+  AND o.close_pct IS NOT NULL
 GROUP BY o.horizon, h.hours
 ORDER BY h.hours;
 ```
 
 ```sql
--- Top symbol có latency cao (theo horizon, median excess delay)
+-- INCOMPLETE recording latency (không gọi là successful outcome latency)
+SELECT o.horizon,
+       count(*) AS n,
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM (o.computed_at - l.logged_at))) AS median_seconds
+FROM radar_bias_log l
+JOIN radar_bias_outcome o ON o.log_id = l.id
+WHERE l.logged_at >= :since AND l.logged_at <= :until
+  AND o.close_pct IS NULL
+GROUP BY o.horizon;
+```
+
+```sql
+-- Overdue pending (PENDING đã trưởng thành, chưa có outcome)
+SELECT h.horizon, h.hours,
+       count(*) AS n_pending_overdue,
+       percentile_cont(0.5) WITHIN GROUP (
+         ORDER BY extract(epoch FROM (:asOf::timestamptz - (l.logged_at + make_interval(hours => h.hours))))
+       ) AS median_overdue_seconds
+FROM radar_bias_log l
+CROSS JOIN (VALUES ('1h',1),('4h',4),('24h',24),('3d',72),('7d',168)) AS h(horizon,hours)
+WHERE l.logged_at >= :since AND l.logged_at <= :until
+  AND l.logged_at <= :asOf::timestamptz - make_interval(hours => h.hours)
+  AND NOT EXISTS (SELECT 1 FROM radar_bias_outcome o WHERE o.log_id = l.id AND o.horizon = h.horizon)
+GROUP BY h.horizon, h.hours;
+```
+
+```sql
+-- Top symbol có latency cao (theo horizon, median latency) — RECORDED_UNVERIFIED
 SELECT l.symbol, o.horizon, count(*) AS n,
        percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM (o.computed_at - l.logged_at))) AS median_latency_s
 FROM radar_bias_log l JOIN radar_bias_outcome o ON o.log_id = l.id
 WHERE l.logged_at >= :since AND l.logged_at <= :until
+  AND o.close_pct IS NOT NULL
 GROUP BY l.symbol, o.horizon
 HAVING count(*) >= :min_n
 ORDER BY median_latency_s DESC
@@ -152,9 +207,9 @@ LIMIT :top_n;
 ```
 
 ```sql
--- Scheduler gap: khoảng cách giữa các computed_at liên tiếp theo ngày
+-- Outcome recording activity by day (KHÔNG suy ra scheduler downtime)
 SELECT date_trunc('day', computed_at) AS day,
-       count(*) AS outcomes,
+       count(*) AS outcomes_recorded,
        min(computed_at) AS first_computed,
        max(computed_at) AS last_computed
 FROM radar_bias_outcome
@@ -165,45 +220,33 @@ GROUP BY 1 ORDER BY 1;
 ### 4.4 Rủi ro / lưu ý
 
 - Latency gồm horizon; không nhầm với thời gian xử lý thuần.
-- Outcome muộn có thể làm win rate của horizon dài bị lệch nếu scheduler backlog tập trung ở một giai đoạn (regime khác).
-- Cần kiểm tra `computed_at` có bị null/không (default now) — không, luôn có.
+- Outcome muộn có thể làm win rate của horizon dài bị lệch nếu backlog tập trung ở một giai đoạn (regime khác).
+- SQL scheduler gap hiện tại chỉ là thống kê hoạt động ghi nhận outcome theo ngày, **không chứng minh scheduler downtime**. Không có run ID thì không thể suy ra downtime từ khoảng cách giữa các row. Không kết luận downtime khi chưa có nguồn log thực thi scheduler độc lập.
 - Không recompute; chỉ mô tả.
 
-## 5. 03B-3 — Pseudo-replication, episode và độ nhạy theo gap
+## 5. 03B-3 — Pseudo-replication và episode (CHỈ CẤU TRÚC, KHÔNG ACCURACY)
 
 ### 5.1 Câu hỏi nghiên cứu
 
 1. Bao nhiêu snapshot là lặp lại cùng (symbol, side, bias) trong cửa sổ?
 2. Effective sample size (số episode) nhỏ hơn số snapshot bao nhiêu?
-3. Kết luận directional win rate có thay đổi khi gộp theo episode không?
-4. Độ nhạy theo G (1h, 2h, 4h, 8h, 12h, 24h, 72h) lớn đến đâu?
-5. Có symbol/side nào tạo ra phần lớn snapshot lặp (dominant stream) không?
+3. Có symbol/side nào tạo ra phần lớn snapshot lặp (dominant stream) không?
+4. Độ nhạy theo G (1h, 2h, 4h, 8h, 12h, 24h, 72h) lớn đến đâu về số episode?
 
-### 5.2 Định nghĩa metric
+### 5.2 Định nghĩa metric (chỉ cấu trúc, không accuracy)
 
-- `snapshot_count` = số row trong cửa sổ (đã có).
+- `snapshot_count` = số row trong cửa sổ (đã có NH-03A).
 - `episode_count(G)` = số episode theo G (đã có NH-03A).
-- `effective_n_ratio` = `episode_count / snapshot_count` (theo G).
+- `effective_n_ratio(G)` = `episode_count / snapshot_count`.
 - `dominant_stream_share` = max count stream / tổng count.
-- `episode_level_win_rate` = win rate tính trên episode (một outcome đại diện mỗi episode) — **chỉ mô tả**, ghi rõ episode không độc lập thống kê.
-- `sensitivity_range` = khoảng win rate min–max qua các G.
+- `gap_distribution` = phân phối gap giữa snapshot liên tiếp (đã có NH-03A buckets).
+- `episode_touching_window`, `episodes_started_in_window`, `episodes_started_before_window` (đã có NH-03A).
+
+**Bỏ hoàn toàn:** `episode_level_win_rate`, `sensitivity_range` của win rate, và mọi episode accuracy. Episode không được coi là quan sát độc lập thống kê. Lấy snapshot đầu tiên của episode làm đại diện không giải quyết được vấn đề độc lập; nó chỉ thay đổi cách chọn mẫu.
 
 ### 5.3 SQL pseudocode
 
-Tận dụng CTE episode đã có trong `prediction-quality-read.ts`. Thêm:
-
-```sql
--- Episode-level directional win (một outcome đại diện mỗi episode)
--- Đại diện = row đầu tiên của episode (logged_at nhỏ nhất trong episode).
-WITH ... (same episode CTE as NH-03A) ...
-SELECT e.gap_hours,
-       count(DISTINCT e.episode_no) AS episodes,
-       count(*) FILTER (WHERE o.win = true) AS wins,
-       ...
-FROM episodes e
-JOIN radar_bias_outcome o ON o.log_id = e.representative_log_id
-GROUP BY e.gap_hours;
-```
+Tận dụng CTE episode đã có trong `prediction-quality-read.ts` (counts only). Thêm dominant stream:
 
 ```sql
 -- Dominant stream share
@@ -216,48 +259,64 @@ ORDER BY n DESC
 LIMIT :top_n;
 ```
 
+Episode CTE (đã có) giữ nguyên, chỉ xuất counts, không join outcome win.
+
 ### 5.4 Rủi ro / lưu ý
 
 - Episode ≠ quan sát độc lập; không dùng cho CI.
-- G chưa chốt; báo cáo độ nhạy, không chọn G chính thức trong NH-03B (cần dữ liệu thêm + Architect duyệt).
-- Representative outcome của episode có thể không đại diện (chọn row đầu) → ghi rõ.
+- G chưa chốt; báo cáo độ nhạy số lượng episode, không chọn G chính thức trong NH-03B (cần dữ liệu thêm + Architect duyệt).
+- `episodes_started_before_window` là tiếp nối quan sát từ row biên, không phải thời điểm bắt đầu thật.
 
-## 6. 03B-4 — Directional outcome vs entry-aware outcome
+## 6. 03B-4 — Directional outcome vs entry-aware outcome (Hướng A, CHỐT)
 
-### 6.1 Câu hỏi nghiên cứu
+### 6.1 Quyết định
 
-1. Directional win (giá đúng chiều bias) khác entry-aware win (entry khớp + TP trước SL) bao nhiêu?
+**APPROVED — Hướng A.** Không migration. Không thêm setup vào `radar_bias_log`.
+
+Báo cáo hai nguồn độc lập:
+- Directional outcome từ `radar_bias_log` + `radar_bias_outcome`.
+- Entry-aware outcome từ track record settled picks.
+
+**Không gọi đây là so sánh trực tiếp trên cùng population.** Không join theo symbol + thời điểm gần nhất để tạo kết luận tương đương từng prediction. Không tính delta directional win rate và entry-aware win rate như thể cùng mẫu. Track record chỉ chứa population có setup, còn bias log chứa các snapshot rộng hơn.
+
+Hướng B (mở rộng schema) nằm ngoài scope (task riêng nếu cần, duyệt riêng).
+
+### 6.2 Câu hỏi nghiên cứu
+
+1. Directional win (giá đúng chiều bias) khác entry-aware win (entry khớp + TP trước SL) về bản chất như thế nào?
 2. Tỷ lệ entry fill là bao nhiêu; bao nhiêu snapshot không có entry zone?
-3. Có bias nào directional win cao nhưng entry-aware win thấp không?
+3. Có bias nào directional win cao nhưng entry-aware win thấp không? (chỉ mô tả, không claim so sánh mẫu).
 4. Giới hạn diễn giải: khi nào directional win không đủ để kết luận hiệu quả giao dịch?
 
-### 6.2 Định nghĩa metric
+### 6.3 Định nghĩa metric
 
 - **Directional win**: `outcome.win` (đã có) — giá đi đúng chiều bias trong horizon.
-- **Entry-aware win**: từ track record settled picks (population có setup): `entryFilled = true` và `firstEvent = 'tp'` trước `'sl'`, hoặc `win` theo TP/SL. Metric: fill rate, TP hit rate, SL hit rate, net R, MFE/MAE.
-- **So sánh**: trên population chồng lấn (symbol + thời điểm gần nhất) so directional vs entry-aware; báo cáo độ lệch.
+- **Entry-aware**: từ track record settled picks (population có setup):
+  - `entryFilled` = `backtestEntryFilled` (boolean | null).
+  - `outcome` = `backtestOutcome` ∈ {TP1_WIN, TP2_WIN, SL_LOSS, …}.
+  - `exitRNet` = net R (computed).
+  - `backtestHorizonDays`, `backtestHitDay`, `backtestEvaluatedAt`.
+  - Metric: fill rate, TP hit rate, SL hit rate, net R, MFE/MAE (nếu có).
+- **So sánh**: trình bày song song hai nguồn với population note; không claim so sánh trực tiếp.
 
-### 6.3 Ràng buộc dữ liệu (quan trọng)
+### 6.4 Xác minh field trước implement
 
-- `radar_bias_log` **không** lưu setup (entry zone, TP, SL). Outcome của bias log chỉ directional.
-- Entry-aware data nằm ở track record (GENUINE setups) — population khác (chỉ setup mạnh).
-- Vì vậy 03B-4 **không thể** join trực tiếp trên cùng row. Đề xuất hai hướng, chờ Architect chọn:
-  - **Hướng A (đọc riêng):** báo cáo directional (bias log) và entry-aware (track record) song song, ghi rõ population khác; không claim so sánh trực tiếp.
-  - **Hướng B (mở rộng schema):** thêm cột setup vào `radar_bias_log` (entry_low/high, tp1, sl, setup_preset) + migration + recompute outcome entry-aware. Đây là thay đổi schema → **cần migration**, **không** làm trong NH-03B trừ khi Architect duyệt riêng (và nên là task riêng, không phải NH-03B).
-- Đề xuất NH-03B dùng **Hướng A** (read-only, không migration). Hướng B ghi vào “out of scope / future”.
+Trước khi implement phải xác nhận chính xác các field và quy tắc settled pick hiện có (đã xác minh §2.2). Không tự giả định `entryFilled`, `firstEvent`, `net R` tồn tại đúng như mô tả. Lưu ý: không có field `firstEvent` trong schema; thứ tự TP/SL suy ra từ `backtestOutcome` và `backtestHitDay`.
 
-### 6.4 SQL pseudocode
+### 6.5 SQL pseudocode
 
 ```sql
 -- Directional (đã có) — tóm tắt theo horizon
 SELECT horizon, count(*) AS n, count(*) FILTER (WHERE win = true) AS wins
-FROM radar_bias_outcome WHERE close_pct IS NOT NULL GROUP BY horizon;
+FROM radar_bias_outcome
+WHERE close_pct IS NOT NULL
+GROUP BY horizon;
 
 -- Entry-aware: đọc từ track-record read model (không SQL trực tiếp ở đây);
--- endpoint NH-03B chỉ trả link/tham chiếu, không trộn population.
+-- endpoint NH-03B chỉ trả link/tham chiếu + population note, không trộn population.
 ```
 
-### 6.5 Rủi ro / lưu ý
+### 6.6 Rủi ro / lưu ý
 
 - Không được đồng nhất directional win với lợi nhuận giao dịch.
 - Không được suy ra entry-aware từ directional.
@@ -270,11 +329,11 @@ FROM radar_bias_outcome WHERE close_pct IS NOT NULL GROUP BY horizon;
 - Endpoint mới (đề xuất): `GET /api/admin/radar/accuracy-consistency?days=7|30|90` (admin, AUTH-01).
 - Envelope: `{ success: true, data: AccuracyConsistencyPayload }` / `{ success: false, error }` + 500 khi lỗi.
 - Payload đề xuất (đọc-only, tổng hợp):
-  - `version`: `"accuracy-consistency-v1"` (hoặc v0 cho design).
+  - `version`: `"accuracy-consistency-v1"`.
   - `window`: reuse window shape từ NH-03A (days, since, until, rowsTotal, rowsScanned, capped, basis).
-  - `directional`: `{ byHorizonBias: [...], byHorizonSide: [...], byHorizonRegime: [...], byHorizonEngine: [...] }`.
-  - `latency`: reuse NH-03A + `excessDelay`, `lateCounts`, `topLateSymbols`.
-  - `pseudoReplication`: `{ snapshots, episodesByG, dominantStreams, sensitivityRange }`.
+  - `directional`: `{ byHorizonBias, byHorizonSide, byHorizonRegime, byHorizonEngine }` (mỗi phần có n).
+  - `latency`: reuse NH-03A + `excessDelay`, `lateCounts` (1h/6h/24h), `incompleteLatency`, `overduePending`, `topLateSymbols`, `recordingActivityByDay`.
+  - `pseudoReplication`: `{ snapshots, episodesByG, dominantStreams, gapDistribution }` (counts only, không accuracy).
   - `directionalVsEntryAware`: `{ directionalSummary, entryAwareReference, populationNote }`.
   - `definitions`, `limitations`.
 - Không thêm param mới ngoài `days` (và test-only maxLogRows/maxDailySymbolRows như NH-03A).
@@ -282,11 +341,11 @@ FROM radar_bias_outcome WHERE close_pct IS NOT NULL GROUP BY horizon;
 
 ### 7.2 UI
 
-- Card mới trong tab `radar-config`: “Độ tin cậy prediction (NH-03B)” (read-only), bên dưới card NH-03A.
+- Card mới trong tab `radar-config`: “Độ tin cậy prediction (NH-03B)” (read-only), **bên dưới** card NH-03A. Không sửa NH-03A.
 - Nút 7/30/90 ngày; cảnh báo capped reuse.
 - Hiển thị directional win rate với nhãn “directional (không xét entry)”.
-- Hiển thị latency excess delay.
-- Hiển thị pseudo-replication ratio + sensitivity theo G.
+- Hiển thị latency excess delay + overdue pending.
+- Hiển thị pseudo-replication ratio + sensitivity theo G (counts).
 - Hiển thị directional vs entry-aware với population note.
 - Không hiển thị BUY/SELL, không nút hành động.
 
@@ -325,23 +384,33 @@ FROM radar_bias_outcome WHERE close_pct IS NOT NULL GROUP BY horizon;
 
 ## 10. Tiêu chí nghiệm thu thiết kế (để Architect duyệt implement)
 
-1. Tài liệu này được Architect review và duyệt (hoặc sửa).
-2. Câu hỏi nghiên cứu §3.1/§4.1/§5.1/§6.1 được Architect chấp nhận.
-3. Metric definitions được Architect chấp nhận (đặc biệt directional vs entry-aware).
+1. Tài liệu này (bản revised) được Architect review và duyệt (hoặc sửa).
+2. Câu hỏi nghiên cứu §3.1/§4.1/§5.1/§6.2 được Architect chấp nhận.
+3. Metric definitions được Architect chấp nhận (đặc biệt directional vs entry-aware, population note).
 4. SQL pseudocode được Architect chấp nhận (hoặc điều chỉnh).
 5. API/UI contract được Architect chấp nhận.
 6. Danh sách file + “không sửa” được Architect chấp nhận.
 7. Chỉ sau đó mới giao agent implement; implement phải tuân thủ NH-03A conventions (max 500.000 row, capped flags, PGlite tests, route + middleware tests).
 
-## 11. Câu hỏi mở cho Architect
+## 11. Câu hỏi mở còn lại cho Architect
 
-1. 03B-4 dùng Hướng A (read-only, không migration) hay Hướng B (migration thêm setup vào bias log)?
-2. Threshold “late outcome” (1h/6h/24h excess delay) có phù hợp không, hay cần ngưỡng khác?
-3. Có cần báo cáo directional win rate theo `engine_version` không, hay chỉ latest engine?
-4. Có cần tách regime (risk-on/off) trong 03B-1, hay để NH-03C?
-5. Có chấp nhận thêm card UI mới, hay gộp vào card NH-03A?
-6. Có cần rate limit / caching cho endpoint mới không?
+1. Late thresholds 1h/6h/24h excess delay có phù hợp để báo cáo sensitivity không?
+2. Có cần báo cáo directional win rate theo `engine_version` không, hay chỉ latest engine? (đã duyệt có, nhưng phạm vi).
+3. Có cần tách regime (risk-on/off) trong 03B-1, hay để NH-03C? (đã duyệt có).
+4. Rate limit / caching cho endpoint mới: chưa thêm cơ chế mới; đo hiệu năng trước.
+5. Có chấp nhận thêm card UI mới, hay gộp vào card NH-03A? (đã duyệt card mới).
 
-## 12. Lịch sử review
+## 12. Changelog các điểm đã sửa (theo phản biện Architect)
 
-- 2026-12-25: bản đầu tiên do Coding Agent soạn theo yêu cầu Architect; chờ phản biện.
+1. **03B-3:** Bỏ hoàn toàn `episode_level_win_rate`, `sensitivity_range` của win rate và mọi episode accuracy. Chỉ giữ snapshot/episode counts, `effective_n_ratio`, `dominant_stream_share`, gap distribution và episode sensitivity theo G. Episode không coi là quan sát độc lập.
+2. **03B-2:** Tách rõ RECORDED_UNVERIFIED (latency = logged_at → computed_at), INCOMPLETE (thời gian đến lần ghi nhận incomplete, không gọi là successful outcome latency), PENDING đã trưởng thành (`overdue_pending_seconds = asOf - (logged_at + horizon)`), IMMATURE (chưa đo late outcome). Không gộp vào một latency metric.
+3. SQL scheduler gap → đổi thành "outcome recording activity by day", giữ daily outcome count, first/last computed. Không suy ra downtime khi chưa có scheduler run log độc lập.
+4. **03B-1:** Ghi rõ directional win rate là snapshot-weighted descriptive metric, không phải independent prediction accuracy. Không Wilson CI, không profitability claim. Làm rõ population của `avg_return_pct` và `directional_win_rate`, đặc biệt với neutral.
+5. **03B-4:** Chốt Hướng A. Hai nguồn directional và entry-aware trình bày riêng, không join gần đúng, không tính delta/claim so sánh trực tiếp trên cùng population. Hướng B và migration nằm ngoài scope. Xác minh field/rule thực tế của track record (§2.2) trước khi mô tả contract.
+6. Giữ breakdown riêng theo `engine_version` và `regime`, có `n` và nhóm unknown/null; không suy luận causal engine performance.
+7. Late thresholds 1h/6h/24h chỉ là sensitivity buckets, không chọn threshold vận hành. Ghi chú ảnh hưởng candle alignment.
+8. Giữ API endpoint và card mới riêng bên dưới NH-03A. Không sửa NH-03A.
+9. Giữ nguyên giới hạn 500.000 row, stable ordering (logged_at, id), boundary row, rowsTotal/rowsScanned/capped và cùng một selected set cho tất cả metric.
+10. Cập nhật SQL pseudocode, API/UI contract, acceptance criteria và danh sách file tương ứng.
+
+Không sửa source code, schema, migration, DB, scoring, outcome formula, alert, backtest hoặc middleware. Không implement, không deploy.
