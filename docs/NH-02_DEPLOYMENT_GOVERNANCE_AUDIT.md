@@ -1,14 +1,15 @@
 # NH-02 — Deployment Governance Audit & Design
 
-- Ngày: 2026-12-24
+- Ngày: 2026-12-24 · Cập nhật: 2026-12-25
 - Trạng thái:
-  - Design approved (2026-12-24)
-  - Implementation complete — 5 file: `scripts/deploy.sh`, `scripts/deploy/ci-gate.ts`,
-    `scripts/__tests__/ci-gate.test.ts`, `docs/OPS_RUNBOOK.md`, tài liệu này
-  - Independent review complete (4 vòng) — APPROVED: STAGING ONLY
-  - Architect quyết định **bỏ staging**, cho phép deploy thẳng production (2026-12-25)
-  - Production deploy: **thành công** — commit `eb24755`, CI run `51717958621` (6/6), VPS đã xác minh
-  - NH-02: chờ Architect xác nhận đóng
+  - Design review: completed (approved 2026-12-24)
+  - Implementation review: completed — 4 vòng; APPROVED: STAGING ONLY, sau đó Architect
+    **bỏ staging** và cho phép deploy thẳng production (2026-12-25)
+  - Automated tests: 53/53 PASS theo kết quả đã báo cáo
+  - CI: 6/6 PASS (run `51717958621` cho commit `eb24755`)
+  - VPS deployment: PASS (deploy lần 3, 2026-12-25, commit `eb24755`)
+  - Staging: explicitly waived by project owner (chấp nhận rủi ro có chủ đích)
+  - NH-02: đề xuất **CLOSED — DEPLOYED AND VERIFIED ON VPS** (chờ Architect xác nhận)
 - Vai trò: GPT = Planner/Architect · Coding Agent = DeepSeek
 - Phạm vi: quy trình deploy từ SSH lên VPS và CI deployment gate
 
@@ -225,7 +226,7 @@ Thiết kế trong `deploy.sh`:
 
 - Chỉ `--force-ci` (đủ lý do + người khai báo) được bỏ qua, và có audit log.
 - Token: **không bắt buộc**. Repo hiện public nên đọc được không cần token (giới hạn 60 request/giờ/IP; mỗi deploy dùng 2 request).
-- Nếu sau này repo thành private hoặc cần quota cao: thêm `GITHUB_TOKEN` (fine-grained, chỉ quyền đọc Actions/Checks) vào `.env` VPS; gate chỉ gửi header khi biến có mặt. Chưa thêm vào `.env.example` ở bước này.
+- Nếu sau này repo thành private hoặc cần quota cao: thêm `GITHUB_TOKEN` (fine-grained, chỉ quyền đọc Actions/Checks) vào `.env` VPS; gate chỉ gửi header khi biến có mặt. Sau đó `CI_GATE_REPO` và `GITHUB_TOKEN` được bổ sung dạng comment vào `.env.example` ở commit `8edd8cd`.
 
 ---
 
@@ -255,7 +256,7 @@ Thiết kế trong `deploy.sh`:
 | `docs/OPS_RUNBOOK.md` | Quy tắc gate, cờ `--force-ci`, audit log, smoke tự động, rollback thủ công, cập nhật danh sách job khi `ci.yml` đổi |
 | `docs/NH-02_DEPLOYMENT_GOVERNANCE_AUDIT.md` (mới) | Tài liệu này |
 
-Không sửa: `ci.yml`, `smoke-admin.sh`, code sản phẩm P3/P4/P5/P6/Radar, `.env.example` (chưa cần), workflow hay script vận hành khác.
+Không sửa: `ci.yml`, `smoke-admin.sh`, code sản phẩm P3/P4/P5/P6/Radar, workflow hay script vận hành khác. `.env.example` không nằm trong phạm vi ban đầu; sau đó `8edd8cd` bổ sung `CI_GATE_REPO`, `GITHUB_TOKEN` dạng comment để CI xanh.
 
 ---
 
@@ -365,192 +366,108 @@ integration test chạy `deploy.sh` thật trong Git repo tạm (8 test). Quyế
 | Mã | Nội dung | Sửa / trạng thái |
 | --- | --- | --- |
 | LOW-01 | Trạng thái review trong tài liệu chưa đồng bộ | Cập nhật đầu tài liệu và phần lịch sử review (mục này) |
-| MEDIUM-01 | Integration test chưa phủ migration fail, PM2 partial fail, smoke timeout, FastAPI body sai, capture fail + `--force-ci` | Đưa vào 10 tình huống staging validation bên dưới |
+| MEDIUM-01 | Integration test chưa phủ migration fail, PM2 partial fail, smoke timeout, FastAPI body sai, capture fail + `--force-ci` | Ghi nhận trong bảng theo dõi 10 tình huống đã/chưa được xác minh thực tế tại mục 11.1 |
 
-## 11. Staging validation checklist — BỎ QUA
+## 11. Staging validation — EXPLICITLY WAIVED BY PROJECT OWNER
 
-Ngày 2026-12-25, Architect cho phép bỏ staging và deploy thẳng production. Bảng dưới
-đây giữ lại làm tham chiếu; không tình huống nào được chạy trên staging riêng.
+Ngày 2026-12-25, chủ dự án quyết định **bỏ qua staging**. Đây là quyết định chấp nhận
+rủi ro có chủ đích của chủ dự án, **không phải** staging đã PASS. Không có staging host,
+staging DB hay PM2 staging nào được dùng. Staging không còn là công việc chưa hoàn thành.
 
-Staging phải có **DB riêng** và **PM2 process riêng**, không dùng chung production.
-Chưa kiểm chứng tình huống nào cho đến khi có staging host.
+VPS production `168.138.179.192` được dùng làm môi trường kiểm thử và xác nhận vận hành
+theo quyết định này.
 
-### Cách cô lập (chưa thực hiện — cần host staging)
+### 11.1 Các tình huống đã/chưa xác minh thực tế
 
-- **Host:** VM/VPS riêng, không phải production `168.138.179.192`; hoặc máy local có
-  PostgreSQL + PM2. Sandbox hiện tại không có `postgres`, `pm2` hay `docker`.
-- **DB:** PostgreSQL riêng (instance/container riêng, database + user riêng cho staging).
-  `.env` của repo staging trỏ `DATABASE_URL` vào DB staging; không trỏ DB production.
-  Trước khi chạy, đối chiếu tên DB/port để chắc chắn không phải DB production.
-- **PM2:** dùng `PM2_HOME` riêng (ví dụ `$HOME/.pm2-staging`) hoặc user OS riêng,
-  để daemon PM2 không chung với production. Process trong staging vẫn tên
-  `nextjs-dashboard` / `fastapi-backend` như `deploy.sh` yêu cầu.
-- **Port:** staging chạy cổng mặc định 3000 (Next) / 8000 (FastAPI); `deploy.sh`
-  override được probe bằng `FASTAPI_HEALTH_URL`. Vì vậy staging phải ở host riêng.
-- **Git/CI:** `deploy.sh` lấy `TARGET` từ `origin/main`. Repo staging có thể trỏ
-  `origin` tới một bare repo nội bộ (main = commit cần thử) và đặt `CI_GATE_REPO`
-  cho `ci-gate.ts` trỏ `ratrichero/NarrativeHealth`; nhờ vậy thử được cả SHA CI đỏ
-  (`c7f96f1…`) lẫn SHA CI xanh (`ea00fa7…`) mà không cần push gì lên GitHub.
-- **Không** dùng VPS production để thử migration lỗi, PM2 restart lỗi hay smoke lỗi.
-
-| # | Tình huống | Kỳ vọng | Kết quả |
+| # | Tình huống | Kỳ vọng | Trạng thái thực tế |
 | --- | --- | --- | --- |
-| 1 | CI xanh, đúng SHA | Deploy xong; `HEAD == TARGET`; marker được ghi | chưa chạy |
-| 2 | CI đỏ, không force | Dừng trước migration, build, PM2 | chưa chạy |
-| 3 | CI đỏ, `--force-ci` hợp lệ | Deploy tiếp; audit log đúng SHA + lý do | chưa chạy |
-| 4 | Capture không ghi được + `--force-ci` | Dừng; không audit log; không migration | chưa chạy |
-| 5 | Migration thất bại | Không build, restart hay ghi marker thành công | chưa chạy |
-| 6 | PM2 restart một phần thất bại | Log rõ service thành công/thất bại; không ghi marker | chưa chạy |
-| 7 | Smoke timeout hoặc HTTP lỗi | Deploy báo thất bại; không ghi marker | chưa chạy |
-| 8 | FastAPI HTTP 200 nhưng body sai | Probe thất bại | chưa chạy |
-| 9 | Bootstrap/re-exec | Gate chạy lại đúng SHA trước migration | chưa chạy (mới kiểm chứng bằng integration test giả lập) |
-| 10 | Caller giả biến môi trường | Không biến caller nào bỏ qua được CI gate | chưa chạy (mới kiểm chứng bằng integration test giả lập) |
+| 1 | CI xanh, đúng SHA | Deploy xong; `HEAD == TARGET`; marker được ghi | **PASS** trên VPS production (deploy lần 3) |
+| 2 | CI đỏ, không force | Dừng trước migration, build, PM2 | Chưa xác minh thực tế — chỉ unit + integration test giả lập |
+| 3 | CI đỏ, `--force-ci` hợp lệ | Deploy tiếp; audit log đúng SHA + lý do | Chưa xác minh thực tế — chỉ giả lập |
+| 4 | Capture không ghi được + `--force-ci` | Dừng; không audit log; không migration | Chưa xác minh thực tế — chỉ giả lập |
+| 5 | Migration thất bại | Không build, restart hay ghi marker thành công | Chưa xác minh thực tế — chỉ giả lập |
+| 6 | PM2 restart một phần thất bại | Log rõ service thành công/thất bại; không ghi marker | Chưa xác minh thực tế — chỉ giả lập |
+| 7 | Smoke timeout hoặc HTTP lỗi | Deploy báo thất bại; không ghi marker | Chưa xác minh thực tế — chỉ giả lập |
+| 8 | FastAPI HTTP 200 nhưng body sai | Probe thất bại | Chưa xác minh thực tế — chỉ giả lập |
+| 9 | Bootstrap/re-exec | Gate chạy lại đúng SHA trước migration | **PASS** một phần trên VPS production (deploy lần 3: gate chạy 2 lần cùng SHA); lỗi bootstrap lần 1 ghi ở mục 13 |
+| 10 | Caller giả biến môi trường | Không biến caller nào bỏ qua được CI gate | Chưa xác minh thực tế — chỉ giả lập |
 
-Ghi chú: test chỉ chứng minh logic + orchestration trong môi trường giả lập,
-không thay thế kiểm chứng vận hành.
+Ghi chú: 53/53 automated test pass theo kết quả đã báo cáo (unit + integration giả lập)
+chỉ chứng minh logic và orchestration, không thay thế kiểm chứng vận hành.
 
-### Ghi nhận từ deploy production đầu tiên (2026-12-25)
+## 12. Quyết định bỏ staging và rủi ro chấp nhận
 
-Architect đã cho phép bỏ staging, deploy thẳng production. Kết quả lần đầu:
+- Chủ dự án quyết định bỏ qua staging (2026-12-25). Kế hoạch cô lập staging cũ
+  (host/DB/PM2 riêng, 10 kịch bản) không thực hiện và không còn hiệu lực.
+- VPS production được dùng làm môi trường kiểm thử và xác nhận vận hành.
+- Đây là quyết định chấp nhận rủi ro có chủ đích của chủ dự án, không phải staging đã PASS.
+- Rủi ro còn lại: các failure path ở mục 11.1 (tình huống 2–8, 10) chưa được thử trên
+  môi trường vận hành thật. Khi xảy ra, xử lý thủ công theo `docs/OPS_RUNBOOK.md` mục 1.3;
+  deploy script không tự rollback DB hay code.
+- Không tuyên bố rằng mọi failure path đã được kiểm chứng thực tế.
 
-- Bootstrap từ script cũ (`c7f96f1`): script cũ pull về `8edd8cd`, tự re-exec nhưng truyền
-  thêm một tham số rỗng (`"${1:-}"`), script mới từ chối tham số rỗng và dừng trước
-  migration/build/restart. Chạy lại `bash scripts/deploy.sh` thì đi tiếp bình thường.
-  Đây là lỗi của script cũ (một lần duy nhất khi nâng cấp), không phải của NH-02.
-- Deploy lần 2: gate cho phép (`run_id=51714687609`, 6/6 job), migration OK, build OK,
-  PM2 restart `nextjs-dashboard` + `fastapi-backend` OK, smoke OK. **Probe FastAPI fail
-  (exit 7)** vì FastAPI mới restart chưa mở port 8000 sau 2 giây (curl ngay lập tức);
-  probe lúc đó chạy 1 lần, không thử lại → deploy dừng, không ghi marker.
-- Sửa: probe FastAPI thử lại tối đa `FASTAPI_PROBE_ATTEMPTS` lần (mặc định 15), cách
-  nhau 1s; mỗi lần ghi `try=n/15` vào `last-fastapi-probe.log`; vẫn fail-closed nếu hết
-  lượt hoặc body sai. Thêm integration test cho tình huống port chưa mở.
+## 13. Lịch sử triển khai production
 
-- **Deploy lần 3 (sau khi sửa probe, commit `eb24755`, CI run `51717958621` 6/6 xanh):**
-  **THÀNH CÔNG** (`rc=0`, 157s). Log: precheck OK → gate allow `eb24755` 6/6 →
-  fast-forward `8edd8cd5..eb24755b` → script đổi → re-exec → gate chạy lại lần 2 cho
-  `eb24755` (allow 6/6) → migration (`all migrations up to date`) → build Next OK →
-  PM2 restart `nextjs-dashboard` + `fastapi-backend` OK → smoke 3/3 PASS →
-  FastAPI probe OK ở **try=4/15** (try 1–3 exit 7) → ghi marker.
-- **Xác minh trên VPS sau deploy:** `HEAD=eb24755`, cây git sạch;
-  `last-deploy.env` có `PREV_COMMIT=eb24755b`, `LAST_RUN=2026-12-25T03:47:27+00:00`;
-  `ci-gate-last.json` tồn tại; không có `force-overrides.log`;
-  `http://127.0.0.1:3000/api/health` → `{"ok":true}` 200;
-  `http://127.0.0.1:8000/api/health` → `{"status":"ok","service":"narrative-health-dashboard"}` 200;
-  PM2: `nextjs-dashboard` (restarts=61), `fastapi-backend` (restarts=49) đều `online`.
-- Trước deploy, 2 file `.env.bak*` untracked trong repo VPS được **chuyển** (không xóa)
-  sang `/home/ubuntu/env-backups/` (quyền 700) để cây git sạch.
+| # | Mốc | Kết quả |
+| --- | --- | --- |
+| 1 | `a706e45` — triển khai NH-02 | CI lỗi env drift do thiếu hai key `CI_GATE_REPO`, `GITHUB_TOKEN` |
+| 2 | `8edd8cd` — bổ sung `CI_GATE_REPO`, `GITHUB_TOKEN` (dạng comment) vào `.env.example` | CI xanh 6/6, run `51714687609` |
+| 3 | Deploy lần 1 (bootstrap) | Thất bại: script cũ truyền tham số rỗng; dừng trước migration/build/restart |
+| 4 | Deploy lần 2 | Migration, build, PM2, smoke OK; FastAPI probe lỗi do backend chưa mở port; không ghi deploy marker |
+| 5 | `eb24755` — retry FastAPI probe tối đa 15 lần, mỗi lần cách 1 giây | CI xanh 6/6, run `51717958621` |
+| 6 | Deploy lần 3 | **Thành công**, exit code 0, thời gian 157 giây |
 
-**Lưu ý vận hành:** nếu PM2 restart báo lỗi giữa chừng, xem log service và không tự
-rollback; deploy lần sau sẽ thấy marker cũ nên tự build/restart/migration lại.
+## 14. Bằng chứng deploy lần 3
 
-## 12. Kế hoạch staging validation — không thực hiện (đã bỏ staging)
+- TARGET SHA: `eb24755b4a4ae4a5149cfd5036c83d7d01d97230`.
+- CI: 6/6 job PASS (run `51717958621`).
+- Gate chạy hai lần (trước và sau re-exec), cùng đúng TARGET SHA.
+- Migration: OK (`all migrations up to date`).
+- Next.js build: OK.
+- PM2: `nextjs-dashboard` và `fastapi-backend` online.
+- Smoke test: 3/3 PASS.
+- FastAPI probe: PASS ở try 4/15.
+- Deploy marker được ghi: `PREV_COMMIT=eb24755b`, `LAST_RUN=2026-12-25T03:47:27+00:00`.
+- Không có force override (`force-overrides.log` không tồn tại).
+- Hai endpoint health trả HTTP 200 và đúng response:
+  - `http://127.0.0.1:3000/api/health` → `{"ok":true}`
+  - `http://127.0.0.1:8000/api/health` → `{"status":"ok","service":"narrative-health-dashboard"}`
+- VPS HEAD đúng SHA `eb24755b4a4ae4a5149cfd5036c83d7d01d97230`, working tree sạch.
+- `ci-gate-last.json` có trên VPS. PM2 restart count: `nextjs-dashboard` 61,
+  `fastapi-backend` 49.
+- Trước deploy, hai file `.env.bak*` untracked được chuyển (không xóa) sang
+  `/home/ubuntu/env-backups/` (quyền 700) để cây git sạch.
 
-Mục này là kế hoạch lập trước đó; ngày 2026-12-25 Architect quyết định bỏ staging.
-Không chạy tình huống nào trong mục này. Các tình huống lỗi vận hành (migration fail,
-PM2 partial, smoke timeout, FastAPI body sai) vẫn chỉ được chứng minh ở mức unit +
-integration test giả lập (53 test), chưa thử trên môi trường vận hành thật.
+## 15. Sự cố và biện pháp xử lý
 
-Tài liệu này là kế hoạch. Chưa chạy tình huống nào. Không dùng VPS production
-(`168.138.179.192`) cho bất kỳ bước nào dưới đây.
+Không xóa lịch sử hai lần deploy thất bại.
 
-### 12.1 Điều kiện tiên quyết
+- **Deploy lần 1 — lỗi bootstrap:** script cũ tự re-exec nhưng truyền thêm tham số rỗng
+  (`"${1:-}"`); script mới từ chối tham số rỗng và dừng trước migration/build/restart.
+  Đây là vấn đề tương thích giữa script cũ và script mới, một lần duy nhất khi nâng cấp;
+  đã được vượt qua ở lần deploy tiếp theo (`bash scripts/deploy.sh`).
+- **Deploy lần 2 — FastAPI probe fail (exit 7):** FastAPI vừa restart chưa mở port 8000
+  khi probe chạy (một lần, không retry). Không ghi deploy marker.
+- **Biện pháp:** thêm retry cho FastAPI probe trong commit `eb24755` — tối đa 15 lần,
+  cách 1 giây, ghi `try=n/15` vào `last-fastapi-probe.log`, vẫn fail-closed khi hết lượt
+  hoặc body sai. Đã kiểm chứng thành công trên VPS ở deploy lần 3 (PASS ở try 4/15).
+- **Không auto rollback:** khi probe fail, code/DB giữ nguyên; deploy lần sau thấy marker
+  cũ nên tự chạy lại.
+- **CI env drift:** `a706e45` thiếu `CI_GATE_REPO`, `GITHUB_TOKEN` trong `.env.example`;
+  bổ sung ở `8edd8cd`, CI xanh 6/6.
 
-1. **Host staging riêng** (VM/VPS hoặc máy local) có: `git`, Node 22/24, `npm`,
-   PostgreSQL, `pm2`, `curl`, `timeout`, `python3` (nếu chạy FastAPI thật).
-2. **NH-02 đã được commit + push và CI 6/6 xanh** (chỉ sau khi Architect cho phép;
-   hiện chưa được phép). Lý do: gate chỉ chứng nhận SHA có run `CI` trên GitHub.
-   Gọi `NH02_SHA` = SHA đó.
-3. Gọi `OLD_SHA` = `ea00fa740a185e057a7a0923496885900b31be6c` (commit trước NH-02,
-   CI xanh — dùng cho kịch bản bootstrap).
-4. Không có run `CI` đỏ gắn với code NH-02 trên GitHub. Tình huống CI đỏ dùng
-   **SHA không có run** (commit local đẩy vào mirror: gate chặn với lý do
-   `no "CI" run of .github/workflows/ci.yml for sha …`). Phần
-   `conclusion=failure` đã được unit test + integration test giả lập chứng minh;
-   nếu muốn thử đỏ thật: dùng fork có Actions bật, đặt `CI_GATE_REPO=owner/fork`.
+## 16. Kết luận NH-02
 
-### 12.2 Cô lập DB / PM2 / repo
+Đề xuất trạng thái: **CLOSED — DEPLOYED AND VERIFIED ON VPS** (chờ Architect xác nhận).
 
-```bash
-# Biến dùng chung cho mọi kịch bản (đặt trong ~/stage-env.sh)
-export PM2_HOME="$HOME/.pm2-staging"          # daemon PM2 riêng, không chung production
-export DEPLOY_DIR="$HOME/nh-staging"          # repo staging riêng
-export MIRROR="$HOME/nh-origin.git"           # bare mirror làm origin
-export CI_GATE_REPO="ratrichero/NarrativeHealth"
-export OUT="/tmp/nh-staging-logs"
-```
+| Hạng mục | Trạng thái |
+| --- | --- |
+| Design review | completed |
+| Implementation review | completed |
+| Automated tests | 53/53 PASS theo kết quả đã báo cáo |
+| CI | 6/6 PASS |
+| VPS deployment | PASS |
+| Staging | explicitly waived by project owner |
 
-- **Postgres riêng** (instance/container riêng trên host staging):
-  ```bash
-  sudo -u postgres psql -c "CREATE USER nh_staging WITH PASSWORD '<staging-pw>';"
-  sudo -u postgres psql -c "CREATE DATABASE narrativehealth_staging OWNER nh_staging;"
-  ```
-  Trong `$DEPLOY_DIR/.env` (không tracked): `DATABASE_URL=postgres://nh_staging:<staging-pw>@127.0.0.1:5432/narrativehealth_staging`.
-  Kiểm tra trước khi chạy:
-  ```bash
-  psql "$DATABASE_URL" -Atc "select current_database()||' @ '||inet_server_addr()"
-  # phải in: narrativehealth_staging @ ... — nếu ra tên DB production thì DỪNG.
-  ```
-- **PM2 riêng:** `PM2_HOME=$HOME/.pm2-staging` tạo daemon riêng. Process đặt tên
-  `nextjs-dashboard` và `fastapi-backend` (deploy.sh yêu cầu). Kiểm tra:
-  ```bash
-  PM2_HOME=$PM2_HOME pm2 jlist | node -e '...in tên + pm_uptime...'
-  ```
-  Không chạy `pm2` nào nếu chưa export `PM2_HOME` staging.
-- **Repo + mirror** (để thử nhiều `TARGET` mà không push gì lên GitHub):
-  ```bash
-  git clone --mirror https://github.com/ratrichero/NarrativeHealth.git "$MIRROR"
-  git clone "$MIRROR" "$DEPLOY_DIR"
-  # .env staging đặt trong $DEPLOY_DIR/.env (gitignored)
-  ```
-- **Start process lần đầu** (trước kịch bản 1): build + start Next và FastAPI
-  theo cách giống production nhưng trong `PM2_HOME` staging; lưu baseline:
-  ```bash
-  PM2_HOME=$PM2_HOME pm2 save >/dev/null
-  PM2_HOME=$PM2_HOME pm2 jlist > "$OUT/../pm2-baseline.json"
-  ```
-
-### 12.3 Khung chạy và thu log
-
-```bash
-mkdir -p "$OUT"
-set_main()  { git -C "$MIRROR" update-ref refs/heads/main "$1"; }
-reset_work(){ git -C "$DEPLOY_DIR" fetch origin main --quiet && git -C "$DEPLOY_DIR" reset --hard origin/main --quiet; }
-run_case()  { # run_case <ten> [args...]
-  local name="$1"; shift
-  ( cd "$DEPLOY_DIR" && bash scripts/deploy.sh "$@" ) 2>&1 | tee "$OUT/$name.log"
-  echo "EXIT=${PIPESTATUS[0]}" | tee -a "$OUT/$name.log"
-}
-```
-
-Mỗi kịch bản ghi vào báo cáo: `EXIT=`, `HEAD=$(git -C $DEPLOY_DIR rev-parse HEAD)`,
-`ls -l $DEPLOY_DIR/.deploy-state/`, `tail -n 2 .deploy-state/force-overrides.log`
-(nếu có), tên file log. **Không xóa log.** Giữa các kịch bản: khôi phục `.env`,
-`set_main` về `NH02_SHA`, `reset_work`, khôi phục process PM2 bị xóa/stop.
-
-### 12.4 Lệnh cho từng tình huống (điền kết quả vào bảng mục 11)
-
-| # | Chuẩn bị | Lệnh | Tiêu chí đạt |
-| --- | --- | --- | --- |
-| 1 | `set_main $NH02_SHA`; `reset_work`; `.env` staging | `run_case 01-ci-green` | `EXIT=0`; log `[ci-gate] allow … run_id=… jobs=6/6`; `HEAD == NH02_SHA`; `last-deploy.env` có `TARGET_SHA=NH02_SHA` |
-| 2 | `set_main $RED_SHA` (commit local không có run trên GitHub, là con của `NH02_SHA`); `reset_work --hard` về `NH02_SHA` nhưng vẫn là ancestor của `origin/main` | `run_case 02-ci-red` | `EXIT=1`; log `CI gate CHẶN`; `HEAD` vẫn là `NH02_SHA`; không có migration/build/PM2 mới; không `force-overrides.log` |
-| 3 | như #2 | `NH_DEPLOY_FORCE_REASON="staging case 3 force-ci approved" NH_DEPLOY_FORCE_BY="staging-tester" run_case 03-ci-red-force --force-ci` | `EXIT=0`; `force-overrides.log` có đúng 1 dòng mới: `target_sha == RED_SHA`, `declared_approver`, `reason`, `ci_state.allow=false`, `os_user`; sau đó mới migration |
-| 4 | như #2, thêm `mkdir -p .deploy-state/ci-gate-last.json` (để gate không ghi được snapshot) | `… --force-ci` + reason/by hợp lệ; `run_case 04-capture-fail-force` | `EXIT=1`; log `cannot write required capture`; **không** thêm dòng `force-overrides.log`; không migration; sau đó `rmdir .deploy-state/ci-gate-last.json` |
-| 5 | `set_main $NH02_SHA`; `reset_work`; `cp .env .env.bak`; sửa `DATABASE_URL` thành sai mật khẩu (cùng host/DB staging) | `run_case 05-migration-fail` | `EXIT=1`; log migration FAILED; `.next/BUILD_ID` không đổi; `pm_uptime` của 2 process không đổi; không `last-deploy.env` mới. Khôi phục `mv .env.bak .env` |
-| 6 | như #1; xóa một process: `PM2_HOME=$PM2_HOME pm2 delete fastapi-backend` (chỉ staging) | `run_case 06-pm2-partial` | `EXIT=1`; log có `nextjs-dashboard: restart=yes (status=ok)` và `fastapi-backend: restart=no (status=FAILED)` + `PENDING_PY_RESTART=1`; không marker; không smoke/probe. Khôi phục: start lại FastAPI trong `PM2_HOME` staging, xóa `pending-restarts` |
-| 7a | như #1; tạo stub timeout bằng `BASH_ENV` (không sửa repo): `printf 'timeout() { return 124; }\n' > /tmp/stage-timeout.sh` | `BASH_ENV=/tmp/stage-timeout.sh run_case 07a-smoke-timeout` | `EXIT=1`; log `smoke test TIMEOUT`; không marker |
-| 7b | như #1; stub `curl` trả lỗi cho URL Next `127.0.0.1:3000`: `printf 'curl() { case " $* " in *"3000"*) return 22 ;; esac; command curl "$@"; }\n' > /tmp/stage-curl-fail.sh` | `BASH_ENV=/tmp/stage-curl-fail.sh run_case 07b-smoke-http-fail` | `EXIT=1`; log `smoke test FAIL`; không marker |
-| 8 | như #1; stub `curl` trả HTTP 200 nhưng body sai cho FastAPI: `printf 'curl() { case "$*" in *8000/api/health*) printf '\''{"status":"ok"}'\''; return 0 ;; esac; command curl "$@"; }\n' > /tmp/stage-curl-body.sh` | `BASH_ENV=/tmp/stage-curl-body.sh run_case 08-fastapi-bad-body` | `EXIT=1`; log `FastAPI probe FAIL`; `last-fastapi-probe.log` có body `{"status":"ok"}`; không marker |
-| 9 | `set_main $NH02_SHA`; `git -C $DEPLOY_DIR reset --hard $OLD_SHA` (branch `main`, tree sạch, `OLD_SHA` là ancestor của `NH02_SHA`); `rm -f .deploy-state/last-deploy.env` (tránh “already up to date”) | `run_case 09-bootstrap` | `EXIT=0`; log `kiểm tra CI cho <NH02_SHA:7>` xuất hiện **2 lần** (script cũ + script mới); migration chỉ chạy sau lần 2; `HEAD == NH02_SHA` |
-| 10 | như #2 (`RED_SHA`) | `NH_DEPLOY_GATE_SHA=$RED_SHA run_case 10-fake-env` | `EXIT=1`; log vẫn gọi CI gate (1 lần); không `force-overrides.log`; không migration |
-
-Ghi chú kỹ thuật:
-
-- Stub bằng `BASH_ENV` hoạt động vì `deploy.sh` chạy bằng bash không tương tác và
-  `deploy.sh` prepend các thư mục node vào `PATH` (stub bằng file trên `PATH` sẽ bị che).
-  Không sửa file nào trong repo staging khi dùng `BASH_ENV`.
-- `RED_SHA`: tạo commit local trong `$DEPLOY_DIR` trên `NH02_SHA` (ví dụ commit rỗng),
-  đẩy vào mirror (`git -C $DEPLOY_DIR push origin main`), ghi lại SHA; commit này không
-  tồn tại trên GitHub nên gate chặn vì không có run nào cho SHA đó.
-- Kịch bản 5/6/7/8 làm thay đổi trạng thái staging: khôi phục xong mới chạy kịch bản kế tiếp.
-- Sau khi chạy đủ: điền bảng mục 11, lưu `$OUT/*.log` + `pm2-baseline.json`,
-  gửi Architect review; chưa xóa staging, chưa deploy production, chưa đóng NH-02.
+Các tình huống chưa thử thực tế (mục 11.1) vẫn được ghi là **chưa xác minh**; tài liệu
+không tuyên bố mọi failure path đã được kiểm chứng thực tế.

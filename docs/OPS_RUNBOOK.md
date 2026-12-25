@@ -25,6 +25,11 @@ trước) script luôn build lại và restart cả hai tiến trình pm2.
 
 Tài liệu thiết kế: `docs/NH-02_DEPLOYMENT_GOVERNANCE_AUDIT.md`.
 
+**Trạng thái (2026-12-25):** staging được chủ dự án quyết định bỏ qua; VPS production
+được dùng làm môi trường kiểm thử và xác nhận vận hành. Deploy lần 3 thành công
+(commit `eb24755`, 157 giây, gate chạy 2 lần, smoke 3/3, FastAPI probe try 4/15).
+Chi tiết lịch sử và bằng chứng ở tài liệu NH-02 (mục 11–16).
+
 - **Điều kiện Git (fail-closed):** phải đang ở branch `main`, working tree sạch
   (không sửa/stage/untracked gì; script **không** tự restore file, kể cả
   `next-env.d.ts` — file này đang bị ignore nên không gây dirty), không có
@@ -72,8 +77,9 @@ Tài liệu thiết kế: `docs/NH-02_DEPLOYMENT_GOVERNANCE_AUDIT.md`.
   `GET ${FASTAPI_HEALTH_URL:-http://127.0.0.1:8000/api/health}` (`curl --max-time 5`)
   và chỉ đạt khi body là `{"status":"ok","service":"narrative-health-dashboard"}`
   (shape riêng của FastAPI; Next `/api/health` trả `{ ok }`). Probe thử lại tối đa
-  `FASTAPI_PROBE_ATTEMPTS` lần (mặc định 15 lần, cách 1s) vì FastAPI vừa restart có thể
-  mất vài giây mới mở port 8000; log ghi `try=n/15` trong `.deploy-state/last-fastapi-probe.log`.
+  `FASTAPI_PROBE_ATTEMPTS` lần (mặc định 15 lần, cách 1s; giá trị không phải số nguyên
+  ≥ 1 bị thay bằng 15) vì FastAPI vừa restart có thể mất vài giây mới mở port 8000;
+  log ghi `try=n/<tổng số lần>` trong `.deploy-state/last-fastapi-probe.log`.
   Hết lượt hoặc body sai → deploy fail (không ghi marker).
   Nếu đặt `FASTAPI_HEALTH_URL` thì phải trỏ thẳng vào FastAPI, không trỏ qua Next/Nginx.
 - **Không tự rollback:** khi migration/restart/smoke fail, code và DB giữ nguyên trạng.
