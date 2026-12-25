@@ -402,8 +402,27 @@ Chưa kiểm chứng tình huống nào cho đến khi có staging host.
 | 9 | Bootstrap/re-exec | Gate chạy lại đúng SHA trước migration | chưa chạy (mới kiểm chứng bằng integration test giả lập) |
 | 10 | Caller giả biến môi trường | Không biến caller nào bỏ qua được CI gate | chưa chạy (mới kiểm chứng bằng integration test giả lập) |
 
-Ghi chú: 52/52 test chỉ chứng minh logic + orchestration trong môi trường giả lập,
-không thay thế staging. Sau staging, Architect review kết quả và quyết định đóng NH-02.
+Ghi chú: test chỉ chứng minh logic + orchestration trong môi trường giả lập,
+không thay thế kiểm chứng vận hành.
+
+### Ghi nhận từ deploy production đầu tiên (2026-12-25)
+
+Architect đã cho phép bỏ staging, deploy thẳng production. Kết quả lần đầu:
+
+- Bootstrap từ script cũ (`c7f96f1`): script cũ pull về `8edd8cd`, tự re-exec nhưng truyền
+  thêm một tham số rỗng (`"${1:-}"`), script mới từ chối tham số rỗng và dừng trước
+  migration/build/restart. Chạy lại `bash scripts/deploy.sh` thì đi tiếp bình thường.
+  Đây là lỗi của script cũ (một lần duy nhất khi nâng cấp), không phải của NH-02.
+- Deploy lần 2: gate cho phép (`run_id=51714687609`, 6/6 job), migration OK, build OK,
+  PM2 restart `nextjs-dashboard` + `fastapi-backend` OK, smoke OK. **Probe FastAPI fail
+  (exit 7)** vì FastAPI mới restart chưa mở port 8000 sau 2 giây (curl ngay lập tức);
+  probe lúc đó chạy 1 lần, không thử lại → deploy dừng, không ghi marker.
+- Sửa: probe FastAPI thử lại tối đa `FASTAPI_PROBE_ATTEMPTS` lần (mặc định 15), cách
+  nhau 1s; mỗi lần ghi `try=n/15` vào `last-fastapi-probe.log`; vẫn fail-closed nếu hết
+  lượt hoặc body sai. Thêm integration test cho tình huống port chưa mở.
+
+**Lưu ý vận hành:** sau khi đổi script này, lần deploy đầu phải chạy khi FastAPI đã
+ổn định; nếu PM2 restart báo lỗi giữa chừng, xem log service và không tự rollback.
 
 ## 12. Kế hoạch staging validation (chưa chạy)
 

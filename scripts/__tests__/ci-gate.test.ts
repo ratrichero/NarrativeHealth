@@ -473,6 +473,14 @@ pm2() {
 
 curl() {
   echo "curl $*" >> "$FAKE_LOG/curl.log"
+  if [[ "\${FAKE_CURL_FAIL_N:-0}" != "0" ]]; then
+    local n=0
+    [[ -f "$FAKE_LOG/curl-fails" ]] && n=$(cat "$FAKE_LOG/curl-fails")
+    if (( n < FAKE_CURL_FAIL_N )); then
+      echo $((n+1)) > "$FAKE_LOG/curl-fails"
+      return 7
+    fi
+  fi
   printf '{"status":"ok","service":"narrative-health-dashboard"}'
   return 0
 }
@@ -610,6 +618,17 @@ describe("deploy.sh CI gate orchestration (integration, stubbed tools)", () => {
     expect(res.status).not.toBe(0);
     expect(stateLines(f, "force-overrides.log")).toEqual([]);
     expect(logLines(f, "migrate.log")).toEqual([]);
+  });
+
+  it("FastAPI probe retries while the port is not open yet (restart race)", () => {
+    // First 2 curl attempts fail with exit 7 (connection refused), then OK.
+    const res = runDeploy(f, [], { FAKE_CURL_FAIL_N: "2" });
+    if (res.status !== 0) throw new Error(`deploy failed:\n${res.stdout}\n${res.stderr}`);
+    expect(logLines(f, "curl.log")).toHaveLength(3);
+    expect(existsSync(join(f.work, ".deploy-state", "last-deploy.env"))).toBe(true);
+    const probeLog = stateLines(f, "last-fastapi-probe.log").join("\n");
+    expect(probeLog).toContain("try=1/15 exit=7");
+    expect(probeLog).toContain("try=3/15 exit=0");
   });
 
   it("CI red + --force-ci without reason/approver still blocks", () => {

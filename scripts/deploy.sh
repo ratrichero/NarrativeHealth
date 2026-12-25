@@ -437,12 +437,31 @@ if [[ $PY_RESTARTED -eq 1 ]]; then
   # FastAPI trả {"status":"ok","service":"narrative-health-dashboard"}; Next /api/health trả { ok }.
   FASTAPI_HEALTH_URL="${FASTAPI_HEALTH_URL:-http://127.0.0.1:8000/api/health}"
   FASTAPI_PROBE_LOG="$STATE_DIR/last-fastapi-probe.log"
-  log "probe FastAPI trực tiếp: $FASTAPI_HEALTH_URL …"
-  PROBE_RC=0
-  PROBE_BODY="$(curl --max-time 5 -fsS "$FASTAPI_HEALTH_URL" 2>>"$FASTAPI_PROBE_LOG")" || PROBE_RC=$?
-  printf '%s fastapi_probe url=%s exit=%s body=%s\n' "$(date -Iseconds)" "$FASTAPI_HEALTH_URL" "$PROBE_RC" "$(printf '%s' "$PROBE_BODY" | tr '\n' ' ' | cut -c1-300)" >> "$FASTAPI_PROBE_LOG"
+  # FastAPI vừa được pm2 restart có thể mất vài giây mới mở port 8000 → thử lại
+  # tối đa FASTAPI_PROBE_ATTEMPTS lần, cách nhau 1s (mặc định 15).
+  PROBE_ATTEMPTS="${FASTAPI_PROBE_ATTEMPTS:-15}"
+  [[ "$PROBE_ATTEMPTS" =~ ^[0-9]+$ && "$PROBE_ATTEMPTS" -ge 1 ]] || PROBE_ATTEMPTS=15
+  log "probe FastAPI trực tiếp: $FASTAPI_HEALTH_URL (tối đa ${PROBE_ATTEMPTS} lần) …"
+  PROBE_RC=1
+  PROBE_BODY=""
+  for ((_try=1; _try<=PROBE_ATTEMPTS; _try++)); do
+    PROBE_RC=0
+    PROBE_BODY="$(curl --max-time 5 -fsS "$FASTAPI_HEALTH_URL" 2>>"$FASTAPI_PROBE_LOG")" || PROBE_RC=$?
+    printf '%s fastapi_probe url=%s try=%s/%s exit=%s body=%s\n' "$(date -Iseconds)" "$FASTAPI_HEALTH_URL" "$_try" "$PROBE_ATTEMPTS" "$PROBE_RC" "$(printf '%s' "$PROBE_BODY" | tr '\n' ' ' | cut -c1-300)" >> "$FASTAPI_PROBE_LOG"
+    if [[ $PROBE_RC -eq 0 ]] && printf '%s' "$PROBE_BODY" | node -e '
+        let s = "";
+        process.stdin.on("data", (d) => (s += d)).on("end", () => {
+          try {
+            const j = JSON.parse(s);
+            process.exit(j && j.status === "ok" && j.service === "narrative-health-dashboard" ? 0 : 1);
+          } catch { process.exit(1); }
+        });'; then
+      break
+    fi
+    [[ $_try -lt $PROBE_ATTEMPTS ]] && sleep 1
+  done
   if [[ $PROBE_RC -ne 0 ]]; then
-    die "FastAPI probe FAIL (exit $PROBE_RC) tại $FASTAPI_HEALTH_URL — deploy KHÔNG thành công, không tự rollback. Xem $FASTAPI_PROBE_LOG"
+    die "FastAPI probe FAIL (exit $PROBE_RC) tại $FASTAPI_HEALTH_URL sau $PROBE_ATTEMPTS lần thử — deploy KHÔNG thành công, không tự rollback. Xem $FASTAPI_PROBE_LOG"
   fi
   if ! printf '%s' "$PROBE_BODY" | node -e '
       let s = "";
@@ -452,7 +471,7 @@ if [[ $PY_RESTARTED -eq 1 ]]; then
           process.exit(j && j.status === "ok" && j.service === "narrative-health-dashboard" ? 0 : 1);
         } catch { process.exit(1); }
       });'; then
-    die "FastAPI probe nhận body không đúng FastAPI tại $FASTAPI_HEALTH_URL (cần status=ok, service=narrative-health-dashboard — kiểm tra URL có đi nhầm Next/Nginx không) — deploy KHÔNG thành công"
+    die "FastAPI probe nhận body không đúng FastAPI tại $FASTAPI_HEALTH_URL sau $PROBE_ATTEMPTS lần thử (cần status=ok, service=narrative-health-dashboard — kiểm tra URL có đi nhầm Next/Nginx không) — deploy KHÔNG thành công"
   fi
   ok "FastAPI probe OK"
 fi

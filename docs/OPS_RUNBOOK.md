@@ -71,7 +71,10 @@ Tài liệu thiết kế: `docs/NH-02_DEPLOYMENT_GOVERNANCE_AUDIT.md`.
 - **FastAPI probe:** khi FastAPI được restart, script gọi trực tiếp
   `GET ${FASTAPI_HEALTH_URL:-http://127.0.0.1:8000/api/health}` (`curl --max-time 5`)
   và chỉ đạt khi body là `{"status":"ok","service":"narrative-health-dashboard"}`
-  (shape riêng của FastAPI; Next `/api/health` trả `{ ok }`). Log: `.deploy-state/last-fastapi-probe.log`.
+  (shape riêng của FastAPI; Next `/api/health` trả `{ ok }`). Probe thử lại tối đa
+  `FASTAPI_PROBE_ATTEMPTS` lần (mặc định 15 lần, cách 1s) vì FastAPI vừa restart có thể
+  mất vài giây mới mở port 8000; log ghi `try=n/15` trong `.deploy-state/last-fastapi-probe.log`.
+  Hết lượt hoặc body sai → deploy fail (không ghi marker).
   Nếu đặt `FASTAPI_HEALTH_URL` thì phải trỏ thẳng vào FastAPI, không trỏ qua Next/Nginx.
 - **Không tự rollback:** khi migration/restart/smoke fail, code và DB giữ nguyên trạng.
   Xử lý thủ công theo mục 1.3.
