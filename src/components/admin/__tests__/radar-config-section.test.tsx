@@ -90,6 +90,80 @@ const mockBiasReview = {
   generatedAt: "2026-11-19T00:00:00.000Z",
 };
 
+const mockPredictionQuality = {
+  version: "prediction-quality-v1",
+  generatedAt: "2026-11-19T00:00:00.000Z",
+  basis: "full",
+  capped: false,
+  truncated: false,
+  warning: null,
+  window: {
+    days: 30,
+    since: "2026-10-20T00:00:00.000Z",
+    until: "2026-11-19T00:00:00.000Z",
+    rowsTotal: 120,
+    rowsScanned: 120,
+    capped: false,
+    basis: "full",
+  },
+  definitions: {
+    horizonHours: { "1h": 1 },
+    outcomeStatuses: [],
+    errorStatus: { status: "ERROR", derivable: false, count: null, note: "" },
+    coverageRule: "",
+    neutralRule: "",
+    gapBuckets: [],
+    gapAssumptionHours: [1, 2],
+    episodeRule: "",
+    boundaryRule: "",
+  },
+  snapshots: { totalRows: 120, bySide: [], byDaySide: [], byDaySymbolSide: { rows: [], limit: 5000, truncated: false } },
+  coverage: {
+    horizons: [
+      {
+        horizon: "1h",
+        hours: 1,
+        total: 120,
+        immature: 10,
+        pending: 2,
+        matured: 110,
+        withOutcome: 108,
+        recordedUnverified: 106,
+        incomplete: 2,
+        coverageRate: 108 / 110,
+        closePctNullRate: 2 / 108,
+      },
+    ],
+    error: { derivable: false, count: null, note: "" },
+  },
+  latency: {
+    horizons: [{ horizon: "1h", n: 108, minSeconds: 1, medianSeconds: 40, p95Seconds: 90, maxSeconds: 120, negativeCount: 0 }],
+  },
+  gaps: {
+    n: 118,
+    minSeconds: 60,
+    medianSeconds: 1800,
+    p95Seconds: 3600,
+    maxSeconds: 7200,
+    boundaryRowsUsed: 2,
+    buckets: [{ key: "lt-30m", label: "< 30 phút", minSeconds: 0, maxSeconds: 1800, count: 5 }],
+  },
+  episodeSensitivity: {
+    note: "",
+    rows: [
+      {
+        gapHours: 1,
+        snapshotsInWindow: 120,
+        episodesTouchingWindow: 40,
+        episodesStartedInWindow: 35,
+        episodesStartedBeforeWindow: 5,
+        avgSnapshotsPerEpisode: 3,
+      },
+    ],
+  },
+  limitations: ["giới hạn"],
+};
+
 jest.mock("@tanstack/react-query", () => ({
   useQueryClient: () => ({ invalidateQueries: jest.fn(async () => undefined) }),
   useQuery: ({ queryKey }: { queryKey: unknown[] }) =>
@@ -97,7 +171,9 @@ jest.mock("@tanstack/react-query", () => ({
       ? { data: mockMetrics, isLoading: false, error: null, isFetching: false, refetch: jest.fn() }
       : queryKey[1] === "radar-bias-review"
         ? { data: mockBiasReview, isLoading: false, error: null, isFetching: false, refetch: jest.fn() }
-        : { data: mockPayload, isLoading: false, error: null },
+        : queryKey[1] === "radar-prediction-quality"
+          ? { data: mockPredictionQuality, isLoading: false, error: null, isFetching: false, refetch: jest.fn() }
+          : { data: mockPayload, isLoading: false, error: null },
 }));
 
 describe("RadarConfigSection", () => {

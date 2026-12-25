@@ -9,6 +9,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, Loader2, RefreshCw, RotateCcw, Save, Send, SlidersHorizontal } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { RadarBiasReviewCard } from "@/components/admin/RadarBiasReviewCard";
+import { RadarPredictionQualityCard } from "@/components/admin/RadarPredictionQualityCard";
 import { RadarAlertQualityCard } from "@/components/admin/RadarAlertQualityCard";
 
 export interface RadarConfigField {
@@ -593,6 +594,8 @@ export function RadarConfigSection() {
       <RadarMetricsCard />
 
       <RadarBiasReviewCard />
+
+      <RadarPredictionQualityCard />
 
       <RadarAlertQualityCard />
 
