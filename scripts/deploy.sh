@@ -14,8 +14,20 @@
 #      (a process keeps the code and env it was started with)
 #
 # Usage:
-#   bash scripts/deploy.sh           # full smart run
-#   bash scripts/deploy.sh --force   # ignore markers, do everything
+#   bash scripts/deploy.sh             # full smart run (có CI gate)
+#   bash scripts/deploy.sh --force     # ignore markers, do everything (KHÔNG bypass CI gate)
+#   bash scripts/deploy.sh --force-ci  # bỏ qua CI gate cho SHA mới nhất của origin/main;
+#                                      # bắt buộc NH_DEPLOY_FORCE_REASON (>=10 ký tự)
+#                                      # và NH_DEPLOY_FORCE_BY; ghi audit log
+#
+# NH-02 (docs/NH-02_DEPLOYMENT_GOVERNANCE_AUDIT.md):
+#   0. Git preconditions: branch main, tree sạch, không merge/rebase dở,
+#      không commit chưa push, HEAD là tổ tiên của origin/main
+#   1. TARGET = SHA mới nhất của origin/main → CI gate cho đúng SHA đó
+#      (workflow "CI", completed/success, đủ 6 job) → fast-forward đúng TARGET
+#   2. deps → migrate (fail: dừng) → build (fail: dừng) → pm2 restart (fail: dừng)
+#   3. smoke test sau restart (+ probe FastAPI nếu FastAPI restart) — fail: dừng
+#   Không tự rollback code/DB. Marker chỉ ghi khi mọi bước thành công.
 # ============================================================================
 set -uo pipefail
 # cron / ssh không tương tác không nạp PATH của shell đăng nhập → thêm node/npm/pm2.
@@ -29,8 +41,8 @@ for _node_bin in \
 done
 export PATH
 cd "$(dirname "$0")/.."
+ORIG_ARGS=("$@")
 
-BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
 STATE_DIR=".deploy-state"
 mkdir -p "$STATE_DIR"
 MARK="$STATE_DIR/last-deploy.env"
@@ -39,13 +51,21 @@ MARK="$STATE_DIR/last-deploy.env"
 PM2_NEXT="nextjs-dashboard"
 PM2_PY="fastapi-backend"
 
-FORCE=0
-[[ "${1:-}" == "--force" ]] && FORCE=1
-
 log()  { printf '\033[1;36m[deploy]\033[0m %s\n' "$*"; }
 ok()   { printf '\033[1;32m[  ok  ]\033[0m %s\n' "$*"; }
 skip() { printf '\033[2m[ skip ]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[ warn ]\033[0m %s\n' "$*"; }
+die()  { printf '\033[1;31m[ FAIL ]\033[0m %s\n' "$*" >&2; exit 1; }
+
+FORCE=0
+FORCE_CI=0
+for _arg in "$@"; do
+  case "$_arg" in
+    --force) FORCE=1 ;;
+    --force-ci) FORCE_CI=1 ;;
+    *) die "tham số không hợp lệ: $_arg (chỉ hỗ trợ --force, --force-ci)" ;;
+  esac
+done
 
 pm2_restart() {
   local name="$1"
@@ -99,39 +119,129 @@ fi
 
 STARTED=$(date +%s)
 SCRIPT_HASH_BEFORE=$(sha256sum "$0" 2>/dev/null | cut -d' ' -f1)
-log "Smart deploy — branch: $BRANCH"
+EXPECTED_BRANCH="main"
+log "Smart deploy — branch yêu cầu: $EXPECTED_BRANCH"
 
-# ─── 1. Code: pull only if there is something new ───────────────────────────
-git fetch origin "$BRANCH" --quiet 2>/dev/null
-LOCAL=$(git rev-parse HEAD)
-REMOTE=$(git rev-parse "origin/$BRANCH" 2>/dev/null || echo "$LOCAL")
+# ─── 0. Git preconditions (NH-02) — fail-closed, KHÔNG tự restore file ──────
+CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")"
+[[ "$CURRENT_BRANCH" == "$EXPECTED_BRANCH" ]] \
+  || die "đang ở branch '$CURRENT_BRANCH', chỉ deploy từ '$EXPECTED_BRANCH'"
+
+GIT_DIR_PATH="$(git rev-parse --git-dir 2>/dev/null || echo .git)"
+for _marker in MERGE_HEAD REBASE_HEAD CHERRY_PICK_HEAD BISECT_LOG rebase-merge rebase-apply; do
+  if [[ -e "$GIT_DIR_PATH/$_marker" ]]; then
+    die "git đang dở thao tác ($_marker) — xử lý xong rồi deploy lại"
+  fi
+done
+
+DIRTY="$(git status --porcelain 2>/dev/null)" \
+  || die "git status thất bại — không xác minh được working tree; dừng deploy"
+if [[ -n "$DIRTY" ]]; then
+  printf '%s\n' "$DIRTY" >&2
+  die "working tree không sạch — commit/stash/cất file trước khi deploy (script không tự restore file nào, kể cả next-env.d.ts)"
+fi
+
+git fetch origin "$EXPECTED_BRANCH" --quiet || die "git fetch origin $EXPECTED_BRANCH thất bại"
+TARGET="$(git rev-parse "origin/$EXPECTED_BRANCH" 2>/dev/null || true)"
+[[ "$TARGET" =~ ^[0-9a-f]{40}$ ]] || die "không lấy được SHA của origin/$EXPECTED_BRANCH"
+
+UNPUSHED="$(git rev-list --count "origin/$EXPECTED_BRANCH..HEAD")" \
+  || die "git rev-list thất bại — không xác minh được commit chưa push; dừng deploy"
+[[ "$UNPUSHED" =~ ^[0-9]+$ ]] \
+  || die "git rev-list trả kết quả không hợp lệ ('$UNPUSHED') — dừng deploy"
+[[ "$UNPUSHED" == "0" ]] \
+  || die "có $UNPUSHED commit local chưa push lên origin/$EXPECTED_BRANCH — push hoặc bỏ trước khi deploy"
+if ! git merge-base --is-ancestor HEAD "$TARGET"; then
+  die "HEAD không phải tổ tiên của origin/$EXPECTED_BRANCH (lịch sử phân nhánh) — không fast-forward được"
+fi
+ok "git preconditions OK (target: ${TARGET:0:7})"
 
 NEED_BUILD=0; NEED_DEPS=0; NEED_MIG=0; PULLED=0; PY_CHANGED=0
 
-if [[ "$LOCAL" != "$REMOTE" ]]; then
-  AHEAD=$(git rev-list --count "origin/$BRANCH..HEAD" 2>/dev/null || echo 0)
-  if [[ "$AHEAD" -gt 0 ]]; then
-    warn "local has $AHEAD unpushed commit(s) — pulling may conflict; continuing"
+# ─── 1. CI gate cho đúng TARGET → fast-forward đúng TARGET ──────────────────
+# Không có tham số chọn SHA khác: TARGET luôn là origin/main mới nhất vừa fetch.
+# Gate LUÔN chạy cho TARGET, kể cả sau self-reexec. Không có biến môi trường nào
+# được coi là bằng chứng "đã kiểm tra CI" (caller tự đặt được → bypass).
+GATE_SNAPSHOT="$STATE_DIR/ci-gate-last.json"
+rm -f "$GATE_SNAPSHOT"
+log "kiểm tra CI cho ${TARGET:0:7}…"
+GATE_RC=0
+npx tsx scripts/deploy/ci-gate.ts --sha "$TARGET" --capture "$GATE_SNAPSHOT" || GATE_RC=$?
+# Exit contract của ci-gate.ts: 0 = cho phép, 1 = CI chưa xanh/API lỗi
+# (đã có snapshot allow=false) → có thể --force-ci, 2 = lỗi kỹ thuật
+# (tham số sai / không ghi được snapshot bắt buộc) → KHÔNG bao giờ bypass.
+if [[ $GATE_RC -eq 0 ]]; then
+  CI_GATE_OK=1
+elif [[ $GATE_RC -eq 1 ]]; then
+  CI_GATE_OK=0
+else
+  die "CI gate lỗi kỹ thuật (exit $GATE_RC): không xác minh được CI hoặc không ghi được snapshot — dừng deploy, --force-ci KHÔNG bỏ qua được lỗi này"
+fi
+if [[ $CI_GATE_OK -ne 1 ]]; then
+  if [[ $FORCE_CI -ne 1 ]]; then
+    die "CI gate CHẶN deploy ${TARGET:0:7} (xem log [ci-gate] ở trên). Nếu thật sự cần bỏ qua: --force-ci kèm NH_DEPLOY_FORCE_REASON và NH_DEPLOY_FORCE_BY"
   fi
-  # next-env.d.ts is regenerated by next dev/build; drop local noise so pull
-  # never aborts with "local changes would be overwritten".
-  git checkout -- next-env.d.ts 2>/dev/null || true
-  if git pull --ff-only origin "$BRANCH"; then
-    PULLED=1
-    ok "code updated: $(git rev-parse --short HEAD)"
-  else
-    warn "fast-forward failed — resolve manually, continuing with current code"
+  FORCE_REASON="$(printf '%s' "${NH_DEPLOY_FORCE_REASON:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  FORCE_BY="$(printf '%s' "${NH_DEPLOY_FORCE_BY:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  if [[ ${#FORCE_REASON} -lt 10 || -z "$FORCE_BY" ]]; then
+    die "--force-ci cần NH_DEPLOY_FORCE_REASON (>= 10 ký tự) và NH_DEPLOY_FORCE_BY — CI gate vẫn chặn ${TARGET:0:7}"
   fi
+  DEPLOY_OS_USER="$(id -un 2>/dev/null || echo unknown)"
+  SSH_CLIENT_INFO="${SSH_CLIENT:-}${SSH_CONNECTION:+ | $SSH_CONNECTION}"
+  # Kiểm snapshot TRƯỚC khi ghi audit log: phải tồn tại, parse được, đúng SHA,
+  # allow=false và có reason. Không đạt → die, không deploy.
+  # Giá trị truyền qua argv (không qua process.env) để không phát sinh env key giả.
+  node -e '
+      const fs = require("node:fs");
+      const [logFile, target, branch, snapshotFile, osUser, sshClient, approver, reason] = process.argv.slice(1);
+      let ciState;
+      try { ciState = JSON.parse(fs.readFileSync(snapshotFile, "utf8")); }
+      catch (e) { console.error("[deploy] --force-ci: không đọc được snapshot CI: " + e.message); process.exit(1); }
+      if (!ciState || typeof ciState !== "object"
+          || String(ciState.sha || "").toLowerCase() !== target.toLowerCase()
+          || ciState.allow !== false
+          || typeof ciState.reason !== "string" || ciState.reason.trim() === "") {
+        console.error("[deploy] --force-ci: snapshot CI không hợp lệ (cần sha==TARGET, allow=false, reason) — dừng deploy");
+        process.exit(1);
+      }
+      const record = {
+        ts: new Date().toISOString(),
+        target_sha: target,
+        branch: branch,
+        ci_state: ciState,
+        os_user: osUser,
+        ssh_client: sshClient || null,
+        declared_approver: approver,
+        reason: reason,
+      };
+      fs.appendFileSync(logFile, JSON.stringify(record) + "\n", { encoding: "utf8", mode: 0o600 });
+    ' "$STATE_DIR/force-overrides.log" "$TARGET" "$EXPECTED_BRANCH" "$GATE_SNAPSHOT" \
+    "$DEPLOY_OS_USER" "$SSH_CLIENT_INFO" "$FORCE_BY" "$FORCE_REASON" \
+    || die "--force-ci không hợp lệ (snapshot thiếu/sai SHA/không đọc được) hoặc không ghi được audit log — dừng deploy"
+  warn "CI gate BỎ QUA bằng --force-ci: target=${TARGET:0:7} người khai báo='$FORCE_BY' (đã ghi $STATE_DIR/force-overrides.log)"
+fi
+
+if [[ "$(git rev-parse HEAD)" != "$TARGET" ]]; then
+  log "fast-forward tới ${TARGET:0:7}…"
+  git merge --ff-only "$TARGET" || die "fast-forward tới $TARGET thất bại"
+  PULLED=1
+  ok "code updated: $(git rev-parse --short HEAD)"
 else
   skip "code already up to date ($(git rev-parse --short HEAD))"
 fi
+[[ "$(git rev-parse HEAD)" == "$TARGET" ]] \
+  || die "HEAD sau fast-forward không khớp TARGET $TARGET"
 
-# SELF-REEXEC: git pull can replace this script while bash is still running
-# the old copy. If the script changed, re-run the new copy from the start.
+# SELF-REEXEC: fast-forward can replace this script while bash is still running
+# the old copy. If the script changed, re-run the new copy from the start; the
+# new copy runs the CI gate again for TARGET (never trust an env flag).
 SCRIPT_HASH_AFTER=$(sha256sum "$0" 2>/dev/null | cut -d' ' -f1)
-if [[ $PULLED -eq 1 && "$SCRIPT_HASH_AFTER" != "$SCRIPT_HASH_BEFORE" && "${DEPLOY_REEXEC:-0}" != "1" ]]; then
-  log "deploy script changed after pull — re-running the new version"
-  exec env DEPLOY_REEXEC=1 bash "$0" "${1:-}"
+if [[ $PULLED -eq 1 && "$SCRIPT_HASH_AFTER" != "$SCRIPT_HASH_BEFORE" ]]; then
+  if [[ "${DEPLOY_REEXEC:-0}" != "1" ]]; then
+    log "deploy script changed after pull — re-running the new version"
+    exec env DEPLOY_REEXEC=1 bash "$0" "${ORIG_ARGS[@]}"
+  fi
+  die "deploy script thay đổi lần nữa sau lần re-exec đầu tiên — dừng deploy để không chạy script cũ trên cây code mới; chạy lại deploy thủ công"
 fi
 
 # CODE-CHANGED: the marker only proves what the LAST successful deploy saw. A
@@ -196,7 +306,7 @@ if npx tsx scripts/migrate-raw.ts || bun scripts/migrate-raw.ts; then
   ok "migrations applied"
   NEED_MIG=1
 else
-  warn "migration runner FAILED - will retry on next deploy"
+  die "migration runner FAILED — dừng trước khi build/restart. KHÔNG tự rollback DB. Code hiện tại: $(git rev-parse --short HEAD). Kiểm tra _raw_migrations và file SQL lỗi rồi chạy lại deploy."
 fi
 
 # ─── 4. Build: only when source / config / deps / migrations changed ───────
@@ -273,10 +383,11 @@ if [[ $PY_START_TS -gt 0 ]]; then
 fi
 
 NEXT_RESTART_OK=1; PY_RESTART_OK=1
+NEXT_RESTARTED=0; PY_RESTARTED=0
 if [[ -n "$NEXT_REASON" || $PENDING_NEXT_RESTART -eq 1 ]]; then
   [[ $PENDING_NEXT_RESTART -eq 1 && -z "$NEXT_REASON" ]] && warn "retrying pending nextjs-dashboard restart from a previous run"
   [[ -n "$NEXT_REASON" ]] && log "restarting nextjs-dashboard ($NEXT_REASON)"
-  pm2_restart "$PM2_NEXT" || NEXT_RESTART_OK=0
+  if pm2_restart "$PM2_NEXT"; then NEXT_RESTARTED=1; else NEXT_RESTART_OK=0; fi
 else
   skip "nextjs-dashboard restart not needed (build, env and process age all current)"
 fi
@@ -284,7 +395,7 @@ fi
 if [[ -n "$PY_REASON" || $PENDING_PY_RESTART -eq 1 ]]; then
   [[ $PENDING_PY_RESTART -eq 1 && -z "$PY_REASON" ]] && warn "retrying pending fastapi-backend restart from a previous run"
   [[ -n "$PY_REASON" ]] && log "restarting fastapi-backend ($PY_REASON)"
-  pm2_restart "$PM2_PY" || PY_RESTART_OK=0
+  if pm2_restart "$PM2_PY"; then PY_RESTARTED=1; else PY_RESTART_OK=0; fi
 else
   skip "fastapi-backend restart not needed (python, env and process age all current)"
 fi
@@ -297,7 +408,53 @@ else
 PENDING_NEXT_RESTART=$(( 1 - NEXT_RESTART_OK ))
 PENDING_PY_RESTART=$(( 1 - PY_RESTART_OK ))
 EOF
-  warn "some pm2 restarts did not succeed — they will retry on the next 'git up'"
+  NEXT_STATE="ok"; [[ $NEXT_RESTART_OK -eq 1 ]] || NEXT_STATE="FAILED"
+  PY_STATE="ok";   [[ $PY_RESTART_OK -eq 1 ]]   || PY_STATE="FAILED"
+  NEXT_STARTED_FLAG="no"; [[ $NEXT_RESTARTED -eq 1 ]] && NEXT_STARTED_FLAG="yes"
+  PY_STARTED_FLAG="no";   [[ $PY_RESTARTED -eq 1 ]]   && PY_STARTED_FLAG="yes"
+  die "pm2 restart thất bại — nextjs-dashboard: restart=$NEXT_STARTED_FLAG (status=$NEXT_STATE), fastapi-backend: restart=$PY_STARTED_FLAG (status=$PY_STATE); pending=$STATE_DIR/pending-restarts (PENDING_NEXT_RESTART=$(( 1 - NEXT_RESTART_OK )), PENDING_PY_RESTART=$(( 1 - PY_RESTART_OK ))). Deploy KHÔNG thành công; các service có thể đang chạy hai phiên bản khác nhau; KHÔNG tự rollback — xem OPS_RUNBOOK mục 1.3"
+fi
+
+# ─── 5b. Smoke + FastAPI probe (chỉ khi có restart pm2, hoặc --force) ───────
+if [[ $FORCE -eq 1 || $NEXT_RESTARTED -eq 1 || $PY_RESTARTED -eq 1 ]]; then
+  SMOKE_LOG="$STATE_DIR/last-smoke.log"
+  SMOKE_TIMEOUT="${SMOKE_TIMEOUT_SECONDS:-30}"
+  log "chạy smoke test sau deploy (timeout ${SMOKE_TIMEOUT}s)…"
+  SMOKE_RC=0
+  timeout "$SMOKE_TIMEOUT" bash scripts/deploy/smoke-admin.sh 2>&1 | tee "$SMOKE_LOG" || SMOKE_RC=$?
+  if [[ $SMOKE_RC -eq 124 ]]; then
+    die "smoke test TIMEOUT sau ${SMOKE_TIMEOUT}s — deploy KHÔNG thành công, không tự rollback. Xem $SMOKE_LOG"
+  elif [[ $SMOKE_RC -ne 0 ]]; then
+    die "smoke test FAIL (exit $SMOKE_RC) — deploy KHÔNG thành công, không tự rollback. Xem $SMOKE_LOG"
+  fi
+  ok "smoke test OK"
+else
+  skip "không có restart pm2 — bỏ qua smoke test"
+fi
+
+if [[ $PY_RESTARTED -eq 1 ]]; then
+  # Probe trực tiếp FastAPI trên loopback (port 8000), không qua Next/Nginx.
+  # FastAPI trả {"status":"ok","service":"narrative-health-dashboard"}; Next /api/health trả { ok }.
+  FASTAPI_HEALTH_URL="${FASTAPI_HEALTH_URL:-http://127.0.0.1:8000/api/health}"
+  FASTAPI_PROBE_LOG="$STATE_DIR/last-fastapi-probe.log"
+  log "probe FastAPI trực tiếp: $FASTAPI_HEALTH_URL …"
+  PROBE_RC=0
+  PROBE_BODY="$(curl --max-time 5 -fsS "$FASTAPI_HEALTH_URL" 2>>"$FASTAPI_PROBE_LOG")" || PROBE_RC=$?
+  printf '%s fastapi_probe url=%s exit=%s body=%s\n' "$(date -Iseconds)" "$FASTAPI_HEALTH_URL" "$PROBE_RC" "$(printf '%s' "$PROBE_BODY" | tr '\n' ' ' | cut -c1-300)" >> "$FASTAPI_PROBE_LOG"
+  if [[ $PROBE_RC -ne 0 ]]; then
+    die "FastAPI probe FAIL (exit $PROBE_RC) tại $FASTAPI_HEALTH_URL — deploy KHÔNG thành công, không tự rollback. Xem $FASTAPI_PROBE_LOG"
+  fi
+  if ! printf '%s' "$PROBE_BODY" | node -e '
+      let s = "";
+      process.stdin.on("data", (d) => (s += d)).on("end", () => {
+        try {
+          const j = JSON.parse(s);
+          process.exit(j && j.status === "ok" && j.service === "narrative-health-dashboard" ? 0 : 1);
+        } catch { process.exit(1); }
+      });'; then
+    die "FastAPI probe nhận body không đúng FastAPI tại $FASTAPI_HEALTH_URL (cần status=ok, service=narrative-health-dashboard — kiểm tra URL có đi nhầm Next/Nginx không) — deploy KHÔNG thành công"
+  fi
+  ok "FastAPI probe OK"
 fi
 
 # ─── Persist state ──────────────────────────────────────────────────────────

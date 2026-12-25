@@ -18,15 +18,82 @@ pm2 restart narrative-health
 (đã từng xảy ra với `0044_unique_coins_watchlist_public.sql`).
 
 Trên VPS nên dùng `bash scripts/deploy.sh` thay cho chuỗi lệnh trên. Script chạy
-migration ở mọi lần deploy. Khi có code mới (pull, hoặc `HEAD` khác lần deploy
+migration ở mọi lần deploy. Khi có code mới (fast-forward, hoặc `HEAD` khác lần deploy
 trước) script luôn build lại và restart cả hai tiến trình pm2.
+
+### NH-02 — CI gate và quy trình deploy
+
+Tài liệu thiết kế: `docs/NH-02_DEPLOYMENT_GOVERNANCE_AUDIT.md`.
+
+- **Điều kiện Git (fail-closed):** phải đang ở branch `main`, working tree sạch
+  (không sửa/stage/untracked gì; script **không** tự restore file, kể cả
+  `next-env.d.ts` — file này đang bị ignore nên không gây dirty), không có
+  merge/rebase/cherry-pick/bisect dang dở, không có commit local chưa push,
+  `HEAD` phải là tổ tiên của `origin/main`. Sai điều kiện nào → dừng, `exit 1`.
+- **CI gate đúng SHA:** script fetch `origin/main`, lấy `TARGET` = SHA mới nhất,
+  rồi gọi `npx tsx scripts/deploy/ci-gate.ts --sha "$TARGET"`.
+  Gate cho phép **chỉ khi** run mới nhất của workflow `CI` (`name == "CI"` **và**
+  `path == ".github/workflows/ci.yml"`) có `head_sha == TARGET`,
+  `status=completed`, `conclusion=success`, và **đủ 6 job** (`TypeScript`,
+  `ESLint`, `Env drift`, `Python backend`, `Jest`, `Integration`) đều `success`.
+  Không có run, đang chạy, fail, cancelled, skipped, thiếu job, API lỗi/timeout/
+  hết quota → chặn. Gate ghi snapshot `.deploy-state/ci-gate-last.json`. Mã thoát:
+  `0` cho phép; `1` CI chưa xanh/API lỗi (snapshot `allow=false` đã ghi — chỉ trường
+  hợp này `--force-ci` bỏ qua được); `2` lỗi kỹ thuật hoặc không ghi được snapshot —
+  dừng deploy, `--force-ci` không bỏ qua được.
+  Kết quả của commit khác, workflow khác hoặc run cũ hơn không được dùng thay thế.
+- **Không deploy SHA cũ:** sau khi gate cho phép, script `git merge --ff-only `
+  đúng `TARGET` rồi kiểm lại `HEAD == TARGET`. Không có tham số chọn SHA khác.
+  Rollback là quy trình thủ công riêng (xem mục 1.3).
+- **Đổi tên job trong `ci.yml`:** phải cập nhật `REQUIRED_CI_JOBS` trong
+  `scripts/deploy/ci-gate.ts`, nếu không gate sẽ chặn mọi deploy (cố ý).
+- **`--force`:** giữ nghĩa cũ (bỏ marker, làm lại mọi bước). **Không** bypass CI gate.
+- **`--force-ci`:** bỏ qua CI gate cho SHA mới nhất của `origin/main`. Bắt buộc:
+  - `NH_DEPLOY_FORCE_REASON` (≥ 10 ký tự, sau khi bỏ khoảng trắng)
+  - `NH_DEPLOY_FORCE_BY` (người phê duyệt khai báo)
+  Trước khi ghi log, script kiểm snapshot: tồn tại, parse được, `sha == TARGET`,
+  `allow === false`, `reason` khác rỗng; sai thì dừng deploy.
+  Mỗi lần dùng ghi 1 dòng JSON vào `.deploy-state/force-overrides.log`: thời gian,
+  `target_sha`, branch, `ci_state` (snapshot gate), `os_user` (user OS thật trên VPS),
+  `ssh_client`, `declared_approver`, `reason`. `declared_approver` là tự khai;
+  bằng chứng thật là `os_user` + `ssh_client` (ai đã chạy lệnh).
+  Ví dụ: `NH_DEPLOY_FORCE_REASON="CI runner down, da kiem tra thu cong" NH_DEPLOY_FORCE_BY="admin" bash scripts/deploy.sh --force-ci`.
+  `--force-ci` không bỏ qua điều kiện Git, migration, build, restart hay smoke.
+- **Dừng khi lỗi:** migration fail → `exit 1` trước build (không tự rollback DB);
+  build fail → giữ `.next` cũ, `exit 1`; pm2 restart fail → `exit 1` (ghi
+  `pending-restarts` để lần sau thử lại; log ghi rõ service nào đã restart
+  `restart=yes/no` và `status=ok/FAILED` — khi chỉ một service restart được, hai
+  service có thể đang chạy hai phiên bản khác nhau, xem mục 1.3); smoke/probe fail → `exit 1`.
+  Marker `last-deploy.env` chỉ ghi khi mọi bước thành công.
+- **Smoke tự động:** chỉ chạy khi lần deploy **có restart pm2** (Next hoặc FastAPI)
+  hoặc khi `--force`. Chạy `scripts/deploy/smoke-admin.sh` bọc `timeout`
+  (`SMOKE_TIMEOUT_SECONDS`, mặc định 30s), output ghi `.deploy-state/last-smoke.log`.
+- **FastAPI probe:** khi FastAPI được restart, script gọi trực tiếp
+  `GET ${FASTAPI_HEALTH_URL:-http://127.0.0.1:8000/api/health}` (`curl --max-time 5`)
+  và chỉ đạt khi body là `{"status":"ok","service":"narrative-health-dashboard"}`
+  (shape riêng của FastAPI; Next `/api/health` trả `{ ok }`). Log: `.deploy-state/last-fastapi-probe.log`.
+  Nếu đặt `FASTAPI_HEALTH_URL` thì phải trỏ thẳng vào FastAPI, không trỏ qua Next/Nginx.
+- **Không tự rollback:** khi migration/restart/smoke fail, code và DB giữ nguyên trạng.
+  Xử lý thủ công theo mục 1.3.
 
 - **Build an toàn:** build vào `.next-build`, kiểm `BUILD_ID`, đổi `.next` cũ
   sang `.next-prev` rồi mới đưa `.next-build` vào `.next`. Build lỗi thì giữ
   nguyên `.next` cũ và thoát `1`. `.next-prev` giữ bản build trước để rollback.
-- **Tự chạy lại sau pull:** nếu `git pull` làm `scripts/deploy.sh` thay đổi,
-  script so hash trước/sau và `exec` bản mới ngay (cờ `DEPLOY_REEXEC=1` chống
-  vòng lặp). Không cần chạy lại thủ công.
+- **Tự chạy lại sau pull:** nếu fast-forward làm `scripts/deploy.sh` thay đổi,
+  script so hash trước/sau và `exec` bản mới ngay (cờ `DEPLOY_REEXEC=1`). Bản mới
+  **chạy lại CI gate** cho `TARGET`; không có biến môi trường nào được coi là bằng
+  chứng đã kiểm tra CI. Chỉ re-exec **một lần**; nếu script lại đổi sau lần re-exec
+  đầu tiên, deploy dừng để chạy lại thủ công.
+
+### 1.3. Rollback (thủ công, có người quyết định)
+
+Deploy script không tự rollback code hay DB. Khi bản mới lỗi sau deploy:
+
+1. Xem log: output deploy, `.deploy-state/last-smoke.log`, `.deploy-state/last-fastapi-probe.log`, `pm2 logs`.
+2. **Kiểm tra tương thích schema trước khi đưa code cũ trở lại.** Migration đã chạy có thể đã xóa/đổi cột (ví dụ 0041, 0048) — code cũ có thể không chạy được. Không có bước tự động nào cho việc này.
+3. Khôi phục code bằng một commit revert mới trên `main` (đi qua CI gate như mọi deploy khác), không dùng `git reset` trên VPS.
+4. Nếu cần phục hồi dữ liệu: dùng backup + `scripts/deploy/restore-drill.sh` theo mục 5; chỉ thao tác trên DB production khi đã có quyết định rõ ràng.
+5. Snapshots `ci-gate-last.json`, `last-smoke.log`, `last-fastapi-probe.log`, `force-overrides.log` nằm trong `.deploy-state/` (gitignored).
 - **Log lỗi RSS:** `src/lib/catalyst/rss.ts` tôn trọng 429/`Retry-After`;
   `sync.ts` gộp lỗi RSS giống nhau trong 60 phút để log không phình.
 
