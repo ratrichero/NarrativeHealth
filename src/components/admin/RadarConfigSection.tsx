@@ -10,6 +10,7 @@ import { Activity, Loader2, RefreshCw, RotateCcw, Save, Send, SlidersHorizontal 
 import { cn } from "@/lib/utils";
 import { RadarBiasReviewCard } from "@/components/admin/RadarBiasReviewCard";
 import { RadarPredictionQualityCard } from "@/components/admin/RadarPredictionQualityCard";
+import { RadarAccuracyConsistencyCard } from "@/components/admin/RadarAccuracyConsistencyCard";
 import { RadarAlertQualityCard } from "@/components/admin/RadarAlertQualityCard";
 
 export interface RadarConfigField {
@@ -596,6 +597,8 @@ export function RadarConfigSection() {
       <RadarBiasReviewCard />
 
       <RadarPredictionQualityCard />
+
+      <RadarAccuracyConsistencyCard />
 
       <RadarAlertQualityCard />
 

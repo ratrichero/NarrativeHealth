@@ -90,6 +90,119 @@ const mockBiasReview = {
   generatedAt: "2026-11-19T00:00:00.000Z",
 };
 
+const mockAccuracyConsistency = {
+  version: "accuracy-consistency-v1",
+  generatedAt: "2026-11-19T00:00:00.000Z",
+  basis: "full",
+  capped: false,
+  truncated: false,
+  warning: null,
+  window: {
+    days: 30,
+    since: "2026-10-20T00:00:00.000Z",
+    until: "2026-11-19T00:00:00.000Z",
+    rowsTotal: 120,
+    rowsScanned: 120,
+    capped: false,
+    boundaryRows: 2,
+    basis: "full",
+  },
+  definitions: {
+    directionalRule: "",
+    populationRule: "",
+    lateThresholdsHours: [1, 6, 24],
+    candleAlignmentNote: "",
+    latencyRule: "",
+    overdueRule: "",
+    episodeRule: "",
+    boundaryRule: "",
+    referenceRule: "",
+  },
+  directional: {
+    byHorizonBias: [
+      {
+        horizon: "1h",
+        key: "continuation",
+        nWithClose: 100,
+        nDirectional: 90,
+        wins: 50,
+        winRatePct: 55.56,
+        avgReturnPct: 1.2,
+        avgRelativePct: 0.4,
+        avgMfePct: 2.1,
+        avgMaePct: -1.1,
+      },
+    ],
+    byHorizonSide: [],
+    byHorizonRegime: [],
+    byHorizonEngine: [],
+  },
+  latency: {
+    recordedUnverified: [
+      {
+        horizon: "1h",
+        n: 90,
+        minSeconds: 3600,
+        medianSeconds: 3700,
+        p95Seconds: 4000,
+        maxSeconds: 4200,
+        negativeCount: 0,
+        excessMinSeconds: 0,
+        excessMedianSeconds: 100,
+        excessP95Seconds: 400,
+        excessMaxSeconds: 600,
+        lateCounts: [
+          { thresholdHours: 1, excessSeconds: 3600, count: 0 },
+          { thresholdHours: 6, excessSeconds: 21600, count: 0 },
+          { thresholdHours: 24, excessSeconds: 86400, count: 0 },
+        ],
+      },
+    ],
+    incomplete: [{ horizon: "1h", n: 2, medianSeconds: 3600, p95Seconds: 3700, maxSeconds: 3800 }],
+    overduePending: [
+      { horizon: "1h", hours: 1, n: 1, medianOverdueSeconds: 600, p95OverdueSeconds: 600, maxOverdueSeconds: 600 },
+    ],
+    topLateSymbols: [{ symbol: "BTC", horizon: "1h", n: 4, medianLatencySeconds: 3800, medianExcessSeconds: 200 }],
+    recordingActivityByDay: [
+      {
+        day: "2026-11-18",
+        outcomesRecorded: 10,
+        firstComputed: "2026-11-18T00:00:00.000Z",
+        lastComputed: "2026-11-18T01:00:00.000Z",
+      },
+    ],
+  },
+  pseudoReplication: {
+    snapshots: 120,
+    episodesByG: [
+      {
+        gapHours: 1,
+        snapshotsInWindow: 120,
+        episodesTouchingWindow: 40,
+        episodesStartedInWindow: 35,
+        episodesStartedBeforeWindow: 5,
+        episodeToSnapshotRatio: 0.3333,
+      },
+    ],
+    dominantStreams: [{ symbol: "BTC", side: "gainer", n: 20, sharePct: 16.67 }],
+    gapDistribution: {
+      n: 118,
+      minSeconds: 60,
+      medianSeconds: 1800,
+      p95Seconds: 3600,
+      maxSeconds: 7200,
+      boundaryRowsUsed: 2,
+      buckets: [{ key: "lt-30m", label: "< 30 phút", minSeconds: 0, maxSeconds: 1800, count: 5 }],
+    },
+  },
+  directionalVsEntryAware: {
+    directionalSummary: [{ horizon: "1h", nWithClose: 100, nDirectional: 90, wins: 50 }],
+    entryAwareReference: { path: "/api/track-record", note: "tham chiếu" },
+    populationNote: "hai nguồn khác population",
+  },
+  limitations: ["giới hạn"],
+};
+
 const mockPredictionQuality = {
   version: "prediction-quality-v1",
   generatedAt: "2026-11-19T00:00:00.000Z",
@@ -173,7 +286,9 @@ jest.mock("@tanstack/react-query", () => ({
         ? { data: mockBiasReview, isLoading: false, error: null, isFetching: false, refetch: jest.fn() }
         : queryKey[1] === "radar-prediction-quality"
           ? { data: mockPredictionQuality, isLoading: false, error: null, isFetching: false, refetch: jest.fn() }
-          : { data: mockPayload, isLoading: false, error: null },
+          : queryKey[1] === "radar-accuracy-consistency"
+            ? { data: mockAccuracyConsistency, isLoading: false, error: null, isFetching: false, refetch: jest.fn() }
+            : { data: mockPayload, isLoading: false, error: null },
 }));
 
 describe("RadarConfigSection", () => {
