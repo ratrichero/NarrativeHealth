@@ -33,7 +33,7 @@ import { generateCoinSnapshot } from "../coin-snapshot";
 import { generateNarrativeSnapshot } from "../narrative-snapshot";
 import { createSnapshotIdentity, snapshotIdentityKey } from "../identity";
 import { assembleCoinProvenance } from "../provenance";
-import { SNAPSHOT_NEUTRAL_SCORE, SNAPSHOT_V1_VERSION } from "../types";
+import { SNAPSHOT_NEUTRAL_SCORE, SNAPSHOT_V1_VERSION, toP6FeatureVersionId } from "../types";
 import type {
   CoinSnapshotInput,
   NarrativeSnapshotInput,
@@ -63,7 +63,7 @@ function makeCoinInput(overrides: Partial<CoinSnapshotInput> = {}): CoinSnapshot
     data_completeness: 95,
     // C-1: feature_record_id wired for provenance
     feature_record_id: 101,
-    feature_version_id: 42,
+    p6_feature_version_id: toP6FeatureVersionId(42),
     feature_algorithm_version: "p6-feature-v1",
     feature_parameter_version: "default-v1",
     feature_schema_version: "v1",
@@ -502,7 +502,7 @@ describe("P6-03E C-1: Provenance feature_record_id", () => {
   });
 
   it("provenance preserves feature_p6_version_id alongside feature_id", () => {
-    const input = makeCoinInput({ feature_record_id: 101, feature_version_id: 42 });
+    const input = makeCoinInput({ feature_record_id: 101, p6_feature_version_id: toP6FeatureVersionId(42) });
     const windowEnd = new Date(TEST_CALC_TIME);
     windowEnd.setHours(0, 0, 0, 0);
 
@@ -572,7 +572,7 @@ describe("P6-03E C-2: Persistence Integration", () => {
   });
 
   it("provenance round-trip: feature_id survives through generation", () => {
-    const input = makeCoinInput({ feature_record_id: 999, feature_version_id: 7 });
+    const input = makeCoinInput({ feature_record_id: 999, p6_feature_version_id: toP6FeatureVersionId(7) });
     const result = generateCoinSnapshot(input, TEST_VERSION, TEST_CALC_TIME);
 
     // Verify feature_id in provenance
@@ -650,6 +650,59 @@ describe("P6-03E: Freshness Independence", () => {
 
     // Health score is pass-through — same input score = same output regardless of freshness
     expect(r1.health_score).toBe(r2.health_score);
+  });
+});
+
+// ─── NH-04C.2: FEATURE LINEAGE ID BOUNDARY ────────────────────────
+
+describe("NH-04C.2 Feature lineage ID boundary", () => {
+  it("legacy id 1 and P6 id 1 with same number: output and provenance stay null", () => {
+    // Production has feature_versions.id = 1 and p6_feature_versions.id = 1.
+    const legacyFeatureVersionsId = 1;
+    const input = makeCoinInput({
+      feature_record_id: 501,
+      p6_feature_version_id: null,
+    });
+    expect(legacyFeatureVersionsId).toBe(1);
+    expect(input.p6_feature_version_id).toBeNull();
+
+    const result = generateCoinSnapshot(input, TEST_VERSION, TEST_CALC_TIME);
+    expect(result.p6_feature_version_id).toBeNull();
+    expect(result.provenance.input_features[0].feature_p6_version_id).toBeNull();
+  });
+
+  it("legacy id 7 with no matching P6 version stays null in output and provenance", () => {
+    const legacyFeatureVersionsId = 7;
+    const input = makeCoinInput({ p6_feature_version_id: null });
+    expect(legacyFeatureVersionsId).not.toBe(1);
+
+    const result = generateCoinSnapshot(input, TEST_VERSION, TEST_CALC_TIME);
+    expect(result.p6_feature_version_id).toBeNull();
+    expect(result.provenance.input_features[0].feature_p6_version_id).toBeNull();
+  });
+
+  it("accepts a valid P6 feature version id from an explicit P6 source", () => {
+    const p6Id = toP6FeatureVersionId(1);
+    const input = makeCoinInput({ p6_feature_version_id: p6Id });
+    const result = generateCoinSnapshot(input, TEST_VERSION, TEST_CALC_TIME);
+    expect(result.p6_feature_version_id).toBe(1);
+    expect(result.provenance.input_features[0].feature_p6_version_id).toBe(1);
+  });
+
+  it("rejects non-positive and non-integer P6 feature version ids", () => {
+    expect(() => toP6FeatureVersionId(0)).toThrow();
+    expect(() => toP6FeatureVersionId(-1)).toThrow();
+    expect(() => toP6FeatureVersionId(1.5)).toThrow();
+  });
+
+  it("does not allow a plain legacy number as p6_feature_version_id (type boundary)", () => {
+    const legacyFeatureVersionsId = 1;
+    const input: CoinSnapshotInput = {
+      ...makeCoinInput(),
+      // @ts-expect-error legacy feature_versions.id (plain number) must not be assignable to P6FeatureVersionId
+      p6_feature_version_id: legacyFeatureVersionsId,
+    };
+    expect(input.p6_feature_version_id).toBe(1);
   });
 });
 

@@ -712,7 +712,6 @@ export async function POST(
           derivativeScore: features.derivativeScore,
           confidenceScore: features.confidenceScore,
           dataCompleteness: features.dataCompleteness,
-          versionId: features.versionId,
         })
         .from(features)
         .where(and(eq(features.coinId, coin.id), eq(features.date, today)))
@@ -742,7 +741,10 @@ export async function POST(
             confidence_score: coinFeature.confidenceScore,
             data_completeness: coinFeature.dataCompleteness,
             feature_record_id: coinFeature.id,
-            feature_version_id: coinFeature.versionId,
+            // NH-04C.2: never pass features.versionId (legacy feature_versions.id)
+            // into the P6 feature version field. Native P6-02 is not active, so
+            // P6 lineage stays explicitly null — no legacy-to-P6 ID conversion.
+            p6_feature_version_id: null,
             feature_algorithm_version: SNAPSHOT_V1_VERSION.algorithm_version,
             feature_parameter_version: SNAPSHOT_V1_VERSION.parameter_version,
             feature_schema_version: SNAPSHOT_V1_VERSION.schema_version,

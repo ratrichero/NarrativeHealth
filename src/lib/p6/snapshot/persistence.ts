@@ -15,6 +15,7 @@ import { db } from "@/db";
 import { p6Snapshots } from "@/db/schema";
 import type {
   SnapshotVersionTuple,
+  P6FeatureVersionId,
   SnapshotStatus,
   SnapshotProvenance,
   NarrativeSnapshotProvenance,
@@ -39,7 +40,7 @@ export interface PersistCoinSnapshotInput {
     readonly available: boolean;
   }>;
   readonly snapshotVersion: SnapshotVersionTuple;
-  readonly featureVersionId: number | null;
+  readonly p6FeatureVersionId: P6FeatureVersionId | null;
   readonly qualityMetadata: Record<string, unknown> | null;
   readonly freshnessMetadata: Record<string, unknown> | null;
   readonly provenance: SnapshotProvenance;
@@ -117,7 +118,7 @@ export async function persistCoinSnapshot(
         snapshotParameterVersion: input.snapshotVersion.parameter_version,
         snapshotSchemaVersion: input.snapshotVersion.schema_version,
         snapshotConfigHash: input.snapshotVersion.config_hash,
-        featureVersionId: input.featureVersionId,
+        featureVersionId: input.p6FeatureVersionId,
         healthDimensions: input.healthDimensions,
         qualityMetadata: input.qualityMetadata,
         freshnessMetadata: input.freshnessMetadata,

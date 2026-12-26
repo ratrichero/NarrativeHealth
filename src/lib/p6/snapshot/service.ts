@@ -78,7 +78,7 @@ export async function runSnapshotGeneration(
       dataCompleteness: coinOutput.data_completeness,
       healthDimensions: coinOutput.health_dimensions,
       snapshotVersion: coinOutput.snapshot_version,
-      featureVersionId: coinInput.feature_version_id,
+      p6FeatureVersionId: coinInput.p6_feature_version_id,
       qualityMetadata: coinInput.quality_metadata,
       freshnessMetadata: coinInput.freshness_metadata,
       provenance: coinOutput.provenance,

@@ -33,7 +33,7 @@ export function assembleCoinProvenance(
         feature_id: input.feature_record_id ?? null,
         feature_name: "HEALTH",
         feature_score: input.health_score,
-        feature_p6_version_id: input.feature_version_id,
+        feature_p6_version_id: input.p6_feature_version_id,
         feature_calculated_at: null,
       },
     ],

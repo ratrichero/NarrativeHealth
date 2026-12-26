@@ -52,9 +52,10 @@ export function buildCoinSnapshotInputs(
       confidence_score: feature.confidenceScore ?? null,
       data_completeness: feature.dataCompleteness ?? null,
       feature_record_id: feature.id,
-      // feature_version_id references p6_feature_versions, not feature_versions
-      // p6_feature_versions may be empty; pass null to avoid FK violation (23503)
-      feature_version_id: null,
+      // NH-04C.2: p6_feature_version_id is p6_feature_versions.id only.
+      // Native P6 feature engine is not active; legacy feature row versionId
+      // (feature_versions.id) must never be copied here, even when IDs match.
+      p6_feature_version_id: null,
       feature_algorithm_version: version.algorithm_version,
       feature_parameter_version: version.parameter_version,
       feature_schema_version: version.schema_version,

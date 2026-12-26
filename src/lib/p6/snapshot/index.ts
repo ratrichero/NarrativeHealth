@@ -10,6 +10,7 @@ export type {
   SnapshotStatus,
   SnapshotTimeframe,
   SnapshotVersionTuple,
+  P6FeatureVersionId,
   SnapshotIdentity,
   CoinSnapshotInput,
   CoinSnapshotOutput,
@@ -20,7 +21,11 @@ export type {
   NarrativeSnapshotProvenance,
 } from "./types";
 
-export { SNAPSHOT_NEUTRAL_SCORE, SNAPSHOT_V1_VERSION } from "./types";
+export {
+  SNAPSHOT_NEUTRAL_SCORE,
+  SNAPSHOT_V1_VERSION,
+  toP6FeatureVersionId,
+} from "./types";
 
 export { createSnapshotIdentity, snapshotIdentityKey } from "./identity";
 

@@ -72,7 +72,7 @@ export function generateCoinSnapshot(
     quality_metadata: input.quality_metadata,
     freshness_metadata: input.freshness_metadata,
     snapshot_version: snapshotVersion,
-    feature_version_id: input.feature_version_id,
+    p6_feature_version_id: input.p6_feature_version_id,
     feature_version_tuple: {
       algorithm_version: input.feature_algorithm_version,
       parameter_version: input.feature_parameter_version,

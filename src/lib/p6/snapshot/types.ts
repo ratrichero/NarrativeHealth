@@ -19,6 +19,23 @@ export interface SnapshotVersionTuple {
   config_hash: string;
 }
 
+// ─── P6 FEATURE VERSION ID (NH-04C.2) ───────────────────────────────
+// Branded ID for p6_feature_versions.id only.
+// Never assign features.version_id (legacy feature_versions.id) to this type.
+// Production has feature_versions.id = p6_feature_versions.id = 1, so a plain
+// number cannot show which table the ID came from.
+
+export type P6FeatureVersionId = number & {
+  readonly __p6FeatureVersionId: "p6_feature_versions.id";
+};
+
+export function toP6FeatureVersionId(value: number): P6FeatureVersionId {
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new Error(`Invalid P6 feature version id: ${value}`);
+  }
+  return value as P6FeatureVersionId;
+}
+
 // ─── SNAPSHOT IDENTITY (PD-03B-03, PD-03B-07, IS-03, IS-04, IS-28) ─
 
 export interface SnapshotIdentity {
@@ -43,8 +60,8 @@ export interface CoinSnapshotInput {
   data_completeness: number | null;
   // Feature record identity (C-1: provenance feature_id fix)
   feature_record_id: number | null; // FK to features table row
-  // Feature version
-  feature_version_id: number | null;
+  // P6 feature version (p6_feature_versions.id only — never legacy feature_versions.id)
+  p6_feature_version_id: P6FeatureVersionId | null;
   feature_algorithm_version: string;
   feature_parameter_version: string;
   feature_schema_version: string;
@@ -91,7 +108,7 @@ export interface CoinSnapshotOutput {
   quality_metadata: Record<string, unknown> | null;
   freshness_metadata: Record<string, unknown> | null;
   snapshot_version: SnapshotVersionTuple;
-  feature_version_id: number | null;
+  p6_feature_version_id: P6FeatureVersionId | null;
   feature_version_tuple: {
     algorithm_version: string;
     parameter_version: string;
@@ -130,7 +147,7 @@ export interface SnapshotProvenance {
     feature_id: number | null;
     feature_name: string;
     feature_score: number;
-    feature_p6_version_id: number | null;
+    feature_p6_version_id: P6FeatureVersionId | null;
     feature_calculated_at: Date | null;
   }[];
   input_observations_count: number;

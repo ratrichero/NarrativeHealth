@@ -57,7 +57,7 @@ describe("buildCoinSnapshotInputs", () => {
         confidence_score: 0.9,
         data_completeness: 1,
         feature_record_id: 501,
-        feature_version_id: null,
+        p6_feature_version_id: null,
         feature_algorithm_version: "p6-snapshot-v1",
         feature_parameter_version: "default-v1",
         feature_schema_version: "v1",
@@ -87,5 +87,48 @@ describe("buildCoinSnapshotInputs", () => {
       version
     );
     expect(input.health_score).toBe(SNAPSHOT_NEUTRAL_SCORE);
+  });
+
+  it("không copy legacy versionId = 1 vào p6_feature_version_id dù P6 id 1 tồn tại", () => {
+    const [input] = buildCoinSnapshotInputs(
+      [
+        {
+          coinId: 36,
+          id: 501,
+          trendScore: 80,
+          volumeScore: 70,
+          momentumScore: 60,
+          derivativeScore: 60,
+          confidenceScore: 0.9,
+          dataCompleteness: 1,
+          versionId: 1,
+        },
+      ],
+      version
+    );
+
+    expect(input.p6_feature_version_id).toBeNull();
+    expect(input.feature_record_id).toBe(501);
+  });
+
+  it("legacy versionId khác null, không có P6 version tương ứng, vẫn để null", () => {
+    const [input] = buildCoinSnapshotInputs(
+      [
+        {
+          coinId: 36,
+          id: 501,
+          trendScore: 80,
+          volumeScore: 70,
+          momentumScore: 60,
+          derivativeScore: 60,
+          confidenceScore: 0.9,
+          dataCompleteness: 1,
+          versionId: 7,
+        },
+      ],
+      version
+    );
+
+    expect(input.p6_feature_version_id).toBeNull();
   });
 });
