@@ -109,7 +109,8 @@ boundary_uncapped AS (
   SELECT DISTINCT ON (l.symbol, l.side)
          l.id, l.logged_at, l.symbol, l.side, l.bias, l.regime, l.engine_version,
          l.score, l.entry_quality, l.composite
-  FROM radar_bias_log l, params p
+  FROM radar_bias_log l
+  CROSS JOIN params p
   JOIN selected_streams s ON s.symbol = l.symbol AND s.side = l.side
   WHERE l.logged_at < p.since
   ORDER BY l.symbol, l.side, l.logged_at DESC, l.id DESC
@@ -561,5 +562,6 @@ ORDER BY o.horizon;
 15. **HIGH-02 (vòng cuối):** Viết lại selected-set thành CTE hợp lệ. Boundary chọn riêng từng `(symbol, side)`: khi capped lấy row ngay trước `first_selected` của stream; khi không capped lấy row gần nhất trước `:since`; so sánh tuple `(logged_at, id)`. `selected_log_rows` có cờ `in_window`. Mọi SQL directional, latency, dominant stream, gap, episode và recording activity đều tham chiếu `selected_log_rows`; snapshot chỉ tính `in_window = true`. Bổ sung xử lý selected rỗng.
 16. **HIGH-01 (vòng cuối):** Chốt API **reference-only** cho entry-aware. Endpoint chỉ trả directional summary + `entryAwareReference` (tham chiếu track record hiện có) + population note. Không thêm query/read model mới cho track record. §6.3, §6.5, §7.1, §7.2 nhất quán.
 17. **MEDIUM (câu hỏi):** §5.1 bỏ cách gọi episode count là “effective sample size”. §4.1 bỏ câu hỏi suy luận scheduler downtime từ `computed_at`. §6.2 bỏ câu hỏi so sánh directional win cao cạnh entry-aware win thấp.
+18. **HIGH-02 (sửa cú pháp):** `boundary_uncapped` đổi `FROM radar_bias_log l, params p JOIN selected_streams s ...` thành `FROM radar_bias_log l CROSS JOIN params p JOIN selected_streams s ...` để alias `l` nằm trong phạm vi JOIN trong PostgreSQL.
 
 Không sửa source code, schema, migration, DB, scoring, outcome formula, alert, backtest hoặc middleware. Không implement, không deploy.
