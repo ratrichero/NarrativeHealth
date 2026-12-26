@@ -4787,3 +4787,28 @@ Postgres) nên các query `radar_bias_log`/`bias_outcome` vẫn cần chạy tr�
 - **Giới hạn dữ liệu horizon (Phương án A):** `backtest_horizon_results` hiện
   chỉ có 7d/14d trên 46 pick (92 row); horizon 30d/60d chưa có row. Không suy
   diễn horizon trống là kết quả 0; backfill/lifecycle là task riêng.
+
+## NH-04A / NH-04B — P6 Activation Verification & Refresh Contract (2026-12-26)
+
+- **NH-04A (read-only, accepted):** xác minh kích hoạt P6 trên production. P6
+  downstream (P6-01 quality, P6-03 snapshot, P6-04/05/06) **đang chạy**. P6-02
+  native feature engine (`src/lib/p6/feature/*`) **chưa được kích hoạt**: không
+  có caller production; `features.p6_provenance` và `features.p6_quality_metadata`
+  = 0 row. Production dùng legacy `runFeatureEngine` trong `coin-processor` và
+  ghi `features.p6_version_id` (p6-feature-v2).
+- **NH-04B (docs-only, không đổi logic runtime):**
+  - Thêm `docs/P6_Upgrade/P6-REFRESH_CONTRACT.md`: contract as-implemented của
+    `/api/refresh`, `/api/refresh/coin/[id]`, `/api/refresh/narrative/[id]` (thứ
+    tự bước, P6 step nào có/không, DB ghi gì, xử lý lỗi, dấu vết production).
+  - `P6-FINAL_BASELINE_FREEZE_AND_HANDOFF.md`: thêm ghi chú trạng thái kích
+    hoạt production; sửa dòng "P6 integration COMPLETE" thành rõ P6-01/03/04/05/06
+    active còn P6-02 native engine NOT ACTIVATED; thêm ghi chú đính chính mục
+    legacy panels (P3/P4/P5 panel đang được mount lại qua `PhaseWorkflow` từ
+    commit `a343fc1`, xem `P5-PROD-07`).
+  - `P6-02F_DERIVED_FEATURE_FREEZE_AUDIT.md`: thêm ghi chú chưa kích hoạt
+    production; ghi rõ mục 7.2 provenance persistence mới chỉ qua test.
+  - `README.md`: thêm trạng thái kích hoạt production của P6 và link contract.
+- **Không thay đổi:** không nối native P6-02 engine; không refactor ba route
+  refresh; không tối ưu downstream pipeline; không sửa code/migration/DB.
+- **Việc mở:** NH-04C (FK `feature_version_id` sai nguồn ở refresh coin),
+  NH-04D (audit phạm vi downstream CURRENT + scheduler duration trước khi tối ưu).

@@ -415,6 +415,12 @@ detail. Sau baseline là các đợt hardening `P6-PROD-*`, `P6-SEMANTIC-*`, `P6
 `docs/P6_Upgrade/P6_CURRENT_STATE_ASSESSMENT.md` có mốc 2026-08-26 (trước P6-02) nên chỉ dùng
 làm lịch sử; trạng thái việc còn treo đọc ở `docs/OPEN-WORK-REGISTER.md`.
 
+Trạng thái kích hoạt production (xác minh 2026-12-26, NH-04A/NH-04B): P6 downstream
+(P6-01/03/04/05/06) đang chạy; **P6-02 native feature engine chưa được kích hoạt** — production vẫn
+dùng legacy `runFeatureEngine` và ghi `features.p6_version_id`. Contract của ba đường refresh
+(`/api/refresh`, `/api/refresh/coin/[id]`, `/api/refresh/narrative/[id]`) ghi ở
+`docs/P6_Upgrade/P6-REFRESH_CONTRACT.md`.
+
 P4-P5 invariants are protected through the P4-P5 handoff contract.
 
 Reference: `docs/P6_Upgrade/P6_MASTER_SPECIFICATION.md`.

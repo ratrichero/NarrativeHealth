@@ -15,6 +15,17 @@ All nine phases (P6-01 through P6-09) are individually frozen. Each phase has pa
 
 **P6 BASELINE IS FROZEN.**
 
+> **Post-freeze production activation note (2026-12-26, NH-04A/NH-04B — docs-only correction).**
+> The P6 pipeline is active in production for P6-01 (observation quality), P6-03 (intelligence snapshot),
+> P6-04 (regime), P6-05 (warnings) and P6-06 (aggregation). However, **the P6-02 native feature engine
+> (`src/lib/p6/feature/*`: `runP6FeatureEngine` / `persistP6Feature`) is NOT activated in production**.
+> Production refresh computes features with the legacy engine `runFeatureEngine` (`src/lib/features/engine.ts`)
+> inside `src/lib/p6/refresh/coin-processor.ts` and writes the `features` row with `p6_version_id` only;
+> `features.p6_provenance` and `features.p6_quality_metadata` (written only by `persistP6Feature`) have
+> 0 rows in production as of 2026-12-26. Freeze status and frozen semantics below are unchanged; this note
+> corrects the activation/status description. See `docs/P6_Upgrade/P6-REFRESH_CONTRACT.md` for the
+> as-implemented refresh contracts and `docs/Upgrade.md` (NH-04B) for the document change record.
+
 ---
 
 ## 2. Final P6 Status
@@ -65,6 +76,7 @@ HEAD of `origin/main` at freeze time.
 | Invariants | DF-01…DF-16 |
 | Total Invariants | 16 PASS |
 | Frozen Scope | Feature vocabulary (6 features), health decomposition, quality gating, freshness independence, deterministic output |
+| Production activation (2026-12-26) | **NOT ACTIVATED (native engine).** Production feature rows come from legacy `runFeatureEngine` + `features.p6_version_id`; native `runP6FeatureEngine`/`persistP6Feature` has no production caller. See post-freeze note at top. |
 
 ### P6-03 Intelligence Snapshot
 
@@ -212,7 +224,10 @@ P6-08 Historical Intelligence        [derive-on-read, 7d/30d/baseline, membershi
 ```
 /api/refresh
    ↓
-P6-01 → P6-02 → P6-03 (snapshot generation)
+P6-01 → P6-02 (production: legacy runFeatureEngine + features.p6_version_id;
+              native P6-02 engine NOT ACTIVATED)
+   ↓
+P6-03 (snapshot generation from persisted features)
    ↓
 P6-04 → P6-05 → P6-06 (downstream pipeline, sequential, try/catch per entity)
    ↓
@@ -293,7 +308,8 @@ All P6 APIs are GET-only, read-only, `force-dynamic`, with entity validation and
    ↓
 P6-01 observation / quality
    ↓
-P6-02 derived features
+P6-02 derived features — production uses legacy runFeatureEngine + p6_version_id;
+       native P6-02 engine is implemented/frozen but NOT ACTIVATED (2026-12-26)
    ↓
 P6-03 snapshot generation
    ↓
@@ -677,7 +693,9 @@ The baseline freeze is a **release/baseline state**, not a new algorithm version
 |---|---|
 | P6 production architecture | COMPLETE |
 | P6 frozen semantics | COMPLETE |
-| P6 integration (refresh → pipeline → persistence) | COMPLETE |
+| P6 integration (refresh → pipeline → persistence) | COMPLETE for P6-01/03/04/05/06 (active in production, verified 2026-12-26) |
+| P6-02 native feature engine | IMPLEMENTED / FROZEN — **NOT ACTIVATED in production** (no production caller; `p6_provenance`/`p6_quality_metadata` = 0 rows) |
+| P6-02 production feature computation | ACTIVE via legacy `runFeatureEngine` in `coin-processor`, tagged with `features.p6_version_id` |
 | P6 presentation (APIs → UI) | COMPLETE |
 | P6 historical intelligence | COMPLETE |
 | System verification | COMPLETE |
@@ -707,8 +725,13 @@ All nine phases are frozen. The P6 Intelligence Pipeline is complete from observ
 3. **Change discipline:** Any modification to frozen P6 behavior must follow the established change policy (Section 25). No direct edits to frozen contracts, decisions, or invariants.
 
 4. **Legacy cleanup:** Legacy component files (P3IntelligencePanel, P4DecisionSupportPanel, P5ActionDecisionPanel) may be deleted in a future cleanup task if desired. They have zero active production consumers.
+   - **Post-freeze note (doc correction, NH-04B 2026-12-26):** this statement is superseded. Since commit `a343fc1` (2026-09-26) the narrative detail page renders `P3IntelligencePanel`, `P4DecisionSupportPanel`, `P5ActionDecisionPanel` and `P6IntelligencePanel` together through `PhaseWorkflow` (see `P5-PROD-07`). Verify consumers again before any cleanup.
 
 5. **Versioning:** The baseline freeze does not alter algorithm versions. Version changes for future semantic modifications must be recorded in the relevant phase contract.
+
+---
+
+**Post-freeze production activation correction (2026-12-26, NH-04A/NH-04B — docs-only):** P6 downstream (P6-01/03/04/05/06) is active in production. The P6-02 native feature engine is not activated; production uses the legacy feature engine (`runFeatureEngine`) with `features.p6_version_id`. Refresh contracts of the three refresh entry points are recorded in `docs/P6_Upgrade/P6-REFRESH_CONTRACT.md`. Known open items: incorrect `feature_version_id` passed by coin refresh (NH-04C) and downstream scope/duration investigation (NH-04D). No runtime code or semantics changed by this note.
 
 ---
 

@@ -13,6 +13,15 @@ P6-02 establishes the Derived Feature layer — the bridge between P6 canonical 
 
 **Audit Verdict:** `READY FOR PLANNER FREEZE`
 
+> **Post-freeze production status note (2026-12-26, NH-04A/NH-04B — docs-only clarification).**
+> The P6-02 native feature engine and persistence (`src/lib/p6/feature/engine.ts`,
+> `persistence.ts`) are implemented and frozen, but **not activated in production**. Production
+> refresh still computes features with the legacy engine `runFeatureEngine` (`src/lib/features/engine.ts`)
+> via `src/lib/p6/refresh/coin-processor.ts`, and writes the existing `features` row with
+> `p6_version_id` only. As of 2026-12-26 production has 0 rows with non-null `p6_provenance` or
+> `p6_quality_metadata`, confirming that `persistP6Feature` has not run in production. This note
+> records production status only; it does not change the frozen contract, semantics or code.
+
 | Finding Class | Count |
 |---|---|
 | Class A — BLOCKING | 0 |
@@ -257,6 +266,9 @@ Fixed array: `["BINANCE_SPOT", "BINANCE_FUTURES", "COINGECKO"]` — deterministi
 - `p6_provenance` JSONB column stores full `FeatureProvenance` ✅
 - `p6_quality_metadata` JSONB column stores quality/freshness summary ✅
 - Both are additive — legacy `sourceProvenance` untouched ✅
+- **Production status (2026-12-26):** both columns are `NULL` for all production rows (0 rows populated);
+  this persistence path is verified by tests but is not invoked by the production refresh path
+  (production uses the legacy feature engine + `p6_version_id`). See post-freeze note at top.
 
 ### 7.3 Round-Trip Verification
 
@@ -470,6 +482,8 @@ READY FOR PLANNER FREEZE
 ```
 
 All P6-02B→E invariants are satisfied. No Class-A or Class-B findings. Two Class-C non-blocking findings documented. Five Class-D deferred items properly preserved. Regression green across all suites. The P6-02 derived feature layer is internally coherent and ready for Planner freeze decision.
+
+**Production activation status (added 2026-12-26, NH-04B):** `NOT ACTIVATED` in production — native engine not wired to refresh; production P6-02 output comes from legacy `runFeatureEngine` + `features.p6_version_id`.
 
 ---
 
