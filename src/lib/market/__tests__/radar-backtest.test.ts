@@ -64,6 +64,39 @@ describe("radar backtest — chiến lược vs basket vs random", () => {
     expect(Math.abs(a.random!.meanPct - b.random!.meanPct)).toBeLessThan(5);
   });
 
+  it("cùng multiset observation khác thứ tự input → cùng kết quả (kể cả random)", () => {
+    const base: RadarBacktestObservation[] = observations().map((obs, index) => ({
+      ...obs,
+      loggedAtMs: Date.parse(`2026-11-0${obs.day.slice(-1)}T00:00:00Z`) + index * 1000,
+      logId: 1000 + index,
+    }));
+    // Hoán vị cố định khác thứ tự gốc (gcd(7, 20) = 1 → không trùng rank).
+    const permuted = base
+      .map((obs, index) => ({ obs, rank: (index * 7 + 3) % base.length }))
+      .sort((a, b) => a.rank - b.rank)
+      .map((item) => item.obs);
+
+    const original = buildRadarBacktest(base);
+    const reordered = buildRadarBacktest(permuted);
+
+    expect(reordered).toEqual(original);
+    expect(reordered.random).not.toBeNull();
+    expect(reordered.random).toEqual(original.random);
+  });
+
+  it("observation không có khóa thời gian/id vẫn tất định theo tie-break nội dung", () => {
+    const base = observations();
+    const permuted = base
+      .map((obs, index) => ({ obs, rank: (index * 7 + 1) % base.length }))
+      .sort((a, b) => a.rank - b.rank)
+      .map((item) => item.obs);
+    expect(buildRadarBacktest(permuted)).toEqual(buildRadarBacktest(base));
+  });
+
+  it("version là radar-backtest-v2", () => {
+    expect(buildRadarBacktest(observations()).version).toBe("radar-backtest-v2");
+  });
+
   it("dưới ngưỡng mẫu → insufficient, không có random", () => {
     const few = observations().filter((obs) => obs.actionable).slice(0, RADAR_BACKTEST_MIN_PICKS - 1);
     const result = buildRadarBacktest(few);

@@ -14,7 +14,10 @@
 
 import { ratioWithWilson } from "@/lib/stats/wilson";
 
-export const RADAR_BACKTEST_VERSION = "radar-backtest-v1";
+// v2 (NH-03C): tập observation sắp xếp xác định theo (day, logged_at, id) trước
+// khi dựng pool + chạy RNG. random/probBeats có thể khác v1 một lần; không so
+// sánh trực tiếp số liệu v1 và v2 như cùng một phép đo.
+export const RADAR_BACKTEST_VERSION = "radar-backtest-v2";
 export const RADAR_BACKTEST_TRIALS = 1000;
 export const RADAR_BACKTEST_SEED = 20260214;
 /** Dưới ngưỡng này chưa kết luận gì (chỉ báo "chưa đủ mẫu"). */
@@ -28,6 +31,10 @@ export interface RadarBacktestObservation {
   actionable: boolean;
   /** Return đã đổi dấu theo chiều nhãn (%), đo ở horizon đang xét. */
   edgePct: number;
+  /** Khóa thứ tự xác định (read path truyền từ SQL); optional cho test cũ. */
+  loggedAtMs?: number;
+  /** `radar_bias_log.id` — tie-break khi cùng logged_at. */
+  logId?: number;
 }
 
 export interface BaselineDistribution {
@@ -83,6 +90,33 @@ function percentile(sorted: readonly number[], p: number): number {
 
 const round2 = (value: number): number => +value.toFixed(2);
 
+function textCompare(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Thứ tự xác định trước khi dựng pool/RNG: (day, logged_at, id). Observation
+ * không có khóa thời gian/id (test cũ) rơi về tie-break ổn định theo nội dung
+ * để cùng một multiset luôn cho cùng kết quả bất kể thứ tự input.
+ */
+function compareObservations(a: RadarBacktestObservation, b: RadarBacktestObservation): number {
+  const byDay = textCompare(a.day, b.day);
+  if (byDay !== 0) return byDay;
+  const atA = a.loggedAtMs ?? Number.NEGATIVE_INFINITY;
+  const atB = b.loggedAtMs ?? Number.NEGATIVE_INFINITY;
+  if (atA !== atB) return atA - atB;
+  const idA = a.logId ?? Number.NEGATIVE_INFINITY;
+  const idB = b.logId ?? Number.NEGATIVE_INFINITY;
+  if (idA !== idB) return idA - idB;
+  const bySymbol = textCompare(a.symbol, b.symbol);
+  if (bySymbol !== 0) return bySymbol;
+  const byBias = textCompare(a.bias, b.bias);
+  if (byBias !== 0) return byBias;
+  if (a.actionable !== b.actionable) return a.actionable ? -1 : 1;
+  if (a.edgePct !== b.edgePct) return a.edgePct - b.edgePct;
+  return 0;
+}
+
 /**
  * `observations` phải là MỘT horizon. Row thiếu `edgePct` hữu hạn bị bỏ — không
  * coi là 0 (0 là một kết quả, thiếu dữ liệu thì không).
@@ -96,9 +130,10 @@ export function buildRadarBacktest(
     : RADAR_BACKTEST_TRIALS;
   const seed = Number.isFinite(options.seed) ? Math.floor(options.seed as number) : RADAR_BACKTEST_SEED;
 
-  const valid = observations.filter(
-    (obs) => obs && Number.isFinite(obs.edgePct) && typeof obs.day === "string"
-  );
+  const valid = observations
+    .filter((obs) => obs && Number.isFinite(obs.edgePct) && typeof obs.day === "string")
+    .slice()
+    .sort(compareObservations);
   const actionable = valid.filter((obs) => obs.actionable);
   const days = new Set(valid.map((obs) => obs.day)).size;
 
