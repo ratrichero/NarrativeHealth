@@ -1,13 +1,26 @@
 # NH-03C — Backtest Data Integrity: Audit & Design
 
-- Ngày: 2026-12-26
-- Trạng thái: **Audit + design — chờ duyệt phạm vi** (chưa sửa code, chưa deploy)
+- Ngày: 2026-12-26 (cập nhật theo quyết định Architect)
+- Trạng thái: **Phase A APPROVED · Phase B APPROVED WITH REDUCED SCOPE · Phase C NOT APPROVED** — đã cập nhật thiết kế, chuyển sang implementation theo phạm vi dưới đây
 - Tiền đề: NH-03A (`c94cfe9`) và NH-03B (`bdecbd6`) đã CLOSED, VPS verified.
 - Phạm vi audit: các read/write path của backtest Radar (`radar_bias_log` + `radar_bias_outcome`, `/api/admin/radar/backtest`) và backtest/track-record (`top_recommendation_picks`, `backtest_horizon_results`, `/api/admin/backtest/*`, `/api/track-record`).
 - Không nằm trong phạm vi: scoring, bias, công thức outcome (`ledger.ts`/`bias-log.ts`), alert, P3–P6, middleware, schema/migration. Không đổi hành vi settlement (bất biến) nếu chưa được duyệt riêng.
 - Dữ liệu đối chiếu: PostgreSQL production trên VPS, chỉ đọc (SELECT), lúc `2026-12-26T05:38Z`.
 
 ## 0. Cách đọc tài liệu
+
+### 0.1 Quyết định phạm vi đã duyệt (Architect, 2026-12-26)
+
+| Hạng mục | Quyết định |
+| --- | --- |
+| Phase A — Radar backtest read-path | **APPROVED** |
+| Phase B — chuẩn hóa thứ tự + metadata cho health-power, signal-quality, setup-performance, readHorizonStats | **APPROVED WITH REDUCED SCOPE** |
+| Phase C — horizon 30/60, backfill, lifecycle settlement | **NOT APPROVED** — chọn Phương án A: chỉ công bố/ghi nhận dữ liệu hiện có |
+| F-03 Pearson lọc cặp | Tách task riêng, không làm trong NH-03C |
+| F-04 signal-quality fallback giá | Tách task riêng, không làm trong NH-03C |
+| Guard sampling trong `buildRadarBacktest` | Tách task riêng; chỉ sửa nếu có test chứng minh lỗi thực tế |
+| `src/lib/backtest/settlement.ts` | Loại khỏi Phase B/NH-03C |
+| `src/lib/backtest/digest.ts` | Loại khỏi Phase B/NH-03C cho tới khi audit riêng |
 
 - §1 Kết luận audit.
 - §2 Phát hiện chi tiết (mã F-01…F-08), kèm dẫn chứng code và dữ liệu production.
@@ -153,9 +166,9 @@ interface BacktestWindowMeta {
 - Không thêm endpoint mới. Chỉ thêm field (additive) vào payload hiện có.
 - Field cũ giữ nguyên ý nghĩa; nếu giá trị có thể đổi do sửa thứ tự, bump `version` (ví dụ `radar-backtest-v2`) và ghi rõ trong docs/UI (nếu có UI).
 
-### 4.3 Radar backtest (`/api/admin/radar/backtest`)
+### 4.3 Phase A — Radar backtest read-path (`/api/admin/radar/backtest`) — APPROVED
 
-Mục tiêu: giữ **row mới nhất** khi chạm trần, xác định thứ tự tie, công bố cắt dữ liệu.
+Mục tiêu: giữ **row mới nhất** khi chạm trần, xác định thứ tự tie, công bố cắt dữ liệu. Giữ nguyên `MAX_ROWS = 60.000` (không nâng trần).
 
 SQL đề xuất (một selected set dùng chung, không lặp bộ lọc):
 
@@ -189,109 +202,123 @@ ORDER BY s.logged_at ASC, s.id ASC;
 -- capped = rows_total > rows_scanned (rows_scanned = 0 → capped = false)
 ```
 
-- `MAX_ROWS` giữ mặc định 60.000 cho tới khi Architect chốt giá trị khác. Thêm option test-only `maxRows` (tương tự NH-03A/03B) để PGlite test được nhánh cắt.
+- `MAX_ROWS` giữ 60.000 (đã chốt). Thêm option test-only `maxRows` (tương tự NH-03A/03B) để PGlite test nhánh cắt; **không** expose thành query param API.
 - `rowsScanned` lấy từ chính query (hoặc đếm lại selected) để không lệch.
 - `window = { since, until, basis: "newest-first (logged_at DESC, id DESC)", limit: MAX_ROWS, rowsTotal, rowsScanned, capped, oldestSelected, newestSelected }`.
 - Thứ tự trả về `(logged_at ASC, id ASC)` để build deterministic.
-- `buildRadarBacktest`: thêm khóa thứ tự nội bộ (ví dụ `orderKey = `${logged_at.toISOString()}|${id}`` truyền qua observation hoặc sort ngay trong read) và sắp xếp ngày/pool theo khóa đó trước khi chạy RNG. Đơn giản nhất: thêm `loggedAtMs`/`id` (optional) vào `RadarBacktestObservation`, mặc định dùng vị trí nếu thiếu (giữ tương thích test cũ), sort `valid` theo `day`, rồi `loggedAtMs`, rồi `id` trước khi dựng `byDay`/`picksPerDay`. Ghi rõ đây là thay đổi thứ tự có thể làm `random` khác bản cũ → bump `version` và ghi changelog.
-- Nếu chọn giữ nguyên thứ tự cũ cho kết quả không đổi: vẫn phải tie-break SQL và truyền id; khi đó payload deterministic và `random` có thể đổi ở lần gọi đầu sau deploy. Cần Architect chốt hướng.
-- Thêm test PGlite `src/lib/market/__tests__/radar-backtest-read-postgres.test.ts`:
-  - dựng bảng `radar_bias_log` + `radar_bias_outcome`, cap nhỏ (`maxRows=3`), nhiều row mới/cũ và tie `logged_at`; khẳng định giữ **row mới nhất**, tie theo `id DESC`, `rowsTotal/rowsScanned/capped` đúng, window đúng.
-  - dữ liệu dưới trần: `capped=false`, trả đủ; lọc đúng `horizon`, loại `win null`/`close_pct null`; cửa sổ `since…until` loại row ngoài.
-  - hai lần gọi liên tiếp cùng dữ liệu → payload bằng nhau (hoặc `random` bằng nhau).
-- Thêm unit test `buildRadarBacktest` với cùng multiset nhưng thứ tự input khác nhau → cùng kết quả; và test guard sampling (nếu sửa).
+- **Sắp xếp bắt buộc trong `buildRadarBacktest`:** thêm `loggedAtMs`/`logId` (optional) vào `RadarBacktestObservation`; lọc `valid` xong thì sort theo khóa đầy đủ `(day, loggedAtMs, logId)` trước khi dựng `byDay`/`picksPerDay` và chạy RNG. Với observation test cũ không có khóa, dùng tie-break ổn định phụ (symbol, bias, actionable, edgePct) để cùng multiset luôn cho cùng kết quả. Chỉ thêm `ORDER BY` ở SQL mà không sort trong build là **chưa đủ**.
+- **Versioning v1/v2:** bump `RADAR_BACKTEST_VERSION` lên `radar-backtest-v2`. Thay đổi: (a) chọn tập mới nhất theo `(logged_at DESC, id DESC)` khi chạm trần; (b) thứ tự build xác định theo `(day, logged_at, id)`; (c) thêm `window` metadata. `random`/`probBeats`/`alphaVsRandomPct` có thể thay đổi **một lần** so với v1 do thứ tự pool thay đổi. Không được so sánh trực tiếp số liệu v1 và v2 như cùng một phép đo; khi báo cáo phải nêu version. Strategy/basket không đổi cho cùng tập dữ liệu đầy đủ (khi v1 chưa bị cắt); nếu v1 từng bị cắt thì v1/v2 khác population, càng không so sánh trực tiếp. `window` là additive, không phá client cũ; client nên đọc `version` và `window.capped`.
+- **Test bắt buộc:**
+  - PGlite `src/lib/market/__tests__/radar-backtest-read-postgres.test.ts`:
+    - cap nhỏ (`maxRows=3`), nhiều row mới/cũ và tie `logged_at`; khẳng định giữ **row mới nhất**, tie theo `id DESC`, trả về theo `(logged_at ASC, id ASC)`, `rowsTotal/rowsScanned/capped` đúng, `window.oldestSelected/newestSelected` đúng.
+    - dữ liệu dưới trần: `capped=false`, trả đủ; lọc đúng `horizon`, loại `win null`/`close_pct null`; cửa sổ `since…until` loại row ngoài.
+    - hai lần gọi liên tiếp cùng dữ liệu → payload bằng nhau (kể cả `random`).
+  - Unit `src/lib/market/__tests__/radar-backtest.test.ts`: cùng một multiset observation nhưng thứ tự input khác nhau (có `loggedAtMs`/`logId`) → kết quả giống nhau hoàn toàn, kể cả `random`; kiểm `version = radar-backtest-v2`. Không thêm test/sửa guard sampling trong NH-03C.
 
-### 4.4 Các read path backtest khác — cùng convention
+### 4.4 Phase B (thu hẹp) — Chuẩn hóa thứ tự + metadata — APPROVED WITH REDUCED SCOPE
 
-- **health-power** (`src/app/api/admin/backtest/health-power/route.ts`):
-  - `health_scores` query: thêm cận trên `date <= today - minHorizon` (hoặc `until` chốt rõ, giữ đúng comment 14d nếu Architect đồng ý), `ORDER BY date DESC, coin_id ASC` (hoặc khóa ổn định tương ứng), `LIMIT N` + đếm `rowsTotal`/`capped`.
-  - `market_price_daily`: lọc `date >= since AND date <= today`, `ORDER BY coin_id ASC, date ASC`, `LIMIT` + metadata; hiện 29.387 row < 300.000.
-  - Sửa Pearson: với mỗi feature, lọc cặp đồng thời `feature != null && fwd[h] != null` rồi mới gọi `pearson`. Không dùng `pairs.map(get).filter(...)` rời rạc.
-  - Trả `window`/`note` khi `capped` để UI có thể hiển thị (card hiện nằm trong `<details>`; không bắt buộc thêm UI mới trong NH-03C).
-- **signal-quality** (`src/app/api/admin/backtest/signal-quality/route.ts`):
-  - Thêm `ORDER BY` + `limit` metadata như trên; price có cận ngày.
-  - Sửa `closeAt`: truyền ngày gốc `r.date` hoặc bỏ `h` khỏi phép cộng fallback: `t2 = target + k ngày (k=1..3)`; dừng khi `t2 > today`. Thêm unit test cho nhánh thiếu nến target (ví dụ target=2026-01-10 thiếu, 2026-01-11 có → dùng 2026-01-11; không được nhảy tới +h ngày).
-  - Lưu ý: sửa fallback có thể đổi số liệu của các sample trước đây rơi vào fallback; cần ghi rõ và bump version/hiển thị nếu Architect duyệt. Nếu Architect muốn giữ số liệu cũ, tách bug fix ra task riêng; ít nhất NH-03C phải ghi nhận.
-- **setup-performance** (`src/app/api/admin/backtest/setup-performance/route.ts`):
-  - `ORDER BY data_date DESC, id DESC`, giữ `LIMIT 4000` hoặc nâng (chốt sau), trả `window { from: cutoff, rowsTotal, rowsScanned, capped, limit }`. Hiện 160–213 pick nên không đổi số liệu.
-- **track-record horizons** (`src/lib/backtest/track-record-read.ts` `readHorizonStats`):
-  - `ORDER BY horizon_days ASC, pick_id ASC` (hoặc `id`), limit 20.000 + metadata; hiện 92 row nên không đổi số liệu. Không sửa `readTrackRecord` (đã đúng convention).
-- **settlement/status** (`src/lib/backtest/settlement.ts`):
-  - Thêm `ORDER BY data_date ASC, id ASC` cho pending picks; thêm cận ngày `lte(today)` cho price rows và `ORDER BY coin_id, date`; nếu pending vượt 5.000 thì công bố `truncated`/`pendingBeyondLimit` (hiện 21). Không đổi logic chốt/giá trị.
-- **digest** (`src/lib/backtest/digest.ts` L107/L121 `.limit(5000)`): kiểm tra và áp cùng convention nếu thuộc backtest digest; hiện không thấy vấn đề nhưng nên rà khi implement.
+Chỉ làm **nhóm 1: chuẩn hóa thứ tự ổn định và công bố giới hạn/truncation**. Không đổi công thức aggregate, không đổi định nghĩa population, không sửa bug tính toán, không đổi cutoff nghiệp vụ, không thêm UI. `rowsTotal` phải đếm đúng population của query trước `LIMIT` (cùng điều kiện lọc với query chính); `rowsScanned` = số row thực sự đọc.
 
-### 4.5 Tính toàn vẹn `backtest_horizon_results` — đề xuất xử lý (cần quyết định)
+- **health-power** (`src/app/api/admin/backtest/health-power/route.ts`) — APPROVED:
+  - Query `health_scores LEFT JOIN features`: thêm `ORDER BY date DESC, coin_id ASC`, giữ `LIMIT 60000`. **Không** thêm cutoff `today - 14d` và không thêm cận trên ngày trong NH-03C (cần xác minh semantics nghiệp vụ trước; giữ nguyên hành vi hiện tại).
+  - Query `market_price_daily`: thêm `ORDER BY coin_id ASC, date ASC`, giữ `LIMIT 300000`, giữ nguyên tập `inArray(coinId, coinIds)` (không thêm cận ngày trong phase này).
+  - Thêm field additive `limits` vào `data`: `limits.scores { limit, rowsTotal, rowsScanned, capped, basis: "date DESC, coin_id ASC" }`; `limits.prices { limit, rowsTotal, rowsScanned, capped, basis: "coin_id ASC, date ASC" }`. `rowsTotal` lấy bằng `count(*) OVER ()` trên đúng query trước LIMIT (hoặc count query tương đương cùng điều kiện).
+  - Không sửa Pearson (F-03) — tách task riêng.
+- **signal-quality** (`src/app/api/admin/backtest/signal-quality/route.ts`) — APPROVED:
+  - Query `recommendations INNER JOIN health_scores`: thêm `ORDER BY recommendations.date DESC, recommendations.coin_id ASC`, giữ `LIMIT 60000`, giữ nguyên điều kiện `gte(date, since)` (không thêm cận trên).
+  - Query `market_price_daily`: thêm `ORDER BY coin_id ASC, date ASC`, giữ `LIMIT 300000`, giữ nguyên tập `inArray(coinId, coinIds)`.
+  - Thêm `limits.rows { limit, rowsTotal, rowsScanned, capped, basis: "date DESC, coin_id ASC" }` và `limits.prices { limit, rowsTotal, rowsScanned, capped, basis: "coin_id ASC, date ASC" }`.
+  - Không sửa fallback `closeAt` (F-04) — tách task riêng.
+- **setup-performance** (`src/app/api/admin/backtest/setup-performance/route.ts`) — APPROVED:
+  - `ORDER BY data_date DESC, id DESC`, giữ `LIMIT 4000`; thêm `window { from: cutoff, limit: 4000, rowsTotal, rowsScanned, capped, basis: "data_date DESC, id DESC" }`. Population đếm `rowsTotal` = các row `top_recommendation_picks` có `data_date >= cutoff` (trước filter `includeAll`/GENUINE+hasSetup ở JS); `rowsScanned` = số row đọc được; giữ nguyên `totalPicks`/`eligible` như hiện tại.
+- **readHorizonStats** (`src/lib/backtest/track-record-read.ts`) — APPROVED:
+  - Thêm `ORDER BY horizon_days ASC, pick_id ASC`, giữ `LIMIT 20000`; giữ nguyên filter GENUINE+hasSetup+non-crypto và `summarizeHorizons`.
+  - Công bố metadata ở payload additive: `horizonsWindow { limit: 20000, rowsTotal, rowsScanned, capped, basis: "horizon_days ASC, pick_id ASC" }` (giữ nguyên `horizons` array; không đổi `readTrackRecord` window hiện có). `rowsTotal` đếm đúng population horizon rows sau các join/filter trước LIMIT.
 
-Đây là vấn đề dữ liệu (ghi nhận outcome), không chỉ read-path. Đề xuất tách quyết định:
+**Tách task riêng, không làm trong NH-03C:**
 
-- **Phương án A — Chỉ công bố (khuyến nghị cho NH-03C read-only):** thêm coverage metadata vào payload nơi đọc horizon (nếu Architect duyệt) hoặc ghi tài liệu: `horizons` chỉ gồm horizon đã có row; không suy diễn horizon vắng = 0. Không recompute/không backfill. Ghi rõ giới hạn hiện tại: 92 row, 7/14d, 46 pick; 30/60d trống; 90 pick legacy + 3 pick h14 không có row.
-- **Phương án B — Backfill một lần (task riêng, cần duyệt riêng):** dùng nến `market_price_daily` hiện có để tính outcome cho các horizon đã đóng của pick settled nhưng thiếu row, ghi append-only vào `backtest_horizon_results` (idempotent `ON CONFLICT DO NOTHING`), có `run_id`, báo cáo số lượng/không ghi đè row cũ. Đụng cam kết "kết quả đã chốt là bất biến" theo nghĩa bổ sung dữ liệu mới (không sửa row cũ); cần Architect quyết định.
-- **Phương án C — Sửa lifecycle settlement để ghi horizon dài hơn trong tương lai:** khi pick đã settled h=14 nhưng đến hạn 30/60, cần job riêng đọc pick EVALUATED/EXPIRED và ghi row horizon mới (không đổi `top_recommendation_picks`). Đây là thay đổi write-path/settlement, ngoài phạm vi "data integrity read-path"; nếu làm phải thiết kế riêng (advisory lock, idempotent, coverage BT-07).
+| Vấn đề | Lý do tách |
+| --- | --- |
+| F-03 Pearson lọc cặp feature/fwd return | Bug tính toán độc lập, làm thay đổi kết quả correlation; cần thiết kế + test riêng. |
+| F-04 signal-quality fallback giá | Bug có thể làm thay đổi kết quả historical; cần thiết kế + test riêng. |
+| Guard sampling trong `buildRadarBacktest` | Cần test riêng chứng minh lỗi thực tế trước; không sửa trong NH-03C. |
+| `src/lib/backtest/settlement.ts` | Không còn là read-path thuần túy; ORDER BY/cận ngày/truncation có thể làm đổi pick được xử lý hoặc kết quả settlement. Loại khỏi NH-03C. |
+| `src/lib/backtest/digest.ts` | Chưa audit xác nhận cùng phạm vi/tiêu chí test; loại khỏi NH-03C. |
 
-Đề xuất: NH-03C chỉ làm read-path + convention + audit metadata (Phương án A); B/C để task sau khi Architect duyệt. Nếu Architect muốn NH-03C bao gồm B/C, cần mở rộng phạm vi và duyệt riêng.
+### 4.5 Tính toàn vẹn `backtest_horizon_results` — Phase C NOT APPROVED (chọn Phương án A)
 
-## 5. Phạm vi thực thi đề xuất (chờ duyệt)
+- **Quyết định:** chỉ công bố và ghi nhận dữ liệu hiện có trong tài liệu (và `docs/Upgrade.md` khi implement): horizon hiện có là 7d/14d trên 46 pick (92 row, một lần chạy 2026-12-15).
+- **Không** suy diễn horizon 30d/60d trống là kết quả bằng 0; UI/API hiện chỉ liệt kê horizon có row, giữ nguyên.
+- **Không** backfill 90 pick legacy hoặc 3 pick h14 thiếu row; **không** sửa lifecycle settlement để ghi horizon dài hơn.
+- Backfill (Phương án B) và sửa lifecycle (Phương án C) là hai thay đổi write-path khác nhau, cần thiết kế, kiểm chứng và duyệt riêng. Không thực hiện trong NH-03C.
 
-### Phase A — Sửa lỗi trọng tâm (bắt buộc cho NH-03C)
+## 5. Phạm vi thực thi đã duyệt
+
+### Phase A — APPROVED
 
 | File | Thay đổi |
 | --- | --- |
-| `src/lib/market/radar-backtest-read.ts` | CTE `eligible`/`totals`/`selected`; `ORDER BY logged_at DESC, id DESC LIMIT`; trả `window`, `rowsTotal/rowsScanned/capped`; option test-only `maxRows`. |
-| `src/lib/market/radar-backtest.ts` | Sắp xếp input xác định theo `(day, loggedAt, id)` trước khi build; bump version nếu thứ tự thay đổi; giữ công thức hiện có. |
-| `src/lib/market/__tests__/radar-backtest-read-postgres.test.ts` (mới) | PGlite: cap giữ row mới nhất, tie theo id, metadata, cửa sổ, lọc outcome/horizon, tất định. |
-| `src/lib/market/__tests__/radar-backtest.test.ts` | Thêm test thứ tự input / deterministic. |
-| `src/app/api/admin/radar/backtest/route.ts` | Có thể không đổi nếu `readRadarBacktest` trả `window`; test route (auth middleware) nếu chưa có. |
+| `src/lib/market/radar-backtest-read.ts` | CTE `eligible`/`totals`/`selected`; chọn `ORDER BY logged_at DESC, id DESC LIMIT 60000`; trả theo `(logged_at ASC, id ASC)`; thêm `window { since, until, basis, limit, rowsTotal, rowsScanned, capped, oldestSelected, newestSelected }`; option test-only `maxRows` (không expose API). |
+| `src/lib/market/radar-backtest.ts` | Sort input xác định theo `(day, loggedAtMs, logId)` trước khi dựng pool/RNG; bump `RADAR_BACKTEST_VERSION = "radar-backtest-v2"`; giữ công thức hiện có. |
+| `src/lib/market/__tests__/radar-backtest-read-postgres.test.ts` (mới) | PGlite: cap giữ row mới nhất, tie theo id, thứ tự trả về, metadata `window`, dữ liệu ngoài cửa sổ, outcome không hợp lệ, tất định hai lần gọi. |
+| `src/lib/market/__tests__/radar-backtest.test.ts` | Unit test: cùng multiset observation, thứ tự input khác nhau → cùng kết quả (kể cả `random`); kiểm `version` v2. |
+| `src/app/api/admin/radar/backtest/route.ts` | Không đổi logic; chỉ kiểm tra payload trả `window`/`version` (thêm test route + middleware nếu cần). |
 
-### Phase B — Cùng convention cho read path liên quan (đề nghị gộp NH-03C)
+### Phase B — APPROVED WITH REDUCED SCOPE
 
 | File | Thay đổi |
 | --- | --- |
-| `src/app/api/admin/backtest/health-power/route.ts` | `ORDER BY` + cận ngày + `window/capped`; sửa cặp Pearson lọc đồng thời. |
-| `src/app/api/admin/backtest/signal-quality/route.ts` | `ORDER BY` + cận ngày + `window/capped`; sửa fallback `target + k` ngày. |
-| `src/app/api/admin/backtest/setup-performance/route.ts` | `ORDER BY data_date DESC, id DESC`; `window` metadata. |
-| `src/lib/backtest/track-record-read.ts` | `readHorizonStats` `ORDER BY` + limit metadata (không đổi `readTrackRecord`). |
-| `src/lib/backtest/settlement.ts` | `ORDER BY` cho pending; price có cận trên + thứ tự; công bố truncation nếu có (không đổi logic chốt). |
-| Tests tương ứng | Unit/PGlite cho fallback giá, Pearson cặp lọc, thứ tự/cắt dữ liệu. |
-| `docs/Upgrade.md` | Ghi thay đổi hành vi read-path + số liệu (nếu có) + version. |
+| `src/app/api/admin/backtest/health-power/route.ts` | `ORDER BY` ổn định cho 2 query; thêm `limits.scores`/`limits.prices` metadata; không đổi cutoff/population/correlation. |
+| `src/app/api/admin/backtest/signal-quality/route.ts` | `ORDER BY` ổn định cho 2 query; thêm `limits.rows`/`limits.prices` metadata; không đổi cutoff/population/fallback giá. |
+| `src/app/api/admin/backtest/setup-performance/route.ts` | `ORDER BY data_date DESC, id DESC`; thêm `window` metadata; giữ `LIMIT 4000` và filter hiện có. |
+| `src/lib/backtest/track-record-read.ts` | `readHorizonStats` `ORDER BY horizon_days ASC, pick_id ASC`; thêm `horizonsWindow` metadata; không đổi `readTrackRecord` window/logic. |
+| Tests tương ứng | Test ordering/metadata/capped cho các read-path Phase B; test tất định ở read-path Radar (Phase A) và `buildRadarBacktest`. |
+| `docs/Upgrade.md` | Ghi version `radar-backtest-v2`, thay đổi random baseline v1/v2, metadata mới, và giới hạn horizon 7d/14d hiện có (Phương án A). |
 
-### Phase C — Ngoài phạm vi mặc định (cần duyệt riêng)
+**Không có trong Phase B:** `src/lib/backtest/settlement.ts`, `src/lib/backtest/digest.ts`, sửa Pearson, sửa fallback giá, sửa guard sampling, thêm UI.
 
-- Backfill `backtest_horizon_results` cho 30/60 và cho pick legacy/thiếu row (Phương án B).
-- Job/đường ghi horizon dài hơn sau khi pick đã settled (Phương án C).
-- Bất kỳ migration/schema, sửa công thức outcome/scoring/bias/alert/P3–P6/middleware.
+### Phase C — NOT APPROVED
 
-Không sửa: `scoring.ts`, `ledger.ts`, `bias-log.ts` write-path, NH-03A/03B files, alert, middleware, schema/migration.
+- Không backfill `backtest_horizon_results`; không sửa lifecycle settlement; không ghi horizon 30/60; không suy diễn horizon trống = 0.
+- Không migration/schema, không sửa công thức outcome/scoring/bias/alert/P3–P6/middleware.
+
+Không sửa: `scoring.ts`, `ledger.ts`, `bias-log.ts` write-path, `src/lib/backtest/settlement.ts`, `src/lib/backtest/digest.ts`, NH-03A/03B files, alert, middleware, schema/migration.
 
 ## 6. Không làm
 
 - Không đổi công thức scoring, bias, win, `close_pct`, MFE/MAE, outcome formula, threshold, alert.
-- Không đổi settlement immutability, không recompute outcome đã chốt, không backfill trong Phase A/B.
+- Không đổi settlement immutability, không recompute outcome đã chốt, không backfill; không thực hiện Phase C.
+- Không sửa F-03 (Pearson), F-04 (fallback giá), guard sampling trong NH-03C.
+- Không sửa `settlement.ts`, `digest.ts`, không đổi cutoff/population/aggregate của health-power, signal-quality, setup-performance, readHorizonStats.
 - Không thêm migration/schema.
-- Không đổi AUTH-01/middleware.
-- Không thêm endpoint mới; không thêm UI mới (radar backtest hiện là API-only; có thể thêm ghi chú UI sau nếu Architect duyệt).
+- Không đổi AUTH-01/middleware; không thêm endpoint mới; không thêm UI mới.
 - Không claim lợi nhuận, không Wilson CI cho claim chính, không biến backtest thành tín hiệu BUY/SELL.
 - Không sửa NH-03A, NH-03B.
 
-## 7. Tiêu chí nghiệm thu thiết kế (để Architect duyệt implement)
+## 7. Tiêu chí nghiệm thu thiết kế
 
-1. Tài liệu audit + design này được Architect review và duyệt phạm vi (Phase A, Phase B, Phase C).
-2. Chốt giá trị `MAX_ROWS` cho radar backtest (đề xuất giữ 60.000) và chấp nhận thêm field `window` vào payload (additive) + bump version nếu số liệu đổi.
-3. Chốt cách xử lý thứ tự trong `buildRadarBacktest` (sort theo `logged_at, id` và chấp nhận `random` đổi một lần, hay giữ kết quả cũ bằng cách khác).
-4. Phase A: PGlite test chứng minh khi vượt trần giữ row mới nhất, tie-break theo `id`, `capped=true`, `rowsTotal > rowsScanned`; hai lần gọi cùng dữ liệu cho cùng kết quả; dữ liệu dưới trần không đổi kết quả so với trước (trừ thay đổi version đã công bố).
-5. Phase B: `ORDER BY` + cận ngày + metadata cho các read path; test Pearson lọc cặp; test fallback giá target + k; không đổi kết quả khi chưa chạm trần (trừ bug fix fallback đã duyệt).
-6. Phase C (nếu duyệt): backfill idempotent append-only, không ghi đè row cũ, có `run_id`, báo cáo trước/sau; hoặc job horizon dài hơn có lock/idempotent.
-7. CI 6/6 PASS; deploy VPS; xác minh API/SQL trên VPS; không phát sinh migration mới ở Phase A/B.
+1. Tài liệu audit + design đã cập nhật theo quyết định: Phase A APPROVED; Phase B APPROVED WITH REDUCED SCOPE; Phase C NOT APPROVED (Phương án A).
+2. Chốt `MAX_ROWS = 60000`; payload radar backtest thêm `window` additive; bump `radar-backtest-v2`; quy tắc diễn giải v1/v2 được ghi rõ.
+3. `buildRadarBacktest` sort theo khóa đầy đủ `(day, logged_at, id)` trước khi dựng pool/RNG; chấp nhận `random` thay đổi một lần khi lên v2.
+4. **Test bắt buộc Phase A:** PGlite chứng minh vượt trần giữ row mới nhất, tie-break `id`, trả về `(logged_at ASC, id ASC)`, `capped=true`, `rowsTotal > rowsScanned`, `oldestSelected/newestSelected`; dữ liệu ngoài cửa sổ và outcome không hợp lệ bị loại; hai lần gọi cùng dữ liệu cho cùng payload (kể cả `random`); unit test cùng multiset khác thứ tự input → cùng kết quả.
+5. **Phase B:** chỉ `ORDER BY` ổn định + metadata `limits`/`window`/`horizonsWindow`; `rowsTotal` đúng population trước LIMIT; không đổi aggregate/population/cutoff; không sửa Pearson/fallback/settlement/digest; test ordering + metadata/capped.
+6. **Phase C:** không thực hiện; chỉ ghi nhận trong tài liệu rằng horizon hiện có 7d/14d trên 46 pick; không suy diễn 30d/60d = 0.
+7. CI 6/6 PASS; deploy VPS; xác minh API/SQL trên VPS; không phát sinh migration mới.
 
-## 8. Câu hỏi mở cần Architect duyệt
+## 8. Câu hỏi mở — đã được Architect chốt (2026-12-26)
 
-1. `MAX_ROWS` radar backtest giữ 60.000 hay nâng lên (ví dụ 100.000/500.000)? Có áp trần theo từng ngày/horizon không?
-2. Chấp nhận payload thêm `window { since, until, basis, limit, rowsTotal, rowsScanned, capped, oldestSelected, newestSelected }` và bump `radar-backtest-v2`? (additive, không phá client hiện có)
-3. Thứ tự xây dựng backtest: sort theo `(logged_at, id)` → `random` có thể đổi một lần so với bản cũ; đồng ý bump version và ghi docs, hay muốn giữ nguyên số cũ bằng cách khác?
-4. Phase B gộp vào NH-03C hay tách task? Đặc biệt bug fallback `signal-quality` (sửa sẽ đổi số liệu các sample thiếu nến) — sửa ngay trong NH-03C hay tách riêng?
-5. Horizon 30/60 trống và pick legacy/3 pick h14 thiếu row: xử lý theo Phương án A (chỉ công bố/ghi docs), B (backfill task riêng) hay C (sửa lifecycle task riêng)?
-6. `health-power` có cần lọc cận trên `today - 14d` như comment nói không? (hiện chưa có)
-7. Có cần thêm UI/card hiển thị `capped` cho radar backtest không, hay giữ API-only trong NH-03C?
-8. Test-only `maxRows` option cho `readRadarBacktest` có được chấp nhận (theo convention NH-03A/03B)?
+| Câu hỏi | Quyết định |
+| --- | --- |
+| 1. `MAX_ROWS` | Giữ 60.000; không nâng trần. |
+| 2. `window` metadata | Đồng ý, additive; radar backtest bump `radar-backtest-v2`. |
+| 3. Thứ tự RNG | Sort `(day, logged_at, id)`; chấp nhận `random` thay đổi một lần; không so sánh trực tiếp v1/v2. |
+| 4. Phase B | Gộp phần ordering/metadata đã thu hẹp; Pearson và fallback giá tách task riêng. |
+| 5. Horizon 30/60 | Phương án A; B/C là task riêng, không thực hiện. |
+| 6. `health-power` cutoff | Chưa tự ý thêm `today - 14d`; cần xác minh semantics trước, giữ hành vi hiện tại. |
+| 7. UI capped | Chưa thêm UI; giữ API-only. |
+| 8. Test-only `maxRows` | Đồng ý, chỉ phục vụ test, không expose thành tham số API công khai. |
+
+Không còn câu hỏi mở chặn implementation.
 
 ## 9. Phụ lục — SQL audit đã chạy trên VPS (chỉ đọc)
 
@@ -339,4 +366,4 @@ select (select count(*) from health_scores where date >= current_date - 365)::in
        (select count(*) from market_price_daily)::int as price_rows;
 ```
 
-Ghi chú: không sửa code, schema, migration, DB, scoring, outcome formula, alert, backtest write-path hoặc middleware. Chờ Architect duyệt phạm vi trước khi implement.
+Ghi chú: tài liệu này chỉ audit + thiết kế; Phase A và Phase B (thu hẹp) đã được duyệt để implement theo đúng phạm vi trên. Không thực hiện Phase C, không sửa schema/migration, scoring, outcome formula, alert, settlement write-path hoặc middleware.
