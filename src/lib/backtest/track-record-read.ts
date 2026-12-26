@@ -154,6 +154,14 @@ export interface TrackRecordSettlement {
   nextSettlementAt: string | null;
 }
 
+export interface HorizonsWindow {
+  limit: number;
+  rowsTotal: number;
+  rowsScanned: number;
+  capped: boolean;
+  basis: "horizon_days ASC, pick_id ASC";
+}
+
 export interface TrackRecordPayload {
   params: { feeBps: number; slippageBps: number; roundTripBps: number; horizonDays: number };
   /** Toàn bộ lịch sử đã chốt (gồm cả pick backfill). */
@@ -170,6 +178,8 @@ export interface TrackRecordPayload {
   settlement: TrackRecordSettlement;
   /** BT-10: so sánh win rate / avg gross R theo từng horizon đã chốt. */
   horizons: TrackRecordHorizonStat[];
+  /** NH-03C: metadata giới hạn cho lần đọc `horizons` (additive). */
+  horizonsWindow: HorizonsWindow;
   /** BT-11: NET R dưới kịch bản chi phí thực tế (ATR slippage, funding, partial TP1). */
   realistic: RealisticScenarioStat | null;
   meta: TrackRecordMeta;
@@ -339,13 +349,20 @@ export interface TrackRecordRead {
  * Bảng horizon append-only (BT-10). Bảng có thể chưa tồn tại trên deployment
  * chưa chạy migration 0038 — khi đó trả [] thay vì làm sập track record.
  */
-async function readHorizonStats(): Promise<TrackRecordHorizonStat[]> {
+const HORIZON_ROWS_LIMIT = 20000;
+const HORIZON_ORDER_BASIS = "horizon_days ASC, pick_id ASC" as const;
+
+async function readHorizonStats(): Promise<{
+  stats: TrackRecordHorizonStat[];
+  window: HorizonsWindow;
+}> {
   try {
     const rows = await db
       .select({
         horizonDays: backtestHorizonResults.horizonDays,
         outcome: backtestHorizonResults.outcome,
         exitRGross: backtestHorizonResults.exitR,
+        rowsTotal: sql<number>`count(*) over ()::int`,
       })
       .from(backtestHorizonResults)
       .innerJoin(
@@ -360,14 +377,37 @@ async function readHorizonStats(): Promise<TrackRecordHorizonStat[]> {
           sql`NOT (${nonCryptoCoinExistsSql(coins.id)})`
         )
       )
-      .limit(20000);
-    return summarizeHorizons(rows);
+      .orderBy(
+        asc(backtestHorizonResults.horizonDays),
+        asc(backtestHorizonResults.pickId)
+      )
+      .limit(HORIZON_ROWS_LIMIT);
+    const rowsTotal = Math.max(0, Number(rows[0]?.rowsTotal) || 0);
+    return {
+      stats: summarizeHorizons(rows),
+      window: {
+        limit: HORIZON_ROWS_LIMIT,
+        rowsTotal,
+        rowsScanned: rows.length,
+        capped: rows.length > 0 && rowsTotal > rows.length,
+        basis: HORIZON_ORDER_BASIS,
+      },
+    };
   } catch (error) {
     console.warn(
       "[BT-10] chưa đọc được backtest_horizon_results (đã chạy migration 0038?):",
       error instanceof Error ? error.message : String(error)
     );
-    return [];
+    return {
+      stats: [],
+      window: {
+        limit: HORIZON_ROWS_LIMIT,
+        rowsTotal: 0,
+        rowsScanned: 0,
+        capped: false,
+        basis: HORIZON_ORDER_BASIS,
+      },
+    };
   }
 }
 
@@ -718,7 +758,8 @@ export async function readTrackRecord(): Promise<TrackRecordRead> {
   // FRESH-01 (máy đọc): cùng ngưỡng với banner trên trang — uptime-check gọi
   // endpoint này và bắt `freshness.stale`, không phải parse HTML.
   const freshness = { ...trackRecordFreshness(summary, today, horizonDays), today };
-  const horizonStats = await readHorizonStats();
+  const horizonRead = await readHorizonStats();
+  const horizonStats = horizonRead.stats;
   const realistic = await buildRealisticScenario(rows, picks, fee);
 
   return {
@@ -738,6 +779,7 @@ export async function readTrackRecord(): Promise<TrackRecordRead> {
       recent,
       settlement,
       horizons: horizonStats,
+      horizonsWindow: horizonRead.window,
       realistic,
       meta: {
         dataAsOf: summary.lastDate,

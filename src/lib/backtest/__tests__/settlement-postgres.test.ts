@@ -585,6 +585,13 @@ describe("BT-E2E settlement trên Postgres thật", () => {
           window: { capped: boolean; rowsRead: number; limit: number; oldestIncluded: string | null };
         };
         horizons: { days: number; picks: number; trades: number; winRate: number | null }[];
+        horizonsWindow: {
+          limit: number;
+          rowsTotal: number;
+          rowsScanned: number;
+          capped: boolean;
+          basis: string;
+        };
         realistic: {
           trades: number;
           avgRNet: number | null;
@@ -600,6 +607,16 @@ describe("BT-E2E settlement trên Postgres thật", () => {
     // đúng các cột route select (backtest_entry_filled, backtest_horizon_days...).
     expect(body.data.summary.totals).toMatchObject({ picks: 2, trades: 2, wins: 1, losses: 1 });
     expect(body.data.summary.winRate).toBe(50);
+    // NH-03C Phase B: đọc horizons có metadata giới hạn (additive), đúng
+    // population truớc LIMIT và thứ tự ổn định.
+    expect(body.data.horizonsWindow).toEqual({
+      limit: 20000,
+      rowsTotal: expect.any(Number),
+      rowsScanned: expect.any(Number),
+      capped: false,
+      basis: "horizon_days ASC, pick_id ASC",
+    });
+    expect(body.data.horizonsWindow.rowsScanned).toBe(body.data.horizonsWindow.rowsTotal);
     // BT-07b: đọc được field mới từ route thật. Net R đã trừ phí của cả hai
     // lệnh (+0.99R / −1.02R) nên kỳ vọng xấp xỉ 0 → Sharpe ≈ 0; MAR phải bằng
     // đúng định nghĩa tổng net R / |max drawdown|.

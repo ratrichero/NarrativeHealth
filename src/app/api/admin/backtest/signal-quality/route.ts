@@ -16,9 +16,26 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { recommendations, healthScores, marketPriceDaily } from "@/db/schema";
-import { and, eq, gte, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, sql } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
+
+// NH-03C: trần đọc + metadata. Chỉ chuẩn hóa thứ tự và công bố giới hạn;
+// không đổi population, cutoff hay công thức aggregate.
+const ROW_LIMIT = 60000;
+const PRICE_ROWS_LIMIT = 300000;
+const ROW_ORDER_BASIS = "date DESC, coin_id ASC";
+const PRICE_ORDER_BASIS = "coin_id ASC, date ASC";
+
+function limitMeta(limit: number, rowsTotal: number, rowsScanned: number, basis: string) {
+  return {
+    limit,
+    rowsTotal,
+    rowsScanned,
+    capped: rowsScanned > 0 && rowsTotal > rowsScanned,
+    basis,
+  };
+}
 
 const num = (v: string | null, def: number, min: number, max: number): number => {
   const n = Number(v);
@@ -57,6 +74,7 @@ export async function GET(req: NextRequest) {
         signal: recommendations.signal,
         health: healthScores.healthScore,
         scoreChange: healthScores.scoreChange,
+        rowsTotal: sql<number>`count(*) over ()::int`,
       })
       .from(recommendations)
       .innerJoin(
@@ -67,14 +85,26 @@ export async function GET(req: NextRequest) {
         )
       )
       .where(gte(recommendations.date, since))
-      .limit(60000);
+      .orderBy(desc(recommendations.date), asc(recommendations.coinId))
+      .limit(ROW_LIMIT);
 
     if (rows.length === 0) {
       return NextResponse.json({
         success: true,
-        data: { params: { daysBack }, totalSamples: 0, bySignal: [], byScoreChange: [] },
+        data: {
+          params: { daysBack },
+          totalSamples: 0,
+          bySignal: [],
+          byScoreChange: [],
+          limits: {
+            rows: limitMeta(ROW_LIMIT, 0, 0, ROW_ORDER_BASIS),
+            prices: limitMeta(PRICE_ROWS_LIMIT, 0, 0, PRICE_ORDER_BASIS),
+          },
+        },
       });
     }
+
+    const rowsTotal = Math.max(0, Number(rows[0].rowsTotal) || 0);
 
     const coinIds = [...new Set(rows.map((r) => r.coinId))];
 
@@ -85,10 +115,13 @@ export async function GET(req: NextRequest) {
         coinId: marketPriceDaily.coinId,
         date: marketPriceDaily.date,
         close: marketPriceDaily.close,
+        rowsTotal: sql<number>`count(*) over ()::int`,
       })
       .from(marketPriceDaily)
       .where(inArray(marketPriceDaily.coinId, coinIds))
-      .limit(300000);
+      .orderBy(asc(marketPriceDaily.coinId), asc(marketPriceDaily.date))
+      .limit(PRICE_ROWS_LIMIT);
+    const priceRowsTotal = Math.max(0, Number(priceRows[0]?.rowsTotal) || 0);
     for (const r of priceRows) {
       let m = closeIndex.get(r.coinId);
       if (!m) {
@@ -192,6 +225,10 @@ export async function GET(req: NextRequest) {
         totalSamples: samples.length,
         bySignal,
         byScoreChange,
+        limits: {
+          rows: limitMeta(ROW_LIMIT, rowsTotal, rows.length, ROW_ORDER_BASIS),
+          prices: limitMeta(PRICE_ROWS_LIMIT, priceRowsTotal, priceRows.length, PRICE_ORDER_BASIS),
+        },
         note: null,
       },
     });

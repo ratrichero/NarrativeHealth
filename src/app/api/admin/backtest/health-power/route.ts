@@ -14,10 +14,27 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { healthScores, features, marketPriceDaily } from "@/db/schema";
-import { and, eq, gte, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import { pearson } from "@/lib/backtest/engine";
 
 export const dynamic = "force-dynamic";
+
+// NH-03C: trần đọc + metadata. Chỉ chuẩn hóa thứ tự và công bố giới hạn;
+// không đổi population, cutoff hay công thức aggregate/correlation.
+const SCORE_ROWS_LIMIT = 60000;
+const PRICE_ROWS_LIMIT = 300000;
+const SCORE_ORDER_BASIS = "date DESC, coin_id ASC";
+const PRICE_ORDER_BASIS = "coin_id ASC, date ASC";
+
+function limitMeta(limit: number, rowsTotal: number, rowsScanned: number, basis: string) {
+  return {
+    limit,
+    rowsTotal,
+    rowsScanned,
+    capped: rowsScanned > 0 && rowsTotal > rowsScanned,
+    basis,
+  };
+}
 
 const num = (v: string | null, def: number, min: number, max: number): number => {
   const n = Number(v);
@@ -59,6 +76,7 @@ export async function GET(req: NextRequest) {
         trend: features.trendScore,
         volume: features.volumeScore,
         momentum: features.momentumScore,
+        rowsTotal: sql<number>`count(*) over ()::int`,
       })
       .from(healthScores)
       .leftJoin(
@@ -66,7 +84,8 @@ export async function GET(req: NextRequest) {
         and(eq(features.coinId, healthScores.coinId), eq(features.date, healthScores.date))
       )
       .where(gte(healthScores.date, since))
-      .limit(60000);
+      .orderBy(desc(healthScores.date), asc(healthScores.coinId))
+      .limit(SCORE_ROWS_LIMIT);
 
     if (scoreRows.length === 0) {
       return NextResponse.json({
@@ -76,10 +95,16 @@ export async function GET(req: NextRequest) {
           totalSamples: 0,
           byBand: [],
           correlations: [],
+          limits: {
+            scores: limitMeta(SCORE_ROWS_LIMIT, 0, 0, SCORE_ORDER_BASIS),
+            prices: limitMeta(PRICE_ROWS_LIMIT, 0, 0, PRICE_ORDER_BASIS),
+          },
           note: "Chưa có health scores trong window — tăng daysBack hoặc chạy refresh.",
         },
       });
     }
+
+    const scoreRowsTotal = Math.max(0, Number(scoreRows[0].rowsTotal) || 0);
 
     // ── 2. Forward close prices per coin (date-indexed map) ──
     const coinIds = [...new Set(scoreRows.map((r) => r.coinId))];
@@ -89,10 +114,13 @@ export async function GET(req: NextRequest) {
         coinId: marketPriceDaily.coinId,
         date: marketPriceDaily.date,
         close: marketPriceDaily.close,
+        rowsTotal: sql<number>`count(*) over ()::int`,
       })
       .from(marketPriceDaily)
       .where(inArray(marketPriceDaily.coinId, coinIds))
-      .limit(300000);
+      .orderBy(asc(marketPriceDaily.coinId), asc(marketPriceDaily.date))
+      .limit(PRICE_ROWS_LIMIT);
+    const priceRowsTotal = Math.max(0, Number(priceRows[0]?.rowsTotal) || 0);
     for (const r of priceRows) {
       const list = closeByCoin.get(r.coinId) ?? [];
       list.push({ date: r.date, close: Number(r.close) });
@@ -201,6 +229,10 @@ export async function GET(req: NextRequest) {
         totalSamples: samples.length,
         byBand,
         correlations,
+        limits: {
+          scores: limitMeta(SCORE_ROWS_LIMIT, scoreRowsTotal, scoreRows.length, SCORE_ORDER_BASIS),
+          prices: limitMeta(PRICE_ROWS_LIMIT, priceRowsTotal, priceRows.length, PRICE_ORDER_BASIS),
+        },
         note: null,
       },
     });

@@ -15,11 +15,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { topRecommendationPicks, coins, marketPriceDaily } from "@/db/schema";
-import { and, asc, eq, gte, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, lte, sql } from "drizzle-orm";
 import { addDaysIso, aggregateOutcomes, type PickOutcome } from "@/lib/backtest/engine";
 import { readFeeConfig, computeCostR, computeNetR } from "@/lib/backtest/metrics";
 
 export const dynamic = "force-dynamic";
+
+// NH-03C: trần đọc + metadata. Chỉ chuẩn hóa thứ tự và công bố giới hạn;
+// không đổi population, filter hay công thức aggregate.
+const PICK_ROWS_LIMIT = 4000;
+const PICK_ORDER_BASIS = "data_date DESC, id DESC";
 
 function healthBand(score: number | null): string {
   if (score == null) return "unknown";
@@ -62,11 +67,14 @@ export async function GET(req: NextRequest) {
         backtestHorizonDays: topRecommendationPicks.backtestHorizonDays,
         backtestEvaluatedAt: topRecommendationPicks.backtestEvaluatedAt,
         repeatCount: topRecommendationPicks.repeatCount,
+        rowsTotal: sql<number>`count(*) over ()::int`,
       })
       .from(topRecommendationPicks)
       .where(gte(topRecommendationPicks.dataDate, cutoff))
-      .limit(4000);
+      .orderBy(desc(topRecommendationPicks.dataDate), desc(topRecommendationPicks.id))
+      .limit(PICK_ROWS_LIMIT);
 
+    const rowsTotal = Math.max(0, Number(rows[0]?.rowsTotal) || 0);
     const eligible = rows.filter((p) =>
       includeAll ? true : p.pickKind === "GENUINE" && p.hasSetup
     );
@@ -181,6 +189,14 @@ export async function GET(req: NextRequest) {
           cutoff,
           feeBps: fee.feeBps,
           slippageBps: fee.slippageBps,
+        },
+        window: {
+          from: cutoff,
+          limit: PICK_ROWS_LIMIT,
+          rowsTotal,
+          rowsScanned: rows.length,
+          capped: rows.length > 0 && rowsTotal > rows.length,
+          basis: PICK_ORDER_BASIS,
         },
         benchmark,
         totalPicks: eligible.length,

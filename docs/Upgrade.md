@@ -4764,3 +4764,26 @@ Postgres) nên các query `radar_bias_log`/`bias_outcome` vẫn cần chạy tr�
   mọi task chạy xong; `instrumentation.ts` log JSON cho
   `unhandledRejection`/`uncaughtException` rồi exit; middleware cache resolve
   SEO 10 phút, auth mode 15 giây, session 10 giây (commit `e3d7cc3`).
+
+## NH-03C — Backtest Data Integrity (2026-12-26)
+
+- **Phase A — Radar backtest read-path:** `GET /api/admin/radar/backtest` chọn
+  tập eligible mới nhất theo `(logged_at DESC, id DESC)` (trần 60.000) rồi trả
+  về theo `(logged_at ASC, id ASC)`. Payload thêm `window { since, until, basis,
+  limit, rowsTotal, rowsScanned, capped, oldestSelected, newestSelected }`.
+  Trước đây `ORDER BY logged_at LIMIT 60000` giữ row cũ nhất, loại row mới nhất
+  khi vượt trần và thiếu tie-break `id`.
+- **Version `radar-backtest-v2`:** `buildRadarBacktest` sắp xếp observation
+  theo `(day, logged_at, id)` trước khi dựng pool + chạy RNG, nên
+  `random`/`probBeats`/`alphaVsRandomPct` có thể khác v1 **một lần**. Không so
+  sánh trực tiếp số liệu v1/v2 như cùng một phép đo; strategy/basket không đổi
+  cho cùng tập dữ liệu đầy đủ (khi v1 chưa bị cắt).
+- **Phase B (thu hẹp):** `health-power`, `signal-quality`, `setup-performance`,
+  `readHorizonStats` thêm `ORDER BY` ổn định + metadata `limits` / `window` /
+  `horizonsWindow` (additive). Không đổi population, cutoff, aggregate hay
+  công thức.
+- **Không thay đổi trong NH-03C:** `settlement.ts`, `digest.ts`, sửa Pearson,
+  fallback giá `signal-quality`, guard sampling; không backfill horizon.
+- **Giới hạn dữ liệu horizon (Phương án A):** `backtest_horizon_results` hiện
+  chỉ có 7d/14d trên 46 pick (92 row); horizon 30d/60d chưa có row. Không suy
+  diễn horizon trống là kết quả 0; backfill/lifecycle là task riêng.
