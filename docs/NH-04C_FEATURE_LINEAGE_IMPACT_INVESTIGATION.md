@@ -256,4 +256,9 @@ Ghi chú thiết kế: vì production có `feature_versions.id = p6_feature_vers
 - Jest liên quan: 4 suite / 83 test PASS (`snapshot.test.ts`, `lineage.test.ts`, `refresh/__tests__/snapshot.test.ts`, `presentation/__tests__/pipeline.test.ts`).
 - Test hồi quy trùng ID: legacy `versionId = 1` (và 7) không được copy vào `p6_feature_version_id`; output, provenance và tham số persistence (`p6FeatureVersionId`) đều `null`; nguồn P6 hợp lệ (`toP6FeatureVersionId(1)`) truyền đúng 1 vào cả hai phía; `number` thường bị từ chối ở tầng kiểu (`@ts-expect-error`).
 
-**CI / deploy / smoke:** cập nhật sau khi CI, deploy VPS và smoke test hoàn tất.
+**CI:** PASS 6/6 — run `51923253189` cho commit `4355c613eed47b535ba9ac157bdc27d81474c716` (TypeScript, ESLint + env-drift/check:env-tracked/check:migrations, Env drift, Python backend, Jest toàn repo, Integration PostgreSQL 15 đều `success`).
+
+**VPS deploy + smoke (`4355c613`):** PASS.
+- Deploy chạy `bash scripts/deploy.sh`: fast-forward lên `4355c613`, `all migrations up to date`, build Next.js thành công, `pm2 restart` cả `nextjs-dashboard` và `fastapi-backend`, smoke test PASS (`GET /api/health` 200, `GET /admin/login` 200, `POST /api/auth/login` không bị CSRF chặn → 401), FastAPI probe OK; tổng thời gian 172s.
+- Xác minh trên VPS: `HEAD = 4355c613`, working tree sạch, `src/app/api/refresh/coin/[id]/route.ts:747` có `p6_feature_version_id: null` và không còn `coinFeature.versionId`/`versionId: features.versionId` trong đoạn snapshot.
+- Production DB sau deploy (read-only): `p6_snapshots` vẫn 8.355 bản ghi; `feature_version_id` khác NULL = 0; provenance `feature_p6_version_id` khác null = 0. Không có migration mới, không thay đổi dữ liệu production.
