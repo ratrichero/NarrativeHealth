@@ -135,4 +135,43 @@ describe("buildRefreshCompletionDetails", () => {
     });
     expect(details.scope).toBe("global");
   });
+
+  it("ghi kết quả P6 downstream không chặn vào details", () => {
+    const details = buildRefreshCompletionDetails({
+      errors: [],
+      businessDate: "2026-12-16",
+      derivativeCoverage: coverage(),
+      p6Downstream: { status: "FAILED", error: "boom" },
+    });
+    expect(details.p6Downstream).toEqual({ status: "FAILED", error: "boom" });
+
+    const partial = buildRefreshCompletionDetails({
+      errors: [],
+      businessDate: "2026-12-16",
+      derivativeCoverage: coverage(),
+      p6Downstream: {
+        status: "PARTIAL",
+        regimeCount: 1,
+        warningCount: 0,
+        summaryCount: 1,
+        entityCount: 2,
+        succeededEntityCount: 1,
+        failedEntityCount: 1,
+        failureCount: 1,
+        failures: [
+          { entityType: "coin", entityId: 2, stage: "ENTITY", message: "DB failure" },
+        ],
+      },
+    });
+    expect(partial.p6Downstream).toEqual(
+      expect.objectContaining({ status: "PARTIAL", failedEntityCount: 1, failureCount: 1 })
+    );
+
+    const without = buildRefreshCompletionDetails({
+      errors: [],
+      businessDate: "2026-12-16",
+      derivativeCoverage: coverage(),
+    });
+    expect(without).not.toHaveProperty("p6Downstream");
+  });
 });

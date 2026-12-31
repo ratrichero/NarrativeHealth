@@ -10,7 +10,7 @@
  * Per IS-28: uniqueness per (entity_type, entity_id, snapshot_type, window_end).
  */
 
-import { eq, and, asc, desc } from "drizzle-orm";
+import { eq, and, asc, desc, lte } from "drizzle-orm";
 import { db } from "@/db";
 import { p6Snapshots } from "@/db/schema";
 import type {
@@ -287,6 +287,35 @@ export async function readSnapshotHistory(
     )
     .orderBy(asc(p6Snapshots.windowEnd))
     .limit(limit);
+}
+
+/**
+ * Read the most recent snapshots for an entity at or before a window_end,
+ * returned ordered by window_end ASC (oldest → newest).
+ * NH-04D.1: bounded lookback that keeps the latest windows, not the oldest.
+ */
+export async function readSnapshotHistoryUpTo(
+  entityType: "coin" | "narrative",
+  entityId: number,
+  snapshotType: "COIN_HEALTH" | "NARRATIVE_HEALTH",
+  windowEnd: Date,
+  limit: number = 100
+): Promise<SnapshotRecord[]> {
+  const rows = await db
+    .select()
+    .from(p6Snapshots)
+    .where(
+      and(
+        eq(p6Snapshots.entityType, entityType),
+        eq(p6Snapshots.entityId, entityId),
+        eq(p6Snapshots.snapshotType, snapshotType),
+        lte(p6Snapshots.windowEnd, windowEnd)
+      )
+    )
+    .orderBy(desc(p6Snapshots.windowEnd), desc(p6Snapshots.id))
+    .limit(limit);
+
+  return rows.reverse();
 }
 
 /**

@@ -45,7 +45,7 @@ import { evaluateKlineObservationQualityBatch } from "@/lib/p6/ingestion/kline-q
 import { processSingleCoin } from "@/lib/p6/refresh/coin-processor";
 import { calculateWeightedNarrativeHealth, type CoinHealthData } from "@/lib/scoring/narrative-health";
 import { KlineData } from "@/lib/technical-analysis/types";
-import { runSnapshotGeneration, type NarrativeMembershipData } from "@/lib/p6/snapshot/service";
+import { runSnapshotGeneration, type NarrativeMembershipData, type SnapshotRunResult } from "@/lib/p6/snapshot/service";
 import { SNAPSHOT_V1_VERSION } from "@/lib/p6/snapshot/types";
 import {
   REFRESH_COIN_CONCURRENCY,
@@ -54,6 +54,8 @@ import {
 import {
   buildGlobalSourceStatusRows,
   buildRefreshCompletionDetails,
+  type P6DownstreamCompletionDetails,
+  type P6DownstreamErrorSummary,
 } from "@/lib/refresh/steps/finalize";
 import {
   runP3PostRefreshStep,
@@ -479,8 +481,6 @@ export async function POST(request: NextRequest) {
       console.error("[P5] Post-refresh pipeline initialization failed (non-blocking):", error);
     }
 
-    const duration = Math.round((Date.now() - startTime) / 1000);
-
     // Update global source status (coinId IS NULL for dashboard display)
     // NOTE: Only global refresh updates global source status
     // Coin/narrative refresh do NOT overwrite global status to avoid confusion
@@ -508,24 +508,6 @@ export async function POST(request: NextRequest) {
           },
         });
     }
-
-    // Update scheduler log — include INDICATOR diagnostic summary for production visibility
-    await db
-      .update(schedulerLogs)
-      .set({
-        // Chạy xong pipeline là COMPLETED; lỗi từng coin nằm ở details.errors
-        // để heartbeat/ops không báo stalled giả khi có lỗi lẻ.
-        status: "COMPLETED",
-        completedAt: new Date(),
-        duration,
-        recordsProcessed: coinsProcessed,
-        details: buildRefreshCompletionDetails({
-          errors,
-          businessDate: today,
-          derivativeCoverage,
-        }),
-      })
-      .where(eq(schedulerLogs.id, logEntry.id));
 
     // Create normalized morning snapshot (P1C)
     try {
@@ -585,6 +567,8 @@ export async function POST(request: NextRequest) {
 
     // P6 Intelligence Snapshot generation (PD-03B-09: synchronous)
     // IS-25: coin snapshots first, then narratives
+    let snapshotRun: SnapshotRunResult | null = null;
+    let snapshotRunError: string | null = null;
     try {
       // Collect coin feature data from the features table
       const todayFeatures = await db
@@ -637,6 +621,7 @@ export async function POST(request: NextRequest) {
         coinSnapshotInputs,
         narrativeMemberships
       );
+      snapshotRun = snapshotResult;
 
       console.log(
         "P6 snapshot: coins=" + snapshotResult.coinSnapshotsPersisted + "/" + snapshotResult.coinSnapshotsGenerated +
@@ -648,18 +633,106 @@ export async function POST(request: NextRequest) {
     } catch (snapshotError) {
       // IS-24: persistence failure is infrastructure failure, never quality state
       // PD-E2: never block refresh on snapshot failure
+      snapshotRunError = snapshotError instanceof Error ? snapshotError.message : String(snapshotError);
       console.error("Error generating P6 snapshots:", snapshotError);
     }
 
     // P6-07: Wire P6-04 → P6-05 → P6-06 after P6-03 snapshot (PD-07A-01)
     // PD-E2: never block refresh on P6-04/05/06 failure
-    try {
-      const { runP6DownstreamPipeline } = await import("@/lib/p6/presentation/pipeline");
-      const pipelineResult = await runP6DownstreamPipeline();
-      console.log(`P6 downstream pipeline: regime=${pipelineResult.regimeCount} warnings=${pipelineResult.warningCount} summaries=${pipelineResult.summaryCount}`);
-    } catch (pipelineError) {
-      console.error("P6 downstream pipeline error (non-blocking):", pipelineError);
+    // NH-04D.1: pass the exact snapshot IDs persisted by P6-03 (no clock boundary).
+    let p6Downstream: P6DownstreamCompletionDetails;
+    if (!snapshotRun) {
+      // P6-03 was invoked but did not complete (exception). There is no active skip branch.
+      p6Downstream = {
+        status: "FAILED",
+        error: snapshotRunError ?? "P6 snapshot generation did not complete",
+        failureCount: 1,
+      };
+      console.error("P6 snapshot generation failed; downstream has no snapshot IDs:", p6Downstream.error);
+    } else {
+      // P6-03 persistence failures mean some snapshots never reached P6-04/05/06.
+      const snapshotFailureCount =
+        snapshotRun.coinSnapshotPersistenceFailed + snapshotRun.narrativeSnapshotPersistenceFailed;
+      const snapshotFailures: P6DownstreamErrorSummary[] =
+        snapshotFailureCount > 0
+          ? [
+              {
+                entityType: "pipeline",
+                entityId: null,
+                stage: "SNAPSHOT_PERSIST",
+                message: `P6-03 snapshot persistence failed: coin=${snapshotRun.coinSnapshotPersistenceFailed} narrative=${snapshotRun.narrativeSnapshotPersistenceFailed}`,
+              },
+            ]
+          : [];
+      try {
+        const { runP6DownstreamPipeline } = await import("@/lib/p6/presentation/pipeline");
+        const pipelineResult = await runP6DownstreamPipeline({
+          snapshotIds: snapshotRun.persistedSnapshotIds,
+        });
+        const failureCount = pipelineResult.failureCount + snapshotFailureCount;
+        const failures = [...snapshotFailures, ...pipelineResult.failures].slice(0, 20);
+        // OK only when every entity/stage completed. PARTIAL when PD-E2 kept
+        // going after a failure. FAILED when nothing downstream could complete.
+        let status: P6DownstreamCompletionDetails["status"];
+        if (pipelineResult.status === "FAILED") {
+          status = "FAILED";
+        } else if (pipelineResult.status === "PARTIAL" || snapshotFailureCount > 0) {
+          status = snapshotRun.persistedSnapshotIds.length === 0 ? "FAILED" : "PARTIAL";
+        } else {
+          status = "OK";
+        }
+        p6Downstream = {
+          status,
+          regimeCount: pipelineResult.regimeCount,
+          warningCount: pipelineResult.warningCount,
+          summaryCount: pipelineResult.summaryCount,
+          entityCount: pipelineResult.entityCount,
+          succeededEntityCount: pipelineResult.succeededEntityCount,
+          failedEntityCount: pipelineResult.failedEntityCount,
+          failureCount,
+          ...(failures.length > 0 ? { failures } : {}),
+        };
+        if (status === "OK") {
+          console.log(
+            `P6 downstream pipeline: status=OK regime=${pipelineResult.regimeCount} warnings=${pipelineResult.warningCount} summaries=${pipelineResult.summaryCount} entities=${pipelineResult.succeededEntityCount}/${pipelineResult.entityCount}`
+          );
+        } else {
+          console.error(
+            `P6 downstream pipeline: status=${status} entities=${pipelineResult.succeededEntityCount}/${pipelineResult.entityCount} failedEntities=${pipelineResult.failedEntityCount} failures=${failureCount}`,
+            failures
+          );
+        }
+      } catch (pipelineError) {
+        p6Downstream = {
+          status: "FAILED",
+          error: pipelineError instanceof Error ? pipelineError.message : String(pipelineError),
+          failureCount: 1 + snapshotFailureCount,
+          ...(snapshotFailures.length > 0 ? { failures: snapshotFailures } : {}),
+        };
+        console.error("P6 downstream pipeline error (non-blocking):", pipelineError);
+      }
     }
+
+    // NH-04D.1: mark COMPLETED only after P6 snapshot + downstream so
+    // completed_at and duration reflect the full refresh work.
+    const duration = Math.round((Date.now() - startTime) / 1000);
+    await db
+      .update(schedulerLogs)
+      .set({
+        // Chạy xong pipeline là COMPLETED; lỗi từng coin nằm ở details.errors
+        // để heartbeat/ops không báo stalled giả khi có lỗi lẻ.
+        status: "COMPLETED",
+        completedAt: new Date(),
+        duration,
+        recordsProcessed: coinsProcessed,
+        details: buildRefreshCompletionDetails({
+          errors,
+          businessDate: today,
+          derivativeCoverage,
+          p6Downstream,
+        }),
+      })
+      .where(eq(schedulerLogs.id, logEntry.id));
 
     // Binance Square content pipeline (non-blocking side effect)
     // Fires after refresh completes; failures do NOT affect refresh status.

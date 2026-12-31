@@ -55,13 +55,20 @@ export interface PersistWarningInput {
 
 // ─── INSERT ───────────────────────────────────────────────────────
 
+export type PersistWarningResult =
+  | { readonly status: "PERSISTED"; readonly id: number }
+  | { readonly status: "DUPLICATE" }
+  | { readonly status: "FAILED"; readonly error: string };
+
 /**
  * Persist a new warning record.
- * EW-19: Persistence failure = infrastructure failure (return null, don't convert).
+ * EW-19: Persistence failure = infrastructure failure (return FAILED, don't convert).
+ * NH-04D.1: callers can tell an expected dedup conflict (DUPLICATE) from a DB
+ * failure (FAILED) so pipeline failure reporting is accurate.
  */
 export async function persistWarning(
   input: PersistWarningInput
-): Promise<{ id: number } | null> {
+): Promise<PersistWarningResult> {
   try {
     const result = await db
       .insert(p6Warnings)
@@ -92,14 +99,24 @@ export async function persistWarning(
         effectiveFrom: input.effectiveFrom,
         lifecycleStatus: input.lifecycle,
       })
+      // NH-04D.1: same dedup_key (e.g. a SUPERSEDED occurrence) is a no-op,
+      // not an error and not a repeated failure log. Target matches unique
+      // index p6_warnings_dedup_unique on (dedup_key). Other DB errors still
+      // throw and are logged by the catch block below.
+      .onConflictDoNothing({ target: p6Warnings.dedupKey })
       .returning({ id: p6Warnings.id });
 
-    return result[0] ?? null;
+    const inserted = result[0];
+    if (!inserted) return { status: "DUPLICATE" };
+    return { status: "PERSISTED", id: inserted.id };
   } catch (error) {
     // EW-19: Persistence failure = infrastructure failure
     // Do NOT convert to QualityState or WarningType
     console.error("[P6-Warning] Persistence failure:", error);
-    return null;
+    return {
+      status: "FAILED",
+      error: error instanceof Error ? error.message : String(error),
+    };
   }
 }
 
@@ -145,7 +162,8 @@ export async function updateWarningLifecycle(
  */
 export async function readActiveWarnings(
   entityType: EntityType,
-  entityId: number
+  entityId: number,
+  onFailure?: (error: unknown) => void
 ): Promise<WarningRecord[]> {
   try {
     const rows = await db
@@ -163,6 +181,8 @@ export async function readActiveWarnings(
     return rows.map(rowToWarningRecord);
   } catch (error) {
     console.error("[P6-Warning] Read active warnings failure:", error);
+    // NH-04D.1: let callers that need accurate status propagate the failure.
+    onFailure?.(error);
     return [];
   }
 }

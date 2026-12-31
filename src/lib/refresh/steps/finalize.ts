@@ -70,11 +70,39 @@ export function buildGlobalSourceStatusRows(
   ];
 }
 
+export interface P6DownstreamErrorSummary {
+  entityType: "coin" | "narrative" | "pipeline";
+  entityId: number | null;
+  stage: string;
+  message: string;
+}
+
+export interface P6DownstreamCompletionDetails {
+  /**
+   * OK = every processed entity/stage completed; PARTIAL = pipeline kept going
+   * (PD-E2) but some entities/stages failed; FAILED = P6 could not process the
+   * run (pipeline error or P6-03 snapshot generation failure).
+   */
+  status: "OK" | "PARTIAL" | "FAILED";
+  regimeCount?: number;
+  warningCount?: number;
+  summaryCount?: number;
+  entityCount?: number;
+  succeededEntityCount?: number;
+  failedEntityCount?: number;
+  /** Total failures (snapshot + downstream). failures[] holds a bounded sample. */
+  failureCount?: number;
+  failures?: P6DownstreamErrorSummary[];
+  error?: string;
+}
+
 export interface BuildRefreshCompletionDetailsInput {
   errors: string[];
   businessDate: string;
   derivativeCoverage: DerivativeCoverage;
   scope?: string;
+  /** NH-04D.1: P6 downstream is non-blocking (PD-E2), so record its outcome explicitly. */
+  p6Downstream?: P6DownstreamCompletionDetails;
 }
 
 export function buildRefreshCompletionDetails(
@@ -88,5 +116,6 @@ export function buildRefreshCompletionDetails(
       note: "Indicator tracking moved into per-coin processor (P6-PERF-03)",
     },
     dataQuality: summarizeCoverage(input.derivativeCoverage),
+    ...(input.p6Downstream ? { p6Downstream: input.p6Downstream } : {}),
   };
 }
