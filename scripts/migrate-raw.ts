@@ -24,6 +24,17 @@ if (!databaseUrl) {
 
 const pool = new Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 15000 });
 
+// CREATE INDEX CONCURRENTLY cannot run inside a transaction block. A multi
+// statement simple query is wrapped in an implicit transaction by PostgreSQL,
+// so concurrent index migrations must contain exactly one statement and run
+// on a dedicated connection with statement_timeout disabled (large tables).
+function countStatements(sql: string): number {
+  const stripped = sql
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/--[^\n]*/g, "");
+  return stripped.split(";").filter((part) => part.trim().length > 0).length;
+}
+
 async function main() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS _raw_migrations (
@@ -51,9 +62,26 @@ async function main() {
 
     process.stdout.write(`  ${file} … `);
     try {
-      // Files are written idempotent by convention; multi-statement strings
-      // are fine through pg's simple query protocol.
-      await pool.query(sql);
+      const isConcurrent = /CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY/i.test(sql);
+      if (isConcurrent) {
+        if (countStatements(sql) !== 1) {
+          throw new Error(
+            "CREATE INDEX CONCURRENTLY migration must contain exactly one statement"
+          );
+        }
+        const client = await pool.connect();
+        try {
+          await client.query("SET statement_timeout = 0");
+          await client.query(sql);
+        } finally {
+          await client.query("RESET statement_timeout").catch(() => {});
+          client.release();
+        }
+      } else {
+        // Files are written idempotent by convention; multi-statement strings
+        // are fine through pg's simple query protocol.
+        await pool.query(sql);
+      }
       await pool.query(
         `INSERT INTO _raw_migrations (filename, hash) VALUES ($1, $2)
          ON CONFLICT (filename) DO UPDATE SET hash = EXCLUDED.hash, applied_at = now()`,

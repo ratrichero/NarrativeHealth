@@ -1476,6 +1476,17 @@ export const p6RegimeStates = pgTable(
     index("p6_regime_entity_idx").on(table.entityType, table.entityId, table.regimeType),
     index("p6_regime_status_idx").on(table.status),
     index("p6_regime_calculation_idx").on(table.calculationTime),
+    // NH-04D.1.1: snapshot lineage lookup (readRegimeForSnapshot)
+    index("p6_regime_snapshot_version_idx")
+      .on(
+        table.snapshotVersionId,
+        table.entityType,
+        table.entityId,
+        table.regimeType,
+        table.calculationTime.desc(),
+        table.id.desc()
+      )
+      .where(sql`${table.snapshotVersionId} IS NOT NULL`),
   ]
 );
 
